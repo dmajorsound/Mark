@@ -21,6 +21,7 @@ public:
     void setPlayhead(double sec, bool follow);
     void setSelectedMarker(int id) { selId = id; repaint(); }
     void setFps(double f) { fps = f; repaint(); }
+    bool studio = false;
     void setTarget(double lufs);   // the preset's loudness target (dashed line)
 
     void zoomTime(double factor);            // > 1 zooms in, around the playhead when it is in view

@@ -45,6 +45,65 @@ static void writeWav(const juce::File& f, double fs, double seconds, bool faulty
     if (w) w->writeFromAudioSampleBuffer(b, 0, n);
 }
 
+// a 5.1 test mix: dialogue-like centre, music L/R, atmo in the surrounds, an LFE hit every 2 s
+static void write51(const juce::File& folder, const juce::String& name, bool film, bool split, bool dropLs) {
+    const double fs = 48000; const int n = (int)(fs * 24);
+    juce::AudioBuffer<float> b(6, n);
+    std::mt19937 rng(3); std::normal_distribution<float> nd(0.0f, 1.0f);
+    float a1 = 0, a2 = 0;
+    const double tw = juce::MathConstants<double>::twoPi;
+    for (int i = 0; i < n; ++i) {
+        const double t = i / fs;
+        const double syl = std::max(0.0, std::sin(tw * 3.1 * t)) * (std::fmod(t, 4.0) < 2.6 ? 1.0 : 0.0);
+        const double voice = 0.16 * syl * (std::sin(tw * 180 * t) + 0.5 * std::sin(tw * 360 * t) + 0.3 * std::sin(tw * 1450 * t) + 0.15 * std::sin(tw * 2900 * t));
+        const double mus = 0.06 * (std::sin(tw * 220 * t) + std::sin(tw * 277 * t) + 0.5 * std::sin(tw * 3300 * t));
+        a1 += 0.05f * (nd(rng) - a1); a2 += 0.05f * (nd(rng) - a2);
+        const double hit = std::fmod(t, 2.0) < 0.4 ? 0.5 * std::exp(-std::fmod(t, 2.0) * 8) * std::sin(tw * 48 * t) : 0.0;
+        const float L = (float)(mus + 0.04 * a1), R = (float)(mus * 0.9 + 0.04 * a2), C = (float)voice, LFE = (float)hit;
+        const float Ls = (float)(0.05 * a1 + 0.01 * nd(rng)), Rs = (float)(0.05 * a2 + 0.01 * nd(rng));
+        const float smpte[6] = { L, R, C, LFE, Ls, Rs }, filmO[6] = { L, C, R, Ls, Rs, LFE };
+        for (int c = 0; c < 6; ++c) b.setSample(c, i, film ? filmO[c] : smpte[c]);
+    }
+    juce::WavAudioFormat wav;
+    auto write = [&](const juce::File& f, int ch0, int nch) {
+        f.deleteFile();
+        std::unique_ptr<juce::OutputStream> os(f.createOutputStream());
+        auto w = wav.createWriterFor(os, juce::AudioFormatWriterOptions().withSampleRate(fs).withNumChannels(nch).withBitsPerSample(24));
+        juce::AudioBuffer<float> part(nch, n);
+        for (int c = 0; c < nch; ++c) part.copyFrom(c, 0, b, ch0 + c, 0, n);
+        if (w) w->writeFromAudioSampleBuffer(part, 0, n);
+    };
+    if (!split) { write(folder.getChildFile(name + ".wav"), 0, 6); return; }
+    static const char* tags[] = { "L", "R", "C", "Lfe", "Ls", "Rs" };   // Pro Tools names, SMPTE slots
+    for (int c = 0; c < 6; ++c) if (!(dropLs && c == 4)) write(folder.getChildFile(name + "." + tags[c] + ".wav"), c, 1);
+}
+
+// a stereo master with a BWF time stamp (01:00:00:00) and two clipped places
+static void writeMaster(const juce::File& f) {
+    const double fs = 48000; const int n = (int)(fs * 40);
+    juce::AudioBuffer<float> b(2, n);
+    std::mt19937 rng(9); std::normal_distribution<float> nd(0.0f, 1.0f);
+    float a = 0;
+    const double tw = juce::MathConstants<double>::twoPi;
+    for (int i = 0; i < n; ++i) {
+        const double t = i / fs;
+        a += 0.03f * (nd(rng) - a);
+        const double v = 0.12 * (std::sin(tw * 196 * t) + 0.6 * std::sin(tw * 293.7 * t)) * (0.6 + 0.4 * std::sin(tw * 0.25 * t)) + 0.05 * a
+                       + (std::fmod(t, 1.0) < 0.05 ? 0.2 * nd(rng) : 0.0);
+        float l = (float)v, r = (float)(v * 0.9 + 0.03 * a);
+        if ((t > 17.2 && t < 17.23) || (t > 31.5 && t < 31.52)) { l = juce::jlimit(-1.0f, 1.0f, l * 12.0f); r = juce::jlimit(-1.0f, 1.0f, r * 12.0f); }
+        b.setSample(0, i, l); b.setSample(1, i, r);
+    }
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    auto md = juce::WavAudioFormat::createBWAVMetadata("Feature R3 print master", "MARK test", "", juce::Time::getCurrentTime(), (juce::int64)(3600.0 * fs), "");
+    std::unordered_map<juce::String, juce::String> mm;
+    for (int k = 0; k < md.size(); ++k) mm[md.getAllKeys()[k]] = md.getAllValues()[k];
+    std::unique_ptr<juce::OutputStream> os(f.createOutputStream());
+    auto w = wav.createWriterFor(os, juce::AudioFormatWriterOptions().withSampleRate(fs).withNumChannels(2).withBitsPerSample(24).withMetadataValues(mm));
+    if (w) w->writeFromAudioSampleBuffer(b, 0, n);
+}
+
 static void shot(MainComponent& mc, const juce::File& dir, const juce::String& name) {
     // a first paint asks for the sharp spectrogram of the visible range; it is computed in the background
     mc.createComponentSnapshot(mc.getLocalBounds(), true, 1.0f);
@@ -64,10 +123,19 @@ int main(int argc, char** argv) {
     out.createDirectory();
     dir = out;
     const juce::File tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mark_snap");
+    tmp.deleteRecursively();
     tmp.createDirectory();
-    writeWav(tmp.getChildFile("Huber_Lena_Ex3.wav"), 48000, 32, true);
-    writeWav(tmp.getChildFile("Bauer_Jonas_Ex3.wav"), 48000, 32, false);
-    writeWav(tmp.getChildFile("Egger_Paul_Ex3.wav"), 44100, 32, false);
+    // like Moodle's "Download all submissions": one folder per student, plus the grading worksheet
+    auto sub = [&](const char* folder, const char* file) { auto d = tmp.getChildFile(folder); d.createDirectory(); return d.getChildFile(file); };
+    writeWav(sub("Lena Huber_106181_assignsubmission_file_", "Huber_Lena_Ex3.wav"), 48000, 32, true);
+    writeWav(sub("Jonas Bauer_106182_assignsubmission_file_", "Bauer_Jonas_Ex3.wav"), 48000, 32, false);
+    writeWav(sub("Paul Egger_106183_assignsubmission_file_", "Egger_Paul_Ex3.wav"), 44100, 32, false);
+    tmp.getChildFile("Grades-Sound for Animation-Ex 3-106100.csv").replaceWithText(
+        "\"Identifier\",\"Full name\",\"Email address\",\"Status\",\"Grade\",\"Maximum Grade\",\"Grade can be changed\",\"Last modified (submission)\",\"Last modified (grade)\",\"Feedback comments\"\n"
+        "\"Participant 106181\",\"Lena Huber\",\"l.huber@example.org\",\"Submitted for grading\",\"\",\"5.00\",\"Yes\",\"Monday, 23 November 2026, 10:12 PM\",\"-\",\"\"\n"
+        "\"Participant 106182\",\"Jonas Bauer\",\"j.bauer@example.org\",\"Submitted for grading\",\"\",\"5.00\",\"Yes\",\"Monday, 23 November 2026, 9:40 PM\",\"-\",\"\"\n"
+        "\"Participant 106183\",\"Paul Egger\",\"p.egger@example.org\",\"Submitted for grading\",\"\",\"5.00\",\"Yes\",\"Tuesday, 24 November 2026, 1:02 AM\",\"-\",\"\"\n");
+    spell::setTestWords({ "Mischnug", "Dialgo" });
 
     {
         MainComponent mc(false);
@@ -113,14 +181,130 @@ int main(int argc, char** argv) {
         mc.showShortcuts(true);
         shot(mc, out, "08_shortcuts_dark");
         mc.showShortcuts(false);
+        // the Grade tab: Bernd's decision, points and his feedback (with two typos for the spell check)
+        if (auto* it = mc.library().current()) {
+            it->input.points = { -1, 22, 21 };
+            it->input.lateDays = 1;
+            it->comment = "Schöne Idee mit der Tür am Anfang! Die Mischnug ist aber zu laut, und der Dialgo geht unter der Musik unter. "
+                          "Bitte den Limiter auf -1 dBTP stellen und die Musik ab 00:18 um etwa 4 dB absenken.";
+            it->qcChoice = (int)Verdict::ApprovedWithNotes;
+            it->reviewed = true;
+            mc.library().reviewChanged(*it);
+        }
+        for (int i = 0; i < mc.library().size(); ++i)
+            if (mc.library().at(i).file.getFileName().startsWith("Bauer")) { auto& b = mc.library().at(i); b.reviewed = true; b.input.points = { -1, 27, 26 }; b.comment = "Sehr sauber gemischt, gut gemacht."; mc.library().reviewChanged(b); }
+        mc.refreshAllForTests();
+        mc.showSideTab(1);
+        shot(mc, out, "10_grade_dark");
+        mc.setThemeMode(ThemeMode::Light);
+        shot(mc, out, "11_grade_light");
+        mc.setThemeMode(ThemeMode::Dark);
+        mc.showPage(MainComponent::Page::Finish);
+        shot(mc, out, "12_finish_moodle_dark");
+        mc.showPage(MainComponent::Page::Review);
         mc.setSize(1100, 700);
         shot(mc, out, "09_review_small_dark");
+        mc.showSideTab(0);
+        mc.setSize(1280, 840);
+        // the Moodle export and the settings
+        {
+            FeedbackInfo info; info.lang = "de"; info.teacher = "Bernd"; info.course = "Sound for Animation, WS 2026";
+            const auto r = exportForMoodle(mc.library(), info, out);
+            std::printf("moodle export: %s, %d sheets, %d graded, worksheet %d\n", r.folder.getFileName().toRawUTF8(), r.students, r.graded, (int)r.worksheetWritten);
+            for (int i = 0; i < mc.library().size(); ++i) if (mc.library().at(i).file.getFileName().startsWith("Huber"))
+                out.getChildFile("feedback_Huber.html").replaceWithText(feedbackHtml(mc.library().at(i), mc.library().presets()[0], info));
+        }
+        // 5.1: interleaved in film order (Pro Tools film path) and a split mono set with Ls missing
+        {
+            const juce::File s51 = tmp.getChildFile("surround");
+            s51.createDirectory();
+            write51(s51, "Short_Film_Mix51_PT_film", true, false, false);
+            write51(s51, "Short_Film_Mix51", false, true, true);
+            mc.addFiles({ s51 });
+            mc.library().waitForAll(60000);
+            for (int i = 0; i < (int)mc.library().presets().size(); ++i) if (mc.library().presets()[(size_t)i].channels == 6) mc.library().setPreset(i);
+            for (int i = 0; i < mc.library().size(); ++i)
+                if (mc.library().at(i).file.getFileName().startsWith("Short_Film_Mix51_PT")) mc.library().select(i);
+            mc.library().waitForAll(20000);
+            mc.refreshAllForTests();
+            mc.showPage(MainComponent::Page::Review);
+            mc.showSideTab(0);
+            mc.viewer().setMode(Viewer::Mode::Xray);
+            shot(mc, out, "14_review_51_interleaved");
+            for (int i = 0; i < mc.library().size(); ++i)
+                if (mc.library().at(i).file.getFileName().startsWith("Short_Film_Mix51.")) mc.library().select(i);
+            mc.library().waitForAll(20000);
+            mc.refreshAllForTests();
+            mc.viewer().setMode(Viewer::Mode::Wave);
+            shot(mc, out, "15_review_51_split");
+            for (int i = 0; i < mc.library().size(); ++i) {
+                auto& it = mc.library().at(i);
+                if (it.report.channels != 6) continue;
+                std::printf("%s: %s\n", it.displayName().toRawUTF8(), it.format.toRawUTF8());
+                for (auto& c : it.checks) std::printf("   %-16s %-40s %d\n", c.label.c_str(), c.value.c_str(), (int)c.status);
+            }
+        }
+        mc.openSettings(0);
+        for (int pg = 0; pg < 4; ++pg) {
+            mc.openSettings(pg);
+            if (auto* w = mc.settingsWindowForTests()) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+                auto* c = w->getContentComponent();
+                const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                juce::PNGImageFormat png;
+                const juce::File f = out.getChildFile("13_settings_" + juce::String(pg) + ".png");
+                f.deleteFile();
+                if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+            }
+        }
         if (auto* it = mc.library().current()) {
             std::printf("%s", reaperCsv(it->markers).c_str());
             juce::String err;
             exportItems({ it }, mc.library().presets()[0], 25.0, ExportWhat::Both, dir, err);
         }
         mc.setThemeMode(ThemeMode::System);
+    }
+    // Studio QC mode in its own window: masters (BWF start 01:00:00:00) and the 5.1 deliveries
+    {
+        MainComponent mc(false);
+        mc.setThemeMode(ThemeMode::Dark);
+        mc.setVisible(true);
+        mc.setSize(1280, 840);
+        mc.setStudioMode(true);
+        mc.showPage(MainComponent::Page::Start);
+        shot(mc, out, "16_studio_start");
+        const juce::File st = tmp.getChildFile("masters");
+        st.createDirectory();
+        writeMaster(st.getChildFile("Feature_R3_PrintMaster_ST.wav"));
+        mc.addFiles({ st, tmp.getChildFile("surround") });
+        mc.library().waitForAll(60000);
+        for (int i = 0; i < (int)mc.library().presets().size(); ++i) if (mc.library().presets()[(size_t)i].name.rfind("Film mix", 0) == 0) mc.library().setPreset(i);
+        for (int i = 0; i < mc.library().size(); ++i) if (mc.library().at(i).file.getFileName().startsWith("Feature")) mc.library().select(i);
+        mc.library().waitForAll(20000);
+        mc.refreshAllForTests();
+        mc.showPage(MainComponent::Page::Review);
+        mc.seekTo(17.2);
+        shot(mc, out, "17_studio_review");
+        mc.showPage(MainComponent::Page::Finish);
+        shot(mc, out, "18_studio_finish");
+        if (auto* it = mc.library().current()) {
+            std::printf("master TC start %.3f s\n%s", it->tcStart, qcListCsv(*it, 25.0).toRawUTF8());
+            std::printf("%s", reaperCsv(it->markers, it->tcStart).c_str());
+            out.getChildFile("Feature_R3_QC.csv").replaceWithText(qcListCsv(*it, 25.0));
+        }
+        for (int pg : { 0, 3 }) {
+            mc.openSettings(pg);
+            if (auto* w = mc.settingsWindowForTests()) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+                auto* c = w->getContentComponent();
+                const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                juce::PNGImageFormat png;
+                const juce::File f = out.getChildFile("19_studio_settings_" + juce::String(pg) + ".png");
+                f.deleteFile();
+                if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+            }
+        }
+        mc.setStudioMode(false);
     }
     return 0;
 }

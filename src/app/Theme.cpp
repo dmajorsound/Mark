@@ -54,6 +54,11 @@ juce::Font monoFont(float size, bool medium) {
     return juce::Font(juce::FontOptions(medium ? faces().monoMedium : faces().mono).withHeight(size * kTextScale));
 }
 
+void recolourTextEditors(juce::Component& c) {
+    if (auto* e = dynamic_cast<juce::TextEditor*>(&c)) e->applyColourToAllText(pal().ink);
+    for (auto* ch : c.getChildren()) recolourTextEditors(*ch);
+}
+
 void drawPanel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, float radius) {
     g.setColour(fill);
     g.fillRoundedRectangle(r, radius);
@@ -122,6 +127,8 @@ void Lnf::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::C
     auto r = b.getLocalBounds().toFloat().reduced(0.5f);
     const bool primary = b.getToggleState() || (bool)b.getProperties()["primary"];
     juce::Colour fill = primary ? p.accent : (over ? p.btnHi : p.btn);
+    const bool ownFill = b.getToggleState() && b.getProperties().contains("fill");   // e.g. the QC verdict colours
+    if (ownFill) fill = juce::Colour((juce::uint32)(juce::int64)b.getProperties()["fill"]);
     if (down) fill = fill.darker(0.08f);
     if (!b.isEnabled()) fill = fill.withMultipliedAlpha(0.5f);
     const int flags = b.getConnectedEdgeFlags();
@@ -134,7 +141,7 @@ void Lnf::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::C
                              !(flags & (juce::Button::ConnectedOnRight | juce::Button::ConnectedOnBottom)));
     g.setColour(fill);
     g.fillPath(path);
-    g.setColour(primary ? p.accent.darker(0.15f) : p.ln);
+    g.setColour(ownFill ? fill.darker(0.15f) : primary ? p.accent.darker(0.15f) : p.ln);
     g.strokePath(path, juce::PathStrokeType(1.0f));
 }
 
@@ -157,7 +164,8 @@ void Lnf::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool, bool) {
     const bool primary = b.getToggleState() || (bool)b.getProperties()["primary"];
     const juce::Font f = getTextButtonFont(b, b.getHeight());
     g.setFont(f);
-    g.setColour((primary ? p.accentInk : p.ink).withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.5f));
+    const bool ownFill = b.getToggleState() && b.getProperties().contains("fill");
+    g.setColour((ownFill ? juce::Colours::white : primary ? p.accentInk : p.ink).withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.5f));
     const juce::String icon = b.getProperties()["icon"].toString();
     if (icon.isEmpty()) { g.drawFittedText(b.getButtonText(), b.getLocalBounds().reduced(8, 0), juce::Justification::centred, 1, 0.9f); return; }
     const float isz = 10.0f, gap = b.getButtonText().isEmpty() ? 0.0f : 7.0f;

@@ -8,6 +8,30 @@ namespace mark {
 
 enum class Status { Pass, Warn, Fail, Info };
 
+// a criterion of the exercise (e.g. Technical 20, Sound design 20, Overall impression 15)
+struct Criterion {
+    std::string name;
+    double maxPoints = 10.0;
+    std::vector<std::string> checks;   // machine checks that count here ("lufs", "tp", "clip" ...): WARN / FAIL deduct points
+};
+
+struct Grading {
+    enum class Mode { Grade, Points } mode = Mode::Grade;
+    std::vector<Criterion> criteria;
+    double pointsMax = 10.0;           // Points mode: the criteria are scaled to this
+    double pointsRounding = 0.5;       // Points mode: rounded to this
+    double passPercent = 50.0;         // pass limit in percent of all criteria points
+    bool blockingFailFails = true;     // "Needs correction" (QC) means not passed, whatever the points
+    double minPercentPerCriterion = 0; // 0 = off; else every criterion needs at least this much
+    double warnDeduct = 2.0, failDeduct = 5.0;   // automatic suggestion per WARN / FAIL check in a criterion
+    double latePercentPerDay = 5.0, lateMaxPercent = 20.0;
+    // what goes into Moodle's Grade column in Grade mode: 0 the German grade name (a Moodle scale, e.g. "Gut"),
+    // 1 the English name, 2 the grade number (only for a Moodle scale 1-5 entered as numbers), 3 the percent
+    int moodleGradeAs = 0;
+    static Grading standard();         // Technical 40 (all checks), Sound design 30, Overall impression 30
+};
+
+
 struct Preset {
     std::string name;
     // file
@@ -24,6 +48,10 @@ struct Preset {
     // stereo and errors
     bool realStereo = true;           // mono-as-stereo is flagged (WARN)
     bool checkSilenceGaps = true;     // digital silence inside the programme (WARN)
+    // 5.1: the channel order expected in an interleaved file (split mono files are named, so their order is clear)
+    int surroundOrder = 1;            // 1 ITU/SMPTE (L R C LFE Ls Rs), 2 film / Pro Tools (L C R Ls Rs LFE)
+    // grading: criteria, grade or points, pass rules, late penalty
+    Grading grading = Grading::standard();
 
     static std::vector<Preset> builtIn();
 };

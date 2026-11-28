@@ -272,8 +272,111 @@ Report analyze(const Audio& a) {
         for (auto& e : ph) { e.end += 0.1; if (e.end - e.start >= 0.5) r.events.push_back(e); }
     }
 
+    // ---- 5.1: per-channel peaks, the LFE above 150 Hz, the ITU stereo downmix ----
+    r.tcStartSec = a.tcStartSec;
+    {
+        const DataStream ds = findSmpte337(a);
+        r.dataPair = ds.pair; r.dataBits = ds.bits; r.dataType = ds.type;
+    }
+    r.layout = a.layout; r.detectedOrder = a.detectedOrder; r.splitMissing = a.splitMissing;
+    r.splitLengthMismatch = a.splitLengthMismatch; r.splitFiles = a.splitFiles;
+    for (int c = 0; c < std::min(nc, 8); ++c) r.channelPeakDb[c] = gainToDb(chPeak[(size_t)c]);
+    if (nc == 6) {
+        r.lfeHighRatio = highShare(a.ch[3], fs);
+        Audio dm; dm.sampleRate = fs; dm.bitsPerSample = a.bitsPerSample;
+        dm.ch.assign(2, std::vector<float>((size_t)n));
+        const float k = 0.70710678f;   // -3 dB for centre and surrounds, LFE left out (ITU-R BS.775)
+        for (int64_t i = 0; i < n; ++i) {
+            dm.ch[0][(size_t)i] = a.ch[0][(size_t)i] + k * a.ch[2][(size_t)i] + k * a.ch[4][(size_t)i];
+            dm.ch[1][(size_t)i] = a.ch[1][(size_t)i] + k * a.ch[2][(size_t)i] + k * a.ch[5][(size_t)i];
+        }
+        const Report d = analyze(dm);
+        r.downmixTruePeakDbtp = d.truePeakDbtp;
+        r.downmixLufs = d.integratedLufs;
+        r.downmixCorrelation = d.correlation;
+    }
+
     std::sort(r.events.begin(), r.events.end(), [](const Event& x, const Event& y) { return x.start < y.start; });
     return r;
+}
+
+DataStream findSmpte337(const Audio& a) {
+    DataStream d;
+    const int nc = a.channels();
+    const int64_t n = std::min<int64_t>(a.length(), (int64_t)(a.sampleRate * 10.0));
+    // the sync words, left-justified in 24 bit: 16-bit, 20-bit and 24-bit mode
+    struct Mode { int bits; int32_t pa, pb; int shift; };
+    auto s24 = [](int32_t v) { return v >= 0x800000 ? v - 0x1000000 : v; };
+    const Mode modes[] = { { 16, s24(0xF87200), s24(0x4E1F00), 8 }, { 20, s24(0x6F8720), s24(0x54E1F0), 4 }, { 24, s24(0x96F872), s24(0xA54E1F), 0 } };
+    for (int p = 0; p + 1 < nc; p += 2) {
+        const float* A = a.ch[(size_t)p].data();
+        const float* B = a.ch[(size_t)p + 1].data();
+        for (const auto& m : modes) {
+            int hits = 0, type = -1;
+            for (int64_t i = 0; i + 1 < n; ++i) {
+                const int32_t x = (int32_t)std::lround((double)A[i] * 8388608.0);
+                if (std::abs(x - m.pa) > 2) continue;
+                const int32_t y = (int32_t)std::lround((double)B[i] * 8388608.0);
+                if (std::abs(y - m.pb) > 2) continue;
+                const int32_t pc = (int32_t)std::lround((double)A[i + 1] * 8388608.0) & 0xFFFFFF;
+                type = (pc >> m.shift) & 0x1F;
+                if (++hits >= 3) break;
+            }
+            if (hits >= 3) { d.pair = p / 2; d.bits = m.bits; d.type = type; return d; }
+        }
+    }
+    return d;
+}
+
+double highShare(const std::vector<float>& x, double fs) {
+    // 4th-order Butterworth-like high-pass at 150 Hz (two RBJ biquads, Q 0.54 and 1.31): energy above / all energy
+    auto hp = [fs](double q) {
+        Biquad b;
+        const double w = 2.0 * kPi * 150.0 / fs, cw = std::cos(w), al = std::sin(w) / (2.0 * q), a0 = 1.0 + al;
+        b.b0 = (1.0 + cw) / 2.0 / a0; b.b1 = -(1.0 + cw) / a0; b.b2 = (1.0 + cw) / 2.0 / a0;
+        b.a1 = -2.0 * cw / a0; b.a2 = (1.0 - al) / a0;
+        return b;
+    };
+    Biquad h1 = hp(0.5412), h2 = hp(1.3066);
+    double all = 0, high = 0;
+    for (float v : x) {
+        const double h = h2.run(h1.run(v));
+        all += (double)v * v; high += h * h;
+    }
+    return all > 1e-12 ? std::min(1.0, high / all) : 0.0;
+}
+
+int detectSurroundOrder(const Audio& a) {
+    if (a.channels() != 6) return 0;
+    double share[6], peak[6];
+    for (int c = 0; c < 6; ++c) {
+        share[c] = highShare(a.ch[(size_t)c], a.sampleRate);
+        float pk = 0; for (float v : a.ch[(size_t)c]) pk = std::max(pk, std::fabs(v));
+        peak[c] = pk;
+    }
+    // an LFE candidate: has signal, and (almost) nothing above 150 Hz while the full-range channels have
+    auto isLfe = [&](int c) { return peak[c] > 1e-4 && share[c] < 0.08; };
+    auto fullRange = [&](int c) { return peak[c] > 1e-4 && share[c] > 0.15; };
+    const bool lfe3 = isLfe(3), lfe5 = isLfe(5);
+    if (lfe3 && !lfe5 && (fullRange(1) || fullRange(5))) return 1;
+    if (lfe5 && !lfe3 && (fullRange(1) || fullRange(3))) return 2;
+    // a LFE with some content above 150 Hz: still clearly darker than every other used channel
+    auto darkest = [&](int c) {
+        if (peak[c] <= 1e-4) return false;
+        for (int o = 0; o < 6; ++o) if (o != c && peak[o] > 1e-4 && share[o] < share[c] * 2.0) return false;
+        return true;
+    };
+    if (darkest(3)) return 1;
+    if (darkest(5)) return 2;
+    return 0;
+}
+
+void filmToSmpte(Audio& a) {
+    if (a.channels() != 6) return;
+    // film: 0 L, 1 C, 2 R, 3 Ls, 4 Rs, 5 LFE  ->  SMPTE: L R C LFE Ls Rs
+    std::vector<std::vector<float>> c = std::move(a.ch);
+    a.ch.clear();
+    for (int idx : { 0, 2, 1, 5, 3, 4 }) a.ch.push_back(std::move(c[(size_t)idx]));
 }
 
 std::vector<Event> truePeakOvers(const Report& r, double limitDbtp) {

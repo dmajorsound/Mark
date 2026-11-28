@@ -1,4 +1,5 @@
 #include "Viewer.h"
+#include "Panels.h"
 #include <cmath>
 #include <map>
 
@@ -79,7 +80,9 @@ Viewer::Layout Viewer::layout() const {
     in.removeFromTop(2.0f);
     if (mode == Mode::Xray) {
         l.loud = in.removeFromBottom(46.0f); in.removeFromBottom(6.0f);
-        l.wave = in.removeFromBottom(std::min(70.0f, in.getHeight() * 0.3f)); in.removeFromBottom(6.0f);
+        // 5.1 needs more room for its six lanes
+        const int nch = item && item->peaks ? (int)item->peaks->mn.size() : 2;
+        l.wave = in.removeFromBottom(nch > 2 ? std::min(150.0f, in.getHeight() * 0.42f) : std::min(70.0f, in.getHeight() * 0.3f)); in.removeFromBottom(6.0f);
         l.spec = in;
     } else {
         l.loud = in.removeFromBottom(58.0f); in.removeFromBottom(6.0f);
@@ -126,12 +129,14 @@ void Viewer::drawRuler(juce::Graphics& g, juce::Rectangle<float> r) const {
     double step = steps[15];
     for (double s : steps) if (s * pxPerSec >= 112.0) { step = s; break; }
     g.setFont(monoFont(11.0f, false));
-    const double first = std::ceil(v0 / step) * step;
+    // ticks on round timecode values (the file can start at any BWF timecode)
+    const double off = item ? item->tcStart : 0.0;
+    const double first = std::ceil((v0 + off) / step - 1e-9) * step - off;
     for (double t = first; t <= v0 + vlen + 1e-9; t += step) {
         const float x = xOf(t, r);
         g.setColour(p.viewerLine.brighter(0.3f));
         g.fillRect(x, r.getBottom() - 4.0f, 1.0f, 4.0f);
-        const juce::String s(formatTimecode(t, fps));
+        const juce::String s(formatTimecode(t + (item ? item->tcStart : 0.0), fps));
         if (x + 92.0f <= r.getRight() + 0.5f) { g.setColour(p.viewerText); g.drawText(s, juce::Rectangle<float>(x + 3.0f, r.getY(), 92.0f, r.getHeight() - 3.0f), juce::Justification::centredLeft, false); }
     }
 }
@@ -362,14 +367,14 @@ void Viewer::paint(juce::Graphics& g) {
     const float halfW = top.getWidth() * 0.5f - 6.0f;
     if (item) {
         const auto& rp = item->report;
-        g.drawFittedText(item->file.getFileName() + "\n" + (item->state == Item::State::Ready ? juce::String(verdictText(item->verdict)) : juce::String("Analysing ...")),
+        g.drawFittedText(item->file.getFileName() + "\n" + (item->state == Item::State::Ready ? verdictLabel(item->qc(), studio) : juce::String("Analysing ...")),
                          top.withWidth(halfW).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
         juce::String fmt = item->format;
         if (rp.channels > 0) fmt << " · "_u << (rp.channels == 1 ? "mono" : rp.channels == 2 ? "stereo" : rp.channels == 6 ? "5.1" : juce::String(rp.channels) + " ch");
         g.drawFittedText(fmt + "\n" + juce::String(fps, 0) + " fps · "_u + juce::String(formatTimecode(rp.durationSec, fps)),
                          top.withTrimmedLeft(halfW + 12.0f).toNearestInt(), juce::Justification::topRight, 2, 1.0f);
         const double zoom = duration() / vlen;
-        g.drawText("TC " + juce::String(formatTimecode(play, fps)) + " · zoom "_u + (zoom < 1.05 ? juce::String("1:1") : juce::String(zoom, 1) + "x"),
+        g.drawText("TC " + juce::String(formatTimecode(item->tcStart + play, fps)) + " · zoom "_u + (zoom < 1.05 ? juce::String("1:1") : juce::String(zoom, 1) + "x"),
                    bottom.withWidth(halfW), juce::Justification::centredLeft, false);
         if (item->state == Item::State::Ready)
             g.drawText(juce::String(rp.integratedLufs > -900 ? rp.integratedLufs : -99.0, 1) + " LUFS · LRA "_u + juce::String(rp.loudnessRangeLu, 1) + " · TP "_u + juce::String(rp.truePeakDbtp > -900 ? rp.truePeakDbtp : -99.0, 1),

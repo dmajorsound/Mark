@@ -3,6 +3,8 @@
 // is analysed at once, two at a time). Only the selected file keeps its audio in memory; the others keep their
 // report, overview peaks and spectrogram.
 #include "../core/Analysis.h"
+#include "../core/Grading.h"
+#include "../core/Moodle.h"
 #include "../core/Markers.h"
 #include "../core/Preset.h"
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -33,7 +35,8 @@ std::shared_ptr<Spectro> computeSpectro(const Audio& a, int64_t s0, int64_t s1, 
                                         const std::atomic<int>* generation = nullptr, int myGeneration = 0);
 
 struct Item {
-    juce::File file;
+    juce::File file;                      // (split mono: the first file of the set)
+    juce::Array<juce::File> parts;        // split mono set: one file per channel (L R C LFE Ls Rs / L R), File() if missing
     enum class State { Queued, Analysing, Ready, Failed } state = State::Queued;
     juce::String error, format;           // format, e.g. WAV, PCM 48 kHz 24 bit
     std::shared_ptr<const Audio> audio;   // only for the selected item
@@ -44,7 +47,25 @@ struct Item {
     int nextMarkerId = 1;
     std::shared_ptr<const Peaks> peaks;
     std::shared_ptr<const Spectro> spectro;
+
+    // the student (from Moodle's folder or file name), shown as "Huber, Lena"
+    MoodleName moodle;
+    std::string firstName, lastName;
+    juce::String displayName() const;
+
+    // Bernd's review: kept on disk (Reviews folder), so nothing is lost when MARK quits
+    ReviewInput input;
+    std::string comment;              // the feedback text for the student
+    int qcChoice = -1;                // -1 = MARK's suggestion, else (int)Verdict
+    bool reviewed = false;            // Bernd changed something in the Grade tab
+    bool reviewLoaded = false;
+    Result result;                    // computed from the checks and the input
+    Verdict qc() const { return qcChoice >= 0 ? (Verdict)qcChoice : verdict; }
+    double tcStart = 0.0;             // the timecode of the file's first sample (BWF, or the default start)
 };
+
+// where MARK keeps its data: macOS ~/Library/Application Support/dmajorsound/MARK, Windows %APPDATA%/dmajorsound/MARK
+juce::File appDataFolder();
 
 class Library : private juce::AsyncUpdater {
 public:
@@ -53,9 +74,15 @@ public:
 
     static bool canOpen(const juce::File& f);
     static bool canOpenOrFolder(const juce::File& f);   // a folder: every audio file in it (and its sub-folders)
+    static bool isMoodleZip(const juce::File& f) { return f.hasFileExtension("zip"); }
+    static bool isWorksheet(const juce::File& f) { return f.hasFileExtension("csv"); }
     static juce::String wildcard();
 
-    void add(const juce::Array<juce::File>& files);   // already listed files are not added twice
+    // audio files, folders, a Moodle ZIP (unpacked into the data folder) and the grading worksheet (CSV);
+    // already listed files are not added twice
+    void add(const juce::Array<juce::File>& files);
+    juce::String lastAddMessage;                      // e.g. Grading worksheet: 24 students
+    bool studioMode = false;                          // Studio QC: masters, no grading
     int size() const { return (int)items.size(); }
     Item& at(int i) { return *items[(size_t)i]; }
     int selected() const { return sel; }
@@ -65,6 +92,21 @@ public:
     const std::vector<Preset>& presets() const { return presetList; }
     int presetIndex() const { return preset; }
     void setPreset(int i);                            // checks and automatic markers again, hand markers stay
+    void setPresets(std::vector<Preset> p, int index);    // after the preset editor
+    const GradeScale& scale() const { return gradeScale; }
+    // the start timecode for files without a BWF time reference (Settings); e.g. 3600 = 01:00:00:00
+    void setDefaultTcStart(double sec);
+    double defaultTcStart() const { return defaultStart; }
+    void setScale(const GradeScale& s);
+
+    // Bernd changed something of the review (points, comment, QC, markers): result again, saved soon
+    void reviewChanged(Item& it);
+    void saveDirtyReviews();                          // (a timer calls it; also on quit)
+
+    // the Moodle grading worksheet of this session (if one was dropped)
+    bool hasWorksheet() const { return worksheetLoaded; }
+    Worksheet& worksheet() { return sheet; }
+    juce::File worksheetFile() const { return sheetFile; }
 
     std::function<void()> onChange;                   // message thread: something was analysed / loaded
     void waitForAll(int timeoutMs);                   // (tests)
@@ -73,7 +115,24 @@ private:
     struct Job;
     void handleAsyncUpdate() override;
     void apply(Item& it);
+    void computeResult(Item& it);
+    void loadReview(Item& it);
+    void saveReview(Item& it);
+    juce::File reviewFileFor(const Item& it) const;
+    juce::Array<juce::File> unpackZip(const juce::File& zip);
+    std::vector<Item*> dirty;
+    GradeScale gradeScale = GradeScale::austrian();
+    double defaultStart = 0.0;
+    Worksheet sheet;
+    juce::File sheetFile;
+    bool worksheetLoaded = false;
     static bool decode(const juce::File& f, Audio& out, juce::String& format, juce::String& error);
+    // a file or a split mono set; 5.1 interleaved in film order is put into ITU/SMPTE order
+    static bool decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, Audio& out, juce::String& format, juce::String& error);
+public:
+    // split mono files of one mix: "Mix.L.wav" ... "Mix.Lfe.wav" (Pro Tools) or "Mix_L.wav" ...; -1 if the name has no channel
+    static int channelOfName(const juce::String& nameWithoutExtension, juce::String& setName);
+private:
     std::vector<std::unique_ptr<Item>> items;
     std::vector<Preset> presetList;
     int preset = 0, sel = -1;

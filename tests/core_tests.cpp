@@ -1,11 +1,14 @@
 // MARK core tests: EBU Tech 3341/3342 reference cases, true peak, stereo and error detection, REAPER CSV.
 // Plain C++ (no JUCE): runs on every system in the build.
 #include "../src/core/Analysis.h"
+#include "../src/core/Grading.h"
+#include "../src/core/Moodle.h"
 #include "../src/core/Markers.h"
 #include "../src/core/Preset.h"
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <random>
 
 using namespace mark;
 
@@ -116,6 +119,120 @@ int main() {
         check(verdictOf(checks) == Verdict::Approved, std::string("clean file: ") + verdictText(verdictOf(checks)));
     }
     check(formatTimecode(83.5, 25.0) == "00:01:23:12", "timecode 25 fps");
+
+    // ---- 5.1 ----
+    {
+        auto five = [](bool film, bool lfeHigh, bool centerEmpty) {
+            Audio a; a.sampleRate = 48000; a.bitsPerSample = 24;
+            const size_t n = 48000 * 6;
+            a.ch.assign(6, std::vector<float>(n));
+            const double tw = 2.0 * 3.14159265358979323846;
+            for (size_t i = 0; i < n; ++i) {
+                const double t = (double)i / 48000.0;
+                const float L = (float)(0.1 * std::sin(tw * 440 * t) + 0.05 * std::sin(tw * 3100 * t));
+                const float R = (float)(0.1 * std::sin(tw * 523 * t) + 0.05 * std::sin(tw * 2700 * t));
+                const float C = centerEmpty ? 0.0f : (float)(0.12 * std::sin(tw * 300 * t) + 0.04 * std::sin(tw * 1800 * t));
+                const float LFE = (float)(0.3 * std::sin(tw * 45 * t) + (lfeHigh ? 0.2 * std::sin(tw * 1000 * t) : 0.0));
+                const float Ls = (float)(0.05 * std::sin(tw * 660 * t) + 0.03 * std::sin(tw * 4100 * t));
+                const float Rs = (float)(0.05 * std::sin(tw * 700 * t) + 0.03 * std::sin(tw * 3900 * t));
+                const float smpte[6] = { L, R, C, LFE, Ls, Rs }, filmO[6] = { L, C, R, Ls, Rs, LFE };
+                for (int c = 0; c < 6; ++c) a.ch[(size_t)c][i] = film ? filmO[c] : smpte[c];
+            }
+            return a;
+        };
+        Preset p5; for (auto& p : Preset::builtIn()) if (p.channels == 6) p5 = p;
+        check(p5.channels == 6, "5.1 preset");
+        Audio s1 = five(false, false, false);
+        check(detectSurroundOrder(s1) == 1, "5.1 SMPTE/ITU order found (LFE 4th)");
+        Audio f1 = five(true, false, false);
+        check(detectSurroundOrder(f1) == 2, "5.1 film order found (LFE 6th)");
+        filmToSmpte(f1);
+        check(detectSurroundOrder(f1) == 1 && f1.ch[2] == s1.ch[2] && f1.ch[3] == s1.ch[3], "film order put into SMPTE order");
+        s1.detectedOrder = 1;
+        auto r = analyze(s1);
+        auto st = [&](const std::vector<Check>& cs, const char* id) { for (auto& c : cs) if (c.id == id) return (int)c.status; return -1; };
+        auto cs = evaluate(r, p5);
+        std::snprintf(buf, sizeof buf, "5.1 checks: layout %d, lfe %d (%.3f above 150 Hz), center %d, surrounds %d, downmix %d (%.1f dBTP, %.1f LUFS)",
+                      st(cs, "layout"), st(cs, "lfe"), r.lfeHighRatio, st(cs, "center"), st(cs, "surrounds"), st(cs, "downmix"), r.downmixTruePeakDbtp, r.downmixLufs);
+        check(st(cs, "layout") == 0 && st(cs, "lfe") == 0 && st(cs, "center") == 0 && st(cs, "surrounds") == 0 && st(cs, "downmix") >= 0 && st(cs, "stereo") == -1, buf);
+        Audio fl = five(true, false, false); fl.detectedOrder = detectSurroundOrder(fl); filmToSmpte(fl);
+        cs = evaluate(analyze(fl), p5);
+        check(st(cs, "layout") == 1, "film order delivered, SMPTE expected: warn");
+        Audio hi = five(false, true, true);
+        check(detectSurroundOrder(hi) == 1, "order found with a LFE that has some highs");
+        hi.detectedOrder = 1;
+        cs = evaluate(analyze(hi), p5);
+        check(st(cs, "lfe") == 1 && st(cs, "center") == 1, "LFE with 1 kHz and an empty center: warn");
+        Audio sp = five(false, false, false); sp.layout = Audio::Layout::SplitMono; sp.splitFiles = 5; sp.splitMissing = { "Ls" };
+        cs = evaluate(analyze(sp), p5);
+        check(st(cs, "layout") == 2, "split mono set without Ls: fail");
+    }
+
+    // ---- Dolby E (SMPTE 337 preambles in a channel pair, 20-bit) ----
+    {
+        Audio a; a.sampleRate = 48000; a.bitsPerSample = 24;
+        a.ch.assign(2, std::vector<float>(48000));
+        std::mt19937 rng(1); std::uniform_int_distribution<int> u(-4000000, 4000000);
+        for (size_t i = 0; i < 48000; ++i) { a.ch[0][i] = (float)u(rng) / 8388608.0f; a.ch[1][i] = (float)u(rng) / 8388608.0f; }
+        auto put = [&](size_t i, int32_t v24, int ch) { if (v24 >= 0x800000) v24 -= 0x1000000; a.ch[(size_t)ch][i] = (float)((double)v24 / 8388608.0); };
+        for (size_t f = 0; f < 48000 - 2000; f += 1920) { put(f, 0x6F8720, 0); put(f, 0x54E1F0, 1); put(f + 1, (28 << 4) | 0x000, 0); }
+        auto ds = findSmpte337(a);
+        check(ds.pair == 0 && ds.bits == 20 && ds.type == 28, "Dolby E found in ch 1/2 (20 bit, type 28)");
+        auto r = analyze(a);
+        auto cs = evaluate(r, Preset::builtIn()[0]);
+        bool info = false; for (auto& c : cs) if (c.id == "data" && c.value.find("Dolby E") != std::string::npos) info = true;
+        int id = 1;
+        check(info && cs.size() <= 5 && autoMarkers(r, Preset::builtIn()[0], id).empty(), "a Dolby E file: reported, no loudness checks or markers on data");
+        Audio plain = sine(48000, 2.0, -20.0);
+        check(findSmpte337(plain).pair < 0, "no Dolby E in plain audio");
+    }
+
+    // ---- grading ----
+    {
+        Grading g = Grading::standard();
+        GradeScale sc = GradeScale::austrian();
+        std::vector<Check> checks = { { "lufs", "Integrated", "-20 LUFS", "", Status::Warn }, { "clip", "Clipping", "3", "", Status::Fail } };
+        ReviewInput in; in.points = { -1, 24, 21 };
+        Result r = computeResult(g, sc, checks, Verdict::ApprovedWithNotes, in);
+        std::snprintf(buf, sizeof buf, "suggested technical %.0f, total %.0f / %.0f = %.0f %%, grade %d (%s)", r.suggested[0], r.total, r.totalMax, r.percent, r.grade, r.gradeLabelDe.c_str());
+        check(near(r.suggested[0], 33, 1e-9) && near(r.percent, 78, 1e-9) && r.grade == 2 && r.passed, buf);
+        in.lateDays = 2;
+        r = computeResult(g, sc, checks, Verdict::ApprovedWithNotes, in);
+        check(near(r.percent, 68, 1e-9) && r.grade == 3, "2 days late: -10 % -> grade 3");
+        r = computeResult(g, sc, checks, Verdict::NeedsCorrection, in);
+        check(!r.passed && r.grade == 5, "needs correction: not passed");
+        g.mode = Grading::Mode::Points; g.pointsMax = 10; g.pointsRounding = 0.5;
+        in.lateDays = 0;
+        r = computeResult(g, sc, checks, Verdict::Approved, in);
+        check(near(r.exercisePoints, 8.0, 1e-9), "points mode: 78 % of 10 -> 8.0 (rounded to 0.5)");
+        g.mode = Grading::Mode::Grade; g.passPercent = 80;
+        r = computeResult(g, sc, checks, Verdict::Approved, in);
+        check(!r.passed && r.grade == 5, "pass limit 80 %: 78 % is not passed");
+        check(formatNumber(7.25, 1) == "7.3" || formatNumber(7.25, 1) == "7.2", "number format");
+        check(formatNumber(10.0) == "10" && formatNumber(8.5) == "8.5", "number format without zeros");
+    }
+    // ---- Moodle ----
+    {
+        auto m = parseMoodlePath({ "submissions", "Lena Huber_106181_assignsubmission_file_", "Huber_Lena_Ex3.wav" });
+        check(m.ok && m.fullName == "Lena Huber" && m.id == "106181" && m.prefix == "Lena Huber_106181_assignsubmission_file_", "Moodle folder name");
+        m = parseMoodlePath({ "Anna Maria Müller-Lang_99_assignsubmission_file_mix_final.wav" });
+        check(m.ok && m.fullName == "Anna Maria Müller-Lang" && m.id == "99" && m.prefix == "Anna Maria Müller-Lang_99_assignsubmission_file_", "Moodle file-name prefix");
+        std::string fi, la; splitName(m.fullName, fi, la);
+        check(fi == "Anna Maria" && la == "Müller-Lang", "first / last name");
+        check(!parseMoodlePath({ "Huber_Lena_Ex3.wav" }).ok, "no Moodle name in a plain file name");
+
+        const std::string csv = "\xEF\xBB\xBF\"Identifier\",\"Full name\",\"Email address\",\"Status\",\"Grade\",\"Maximum Grade\",\"Grade can be changed\",\"Last modified (submission)\",\"Last modified (grade)\",\"Feedback comments\"\n"
+                                "\"Participant 106181\",\"Lena Huber\",\"l.huber@example.org\",\"Submitted for grading\",\"\",\"100.00\",\"Yes\",\"Monday, 23 November 2026, 10:12 PM\",\"-\",\"\"\n"
+                                "\"Participant 106182\",\"Jonas Bauer\",\"j.bauer@example.org\",\"No submission\",\"\",\"100.00\",\"Yes\",\"-\",\"-\",\"\"\n";
+        Worksheet w;
+        check(w.load(csv) && w.colGrade == 4 && w.colFeedback == 9 && w.bom, "grading worksheet columns");
+        const int row = w.rowFor("106181");
+        w.set(row, w.colGrade, "78.00");
+        w.set(row, w.colFeedback, "QC: Approved, \"good\" mix");
+        Worksheet w2; w2.load(w.text());
+        check(row == 1 && w2.field(1, w2.colGrade) == "78.00" && w2.field(1, w2.colFeedback) == "QC: Approved, \"good\" mix" && w2.field(2, 1) == "Jonas Bauer" && near(w2.maxGrade(), 100, 1e-9),
+              "worksheet written back: grade and comment changed, the rest the same");
+    }
     check(csvSafe("a,b\"c") == "a;b'c", "csv-safe text");
 
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);

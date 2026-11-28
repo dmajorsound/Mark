@@ -15,6 +15,7 @@ struct Marker {
     Status status = Status::Warn;
     bool automatic = false;     // made by the analysis
     bool ignored = false;       // "I": kept in the list, left out of the export and the feedback
+    double value = 0.0;         // the measured value (dBTP, correlation, seconds of a dropout, clipped runs)
     std::string check;          // the check it belongs to ("tp", "clip", "gaps", "phase"; empty = set by hand)
 };
 

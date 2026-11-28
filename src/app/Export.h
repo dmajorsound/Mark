@@ -5,9 +5,12 @@
 
 namespace mark {
 
-enum class ExportWhat { Markers, Report, Both };
+enum class ExportWhat { Markers, Report, Both, QcList };
 
 juce::String reportHtml(const Item& it, const Preset& preset, double fps);
+// the QC list for a spreadsheet: every finding with timecode in / out, status and note (also the whole-file checks)
+juce::String qcListCsv(const Item& it, double fps);
+juce::File qcListFileFor(const Item& it, const juce::File& folder);
 
 juce::File markersFileFor(const Item& it, const juce::File& folder);
 juce::File reportFileFor(const Item& it, const juce::File& folder);

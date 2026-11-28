@@ -6,8 +6,21 @@ MARK checks every dropped file against the delivery rules of an exercise (a pres
 lights, sets numbered markers where something is wrong, and lets you listen, mark and comment. Markers go to REAPER
 as a CSV.
 
-**Status: 0.1.0, first test build (Mac).** Feedback sheets, Moodle import/export, grading, video and REAPER project view,
-speech / music / sound-effect recognition and the spell check follow in the next builds (see the concept in the project).
+**Status: 0.2.0, test build (Mac).** Video and the REAPER project view, meters, revision compare and speech / music /
+sound-effect recognition follow in the next builds (see the concept in the project).
+
+## What 0.2.0 does
+
+- **Moodle:** drop the ZIP from "Download all submissions" (or its unpacked folder) and the grading worksheet (CSV).
+  MARK knows every student from Moodle's folder names and lists them as "Last name, First name".
+- **Grade tab (G):** QC decision (Approved / Notes / Correction), points per criterion (MARK suggests them from the
+  checks), days late, the result as grade (grade scale in Settings) or exercise points, passed or not, and the
+  feedback text with the system spell check (macOS).
+- **Feedback sheet** for every student (German or English, friendly, printable web page) and **Export for Moodle**:
+  the filled grading worksheet, `feedback_files_….zip` with Moodle's folder names, and a course overview.
+- **Settings (Cmd ,):** feedback language, name and course, timecode frame rate, look, interface size, audio device,
+  grade scale, and the preset editor (delivery rules, loudness, criteria, grade or points, pass limit, late penalty).
+- Reviews are saved automatically (data folder › Reviews), so nothing is lost when MARK quits.
 
 ## What 0.1.0 does
 

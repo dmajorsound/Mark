@@ -8,6 +8,8 @@ namespace mark {
 juce::Colour statusColour(Status s);
 juce::String statusText(Status s);
 juce::Colour verdictColour(Verdict v);
+// the QC verdict in words: teaching (Approved ...) or studio (Pass / Pass with notes / Fail)
+juce::String verdictLabel(Verdict v, bool studio);
 
 // the panel's rounded line, drawn last so title bars and rows never cover it
 void drawPanelOutline(juce::Graphics& g, juce::Rectangle<int> r);
@@ -40,12 +42,13 @@ public:
     explicit Findings(Library& l);
     void refresh();
     void paint(juce::Graphics&) override;
-    void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
+    void paintOverChildren(juce::Graphics& g) override { if (!embedded) drawPanelOutline(g, getLocalBounds()); }
     void resized() override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseMove(const juce::MouseEvent&) override;
     void mouseExit(const juce::MouseEvent&) override { hover = -1; repaint(); }
     std::function<void(int)> onJumpToMarker;   // marker id
+    double fps = 25.0;
     std::function<void(int)> onPreset;
     juce::ComboBox preset;
 private:
@@ -53,10 +56,12 @@ private:
     const Marker* firstMarker(const std::string& check) const;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     int rowHeight() const;      // two lines (44) when all rows fit, else one line (34) and the list scrolls
-    int listHeight() const { return getHeight() - 52 - kTop; }
+    int listHeight() const { return getHeight() - 52 - kTop(); }
+    int kTop() const { return (embedded ? 0 : 34) + 46; }
     Library& lib;
     int hover = -1, scroll = 0;
-    static constexpr int kTop = 34 + 46;
+public:
+    bool embedded = false;   // inside the right column with tabs: no own panel and title
 };
 
 class MarkerList : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener {

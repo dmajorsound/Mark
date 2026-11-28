@@ -14,9 +14,9 @@ on:
         default: ""
 
 env:
-  VERSION: "0.1.0"            # shown in the installers
-  FILEVER: "0.1.0"            # used in the file names
-  PKGVER: "0.1.0"             # numeric version for the macOS package receipts
+  VERSION: "0.2.0"            # shown in the installers
+  FILEVER: "0.2.0"            # used in the file names
+  PKGVER: "0.2.0"             # numeric version for the macOS package receipts
   JUCE_COMMIT: 654bdbc7a9db0dae90849b44abe91f339e9f0768   # JUCE 9.0.6, the version MARK is tested with
   # a released MARK installer for the update self-test (empty until the first release exists)
   UPDATE_TEST_URL: ""

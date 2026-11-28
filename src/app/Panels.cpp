@@ -12,6 +12,12 @@ juce::Colour verdictColour(Verdict v) {
     switch (v) { case Verdict::Approved: return pal().pass; case Verdict::ApprovedWithNotes: return pal().warn; default: return pal().fail; }
 }
 
+juce::String verdictLabel(Verdict v, bool studio) {
+    if (!studio) return verdictText(v);
+    switch (v) { case Verdict::Approved: return "Pass"; case Verdict::ApprovedWithNotes: return "Pass with notes"; case Verdict::NeedsCorrection: break; }
+    return "Fail";
+}
+
 void drawPanelOutline(juce::Graphics& g, juce::Rectangle<int> r) {
     g.setColour(pal().ln);
     g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 10.0f, 1.0f);
@@ -62,7 +68,7 @@ void WorkList::paint(juce::Graphics& g) {
     drawPanel(g, getLocalBounds().toFloat(), p.pn);
     g.saveState(); clipPanel(g, getLocalBounds());
     int ready = 0; for (int i = 0; i < lib.size(); ++i) if (lib.at(i).state == Item::State::Ready) ++ready;
-    drawPanelTitle(g, getLocalBounds().removeFromTop(34), "Files", lib.size() == 0 ? juce::String() : juce::String(ready) + " of " + juce::String(lib.size()) + " analysed");
+    drawPanelTitle(g, getLocalBounds().removeFromTop(34), lib.studioMode ? "Masters" : "Files", lib.size() == 0 ? juce::String() : juce::String(ready) + " of " + juce::String(lib.size()) + " analysed");
     g.restoreState();
     if (lib.size() == 0) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
@@ -83,15 +89,24 @@ void WorkList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool s
     auto pill = r.removeFromRight(62).toFloat().withSizeKeepingCentre(62.0f, 20.0f);
     if (it.state == Item::State::Ready) {
         static const char* shortText[] = { "OK", "Notes", "Fix" };
-        drawChip(g, pill, shortText[(int)it.verdict], verdictColour(it.verdict));
+        static const char* shortStudio[] = { "OK", "Check", "Fail" };
+        drawChip(g, pill, (lib.studioMode ? shortStudio : shortText)[(int)it.qc()], verdictColour(it.qc()));
     } else {
         g.setFont(uiFont(11.0f)); g.setColour(selected ? p.selInk : p.mu);
         g.drawText(it.state == Item::State::Failed ? "Error" : "...", pill, juce::Justification::centred, false);
     }
     r.removeFromRight(6);
+    // the grade or points once Bernd has reviewed it
+    if (it.state == Item::State::Ready && it.reviewed && !lib.studioMode) {
+        const auto& gr = lib.presets()[(size_t)lib.presetIndex()].grading;
+        const juce::String res = gr.mode == Grading::Mode::Grade ? juce::String(it.result.grade) : juce::String(formatNumber(it.result.exercisePoints));
+        g.setFont(monoFont(12.0f, true)); g.setColour(selected ? p.selInk : p.ink);
+        g.drawText(res, r.removeFromRight(36), juce::Justification::centredRight, false);
+        r.removeFromRight(6);
+    }
     g.setFont(uiFont(12.5f, selected));
     g.setColour(selected ? p.selInk : p.ink);
-    g.drawText(it.file.getFileNameWithoutExtension(), r, juce::Justification::centredLeft, true);
+    g.drawText(it.displayName(), r, juce::Justification::centredLeft, true);
 }
 
 void WorkList::selectedRowsChanged(int row) {
@@ -124,7 +139,7 @@ Findings::Findings(Library& l) : lib(l) {
 
 void Findings::refresh() { preset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification); repaint(); }
 
-void Findings::resized() { preset.setBounds(10, 34 + 8, getWidth() - 20, 28); }
+void Findings::resized() { preset.setBounds(10, (embedded ? 0 : 34) + 8, getWidth() - 20, 28); }
 
 int Findings::rowHeight() const {
     auto* it = const_cast<Library&>(lib).current();
@@ -134,8 +149,8 @@ int Findings::rowHeight() const {
 
 int Findings::rowAt(juce::Point<int> pt) const {
     auto* it = const_cast<Library&>(lib).current();
-    if (!it || pt.y < kTop || pt.y >= kTop + listHeight()) return -1;
-    const int r = (pt.y - kTop + scroll) / rowHeight();
+    if (!it || pt.y < kTop() || pt.y >= kTop() + listHeight()) return -1;
+    const int r = (pt.y - kTop() + scroll) / rowHeight();
     return r < (int)it->checks.size() ? r : -1;
 }
 
@@ -156,8 +171,8 @@ const Marker* Findings::firstMarker(const std::string& check) const {
 
 void Findings::paint(juce::Graphics& g) {
     const auto& p = pal();
-    drawPanel(g, getLocalBounds().toFloat(), p.pn);
-    g.saveState(); clipPanel(g, getLocalBounds());
+    if (embedded) g.fillAll(p.pn); else drawPanel(g, getLocalBounds().toFloat(), p.pn);
+    g.saveState(); if (!embedded) clipPanel(g, getLocalBounds());
     auto* it = lib.current();
     juce::String note;
     if (it && it->state == Item::State::Ready) {
@@ -165,11 +180,11 @@ void Findings::paint(juce::Graphics& g) {
         for (const auto& c : it->checks) { if (c.status == Status::Fail) ++f; else if (c.status == Status::Warn) ++w; else if (c.status == Status::Info) ++i; }
         note = juce::String(f) + " fail · "_u + juce::String(w) + " warn · "_u + juce::String(i) + " info";
     }
-    drawPanelTitle(g, getLocalBounds().removeFromTop(34), "Findings", note);
+    if (!embedded) drawPanelTitle(g, getLocalBounds().removeFromTop(34), "Findings", note);
     if (!it || it->state != Item::State::Ready) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
         g.drawText(it ? (it->state == Item::State::Failed ? it->error : juce::String("Analysing ...")) : juce::String("No file yet."),
-                   getLocalBounds().withTrimmedTop(kTop).reduced(12, 6).removeFromTop(20), juce::Justification::centredLeft, true);
+                   getLocalBounds().withTrimmedTop(kTop()).reduced(12, 6).removeFromTop(20), juce::Justification::centredLeft, true);
         g.restoreState();
         return;
     }
@@ -177,11 +192,11 @@ void Findings::paint(juce::Graphics& g) {
     scroll = juce::jlimit(0, std::max(0, n * rh - listHeight()), scroll);
     {
         juce::Graphics::ScopedSaveState clipRows(g);
-        g.reduceClipRegion(0, kTop, getWidth(), listHeight());
+        g.reduceClipRegion(0, kTop(), getWidth(), listHeight());
         for (int r = 0; r < n; ++r) {
             const auto& c = it->checks[(size_t)r];
-            auto row = juce::Rectangle<int>(0, kTop + r * rh - scroll, getWidth(), rh);
-            if (row.getBottom() < kTop || row.getY() > kTop + listHeight()) continue;
+            auto row = juce::Rectangle<int>(0, kTop() + r * rh - scroll, getWidth(), rh);
+            if (row.getBottom() < kTop() || row.getY() > kTop() + listHeight()) continue;
             g.setColour(r == hover ? p.btnHi : (r % 2 ? p.zeb : p.pn));
             g.fillRect(row);
             auto in = row.reduced(10, 0);
@@ -190,7 +205,7 @@ void Findings::paint(juce::Graphics& g) {
             const Marker* m = firstMarker(c.id);
             if (m) {
                 g.setFont(monoFont(11.5f, false)); g.setColour(p.ink);
-                g.drawText(juce::String(formatTimecode(m->time, 25.0)), in.removeFromRight(100), juce::Justification::centredRight, false);
+                g.drawText(juce::String(formatTimecode(it->tcStart + m->time, fps)), in.removeFromRight(100), juce::Justification::centredRight, false);
                 in.removeFromRight(6);
             }
             if (rh >= 44) {
@@ -218,9 +233,9 @@ void Findings::paint(juce::Graphics& g) {
     g.setColour(p.ln); g.drawRoundedRectangle(bottom.toFloat().reduced(0.5f), 8.0f, 1.0f);
     g.setFont(uiFont(12.0f, true)); g.setColour(p.ink);
     g.drawText("QC", bottom.reduced(10, 0), juce::Justification::centredLeft, false);
-    const juce::String v = verdictText(it->verdict);
+    const juce::String v = verdictLabel(it->qc(), lib.studioMode);
     const float pw = (float)juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f, true), v) + 26.0f;
-    drawChip(g, bottom.toFloat().removeFromRight(pw + 8.0f).withSizeKeepingCentre(pw, 20.0f), v, verdictColour(it->verdict));
+    drawChip(g, bottom.toFloat().removeFromRight(pw + 8.0f).withSizeKeepingCentre(pw, 20.0f), v, verdictColour(it->qc()));
     g.restoreState();
 }
 
@@ -304,7 +319,7 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     g.setFont(monoFont(12.0f, true)); g.setColour(selected ? p.selInk : num);
     g.drawText(juce::String(row + 1), r.removeFromLeft(28), juce::Justification::centredLeft, false);
     g.setFont(monoFont(11.5f, false)); g.setColour(selected ? p.selInk : p.mu);
-    g.drawText(juce::String(formatTimecode(m.time, fps)), r.removeFromRight(100), juce::Justification::centredRight, false);
+    g.drawText(juce::String(formatTimecode(it->tcStart + m.time, fps)), r.removeFromRight(100), juce::Justification::centredRight, false);
     r.removeFromRight(8);
     auto tag = r.removeFromRight(56);
     g.setFont(uiFont(10.5f)); g.setColour(selected ? p.selInk : p.mu);

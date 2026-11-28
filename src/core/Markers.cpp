@@ -9,15 +9,18 @@ static std::string fmt1(const char* f, double x) { char b[96]; std::snprintf(b, 
 
 std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
     std::vector<Marker> out;
+    if (r.dataPair >= 0 && r.channels <= 2) return out;   // a Dolby E / data stream: its "clipping" is data
     for (const auto& e : r.events) {
-        Marker m; m.automatic = true; m.time = e.start;
+        Marker m; m.automatic = true; m.time = e.start; m.value = e.value;
         switch (e.kind) {
             case Event::Kind::Clipping:
                 m.text = e.count > 1 ? "Clipping (" + std::to_string(e.count) + "x)" : "Clipping";
+                m.value = e.count;
                 m.status = Status::Fail; m.check = "clip"; m.end = e.end > e.start + 0.05 ? e.end : 0.0; break;
             case Event::Kind::SilenceGap:
                 if (!p.checkSilenceGaps) continue;
                 m.text = fmt1("Dropout %.1f s", e.end - e.start);
+                m.value = e.end - e.start;
                 m.status = Status::Warn; m.check = "gaps"; m.end = e.end; break;
             case Event::Kind::OutOfPhase:
                 m.text = fmt1("Out of phase (%.2f)", e.value);
@@ -31,7 +34,7 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
         bool clipped = false;
         for (const auto& c : r.events) if (c.kind == Event::Kind::Clipping && e.start <= c.end + 0.5 && e.end >= c.start - 0.5) clipped = true;
         if (clipped) continue;
-        Marker m; m.automatic = true; m.time = e.start; m.end = e.end > e.start + 0.05 ? e.end + 0.01 : 0.0;
+        Marker m; m.automatic = true; m.time = e.start; m.value = e.value; m.end = e.end > e.start + 0.05 ? e.end + 0.01 : 0.0;
         m.text = fmt1("True peak %+.1f dBTP", std::ceil(e.value * 10.0 - 1e-9) / 10.0 + 0.0);
         if (m.text == "True peak -0.0 dBTP") m.text = "True peak +0.0 dBTP";   // rounded up: -0.96 shows -0.9, not -1.0
         m.status = e.value > p.truePeakWarn ? Status::Fail : Status::Warn;

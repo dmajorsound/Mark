@@ -21,6 +21,7 @@ public:
     void setPosition(double sec);
     double length() const;
     juce::AudioDeviceManager& devices() { return dm; }
+    bool isDownmixing() const { return downmixing; }   // 5.1 heard as the stereo downmix
 private:
     juce::AudioDeviceManager dm;
     juce::AudioSourcePlayer out;
@@ -29,7 +30,7 @@ private:
     juce::AudioBuffer<float> buffer;
     std::shared_ptr<const Audio> audio;
     double manualPos = 0.0;   // (no device: the position is kept here)
-    bool device = false;
+    bool device = false, downmixing = false;
 };
 
 } // namespace mark

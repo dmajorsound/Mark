@@ -12,7 +12,14 @@ struct Audio {
     double sampleRate = 48000.0;
     int bitsPerSample = 0;          // 0 = unknown / not meaningful (MP3, AAC)
     bool lossy = false;             // MP3, AAC: lengths are checked to the frame, not to the sample
-    std::vector<std::vector<float>> ch;
+    std::vector<std::vector<float>> ch;     // 5.1 always in ITU/SMPTE order here: L R C LFE Ls Rs (see detectSurroundOrder)
+    // how the file came in (5.1)
+    enum class Layout { Interleaved, SplitMono } layout = Layout::Interleaved;
+    int detectedOrder = 0;                  // 5.1 interleaved: 0 unclear, 1 ITU/SMPTE (L R C LFE Ls Rs), 2 film (L C R Ls Rs LFE)
+    std::vector<std::string> splitMissing;  // split mono: channels without a file ("Ls")
+    bool splitLengthMismatch = false;       // split mono: the files differ in length or sample rate
+    int splitFiles = 0;
+    double tcStartSec = 0.0;               // BWF time reference (seconds since midnight), 0 if none
     int64_t length() const { return ch.empty() ? 0 : (int64_t)ch[0].size(); }
     int channels() const { return (int)ch.size(); }
 };
@@ -47,6 +54,18 @@ struct Report {
     double correlation = 1.0;       // whole file, L/R
     int silentChannel = -1;         // index of a channel that is digital silence while others are not, else -1
 
+    // 5.1 (6 channels, ITU/SMPTE order)
+    Audio::Layout layout = Audio::Layout::Interleaved;
+    int detectedOrder = 0, splitFiles = 0;
+    double tcStartSec = 0.0;
+    std::vector<std::string> splitMissing;
+    bool splitLengthMismatch = false;
+    double channelPeakDb[8] = { -1e9, -1e9, -1e9, -1e9, -1e9, -1e9, -1e9, -1e9 };
+    double lfeHighRatio = 0.0;              // share of the LFE's energy above ~150 Hz
+    double downmixTruePeakDbtp = -1e9, downmixLufs = -1e9, downmixCorrelation = 1.0;   // ITU stereo downmix
+    // SMPTE 337 data in a channel pair (Dolby E, AC-3 ...): pair index (0 = ch 1/2), word length, data type (28 = Dolby E)
+    int dataPair = -1, dataBits = 0, dataType = -1;
+
     // problems found at a place
     int clippedRuns = 0;
     std::vector<Event> events;      // clipping, silence gaps, out-of-phase (true-peak overs come from the preset)
@@ -54,6 +73,18 @@ struct Report {
 
 // The full analysis. Lossless, deterministic; about 1-2 s per hour of stereo audio on an M2.
 Report analyze(const Audio& a);
+
+// 5.1 interleaved: which channel is the LFE? (the one with almost no energy above ~150 Hz)
+// returns 1 for ITU/SMPTE (LFE 4th: L R C LFE Ls Rs), 2 for film / Pro Tools (LFE 6th: L C R Ls Rs LFE), 0 if unclear
+int detectSurroundOrder(const Audio& a);
+// film order (L C R Ls Rs LFE) -> ITU/SMPTE (L R C LFE Ls Rs), in place
+void filmToSmpte(Audio& a);
+// the share of a channel's energy above about 150 Hz (0..1; 0 for silence)
+double highShare(const std::vector<float>& x, double fs);
+
+// SMPTE 337 burst preambles (Pa/Pb) in a channel pair: Dolby E and other data carried in PCM
+struct DataStream { int pair = -1, bits = 0, type = -1; };
+DataStream findSmpte337(const Audio& a);
 
 // True-peak overs above a limit, grouped (gaps under 1 s join): used for the markers of a preset.
 std::vector<Event> truePeakOvers(const Report& r, double limitDbtp);

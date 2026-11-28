@@ -1,12 +1,12 @@
-MARK VERSION – first test build (Mac, Apple Silicon and Intel)
+MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
-What works in this build:
-- Drop several WAV, AIFF, FLAC, MP3 or M4A files at once: MARK analyses them all (batch).
-- Loudness after EBU R128 (integrated, short-term curve, loudness range), true peak, sample rate, bit depth, channels.
-- Clipping, dropouts (digital silence inside the mix), mono-as-stereo, a silent channel, out-of-phase passages: as numbered markers.
-- Wave and X-ray (spectrogram) view with five colour presets, zoom, player with Space as play/stop.
-- Markers by hand (M), edit (E), ignore (I), export as CSV for REAPER's Region/Marker Manager.
-- Traffic lights per check and the QC verdict: Approved / Approved with notes / Needs correction.
-- Dark, light or system look (click the MARK icon).
+New in 0.2:
+- Moodle: drop "Download all submissions" (ZIP) and the grading worksheet (CSV); students listed by last name.
+- Grade tab: QC decision, points per criterion with MARK's suggestion, days late, grade (grade scale) or exercise points, feedback text with spell check.
+- Feedback sheet per student (German or English) and Export for Moodle (filled worksheet + feedback ZIP + course overview).
+- Settings (Cmd ,): feedback language, name, course, frame rate, look, interface size, audio device, grade scale, preset editor.
+- Reviews are saved automatically.
+
+Also: loudness (EBU R128), true peak, clipping, dropouts, stereo checks, X-ray / wave view, markers, REAPER CSV, reports.

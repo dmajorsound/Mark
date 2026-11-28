@@ -1,0 +1,40 @@
+#pragma once
+// The Settings window (Cmd ,): General, Audio, Grade scale, Presets. Everything is saved at once.
+#include "Library.h"
+#include "Theme.h"
+#include <juce_audio_utils/juce_audio_utils.h>
+
+namespace mark {
+
+// what the settings change in the app (MainComponent fills these in)
+struct SettingsHost {
+    std::function<juce::String()> getFeedbackLang; std::function<void(const juce::String&)> setFeedbackLang;
+    std::function<juce::String()> getTeacher;      std::function<void(const juce::String&)> setTeacher;
+    std::function<juce::String()> getCourse;       std::function<void(const juce::String&)> setCourse;
+    std::function<double()> getFps;                std::function<void(double)> setFps;
+    std::function<int()> getTheme;                 std::function<void(int)> setTheme;        // 0 System, 1 Dark, 2 Light
+    std::function<float()> getUiScale;             std::function<void(float)> setUiScale;
+    std::function<bool()> getStudio;               std::function<void(bool)> setStudio;
+    std::function<double()> getDefaultTc;          std::function<void(double)> setDefaultTc;   // seconds
+    std::function<void()> presetsChanged;          // saved to disk, the app updates
+    std::function<void()> scaleChanged;
+    juce::AudioDeviceManager* devices = nullptr;
+    Library* lib = nullptr;
+};
+
+// presets and the grade scale as files / JSON (Presets: <data folder>/presets.json)
+juce::var presetToVar(const Preset& p);
+Preset presetFromVar(const juce::var& v);
+juce::var scaleToVar(const GradeScale& s);
+GradeScale scaleFromVar(const juce::var& v);
+bool loadPresets(std::vector<Preset>& out);
+void savePresets(const std::vector<Preset>& p);
+
+class SettingsWindow : public juce::DocumentWindow {
+public:
+    SettingsWindow(SettingsHost host, int page = 0);
+    void closeButtonPressed() override { setVisible(false); }
+    void showPage(int page);
+};
+
+} // namespace mark

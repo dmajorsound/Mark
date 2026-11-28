@@ -26,6 +26,9 @@ enum class ThemeMode { System, Dark, Light };
 juce::Font uiFont(float size, bool semibold = false);
 juce::Font monoFont(float size, bool medium = true);
 
+// after a change of the look: every text editor below c gets the current text colour (typed text keeps its colour)
+void recolourTextEditors(juce::Component& c);
+
 // rounded panel with a 1 px line
 void drawPanel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, float radius = 10.0f);
 // small status pill: Pass / Warn / Fail / Info

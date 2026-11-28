@@ -43,7 +43,8 @@ juce::String reportHtml(const Item& it, const Preset& preset, double fps) {
     h << "<h1>" << esc(it.file.getFileName()) << "</h1>\n";
     h << "<p class=\"sub\">" << esc(juce::String(preset.name)) << " &middot; " << esc(it.format) << " &middot; "
       << esc(juce::String(formatTimecode(it.report.durationSec, fps))) << "</p>\n";
-    h << "<p>QC: <span class=\"pill\" style=\"background:" << verdictColourHex(it.verdict) << "\">" << verdictText(it.verdict) << "</span></p>\n";
+    h << "<p>QC: <span class=\"pill\" style=\"background:" << verdictColourHex(it.qc()) << "\">" << verdictText(it.qc()) << "</span>"
+      << (it.tcStart > 0 ? " &middot; start TC " + esc(juce::String(formatTimecode(it.tcStart, fps))) : juce::String()) << "</p>\n";
 
     h << "<h2>Findings</h2>\n<table><tr><th></th><th>Check</th><th>Value</th><th>Note</th></tr>\n";
     for (const auto& c : it.checks)
@@ -57,8 +58,8 @@ juce::String reportHtml(const Item& it, const Preset& preset, double fps) {
         ++n;
         if (m.ignored) continue;
         ++shown;
-        h << "<tr><td class=\"mono\">" << n << "</td><td class=\"mono\">" << esc(juce::String(formatTimecode(m.time, fps)));
-        if (m.end > m.time) h << " &ndash; " << esc(juce::String(formatTimecode(m.end, fps)));
+        h << "<tr><td class=\"mono\">" << n << "</td><td class=\"mono\">" << esc(juce::String(formatTimecode(it.tcStart + m.time, fps)));
+        if (m.end > m.time) h << " &ndash; " << esc(juce::String(formatTimecode(it.tcStart + m.end, fps)));
         h << "</td><td>" << esc(juce::String::fromUTF8(m.text.c_str())) << "</td><td class=\"hint\">" << (m.automatic ? "auto" : "") << "</td></tr>\n";
     }
     if (shown == 0) h << "<tr><td colspan=\"4\" class=\"hint\">No markers.</td></tr>\n";
@@ -66,6 +67,27 @@ juce::String reportHtml(const Item& it, const Preset& preset, double fps) {
     h << "<footer>MARK " << MARK_VERSION_STRING << " &middot; " << juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M") << " &middot; dmajorsound.com</footer>\n";
     h << "</body></html>\n";
     return h;
+}
+
+juce::String qcListCsv(const Item& it, double fps) {
+    auto q = [](const juce::String& s) { return "\"" + s.replace("\"", "\"\"") + "\""; };
+    juce::StringArray rows;
+    rows.add("\"#\",\"Timecode in\",\"Timecode out\",\"Status\",\"Finding\",\"Source\"");
+    int n = 0;
+    for (const auto& c : it.checks)
+        if (c.status == Status::Warn || c.status == Status::Fail)
+            rows.add(q(juce::String(++n)) + "," + q("whole file") + "," + q("") + "," + q(chipText(c.status)) + ","
+                     + q(juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " - " + juce::String(c.hint))) + "," + q("check"));
+    for (const auto& m : it.markers) {
+        if (m.ignored) continue;
+        rows.add(q(juce::String(++n)) + "," + q(juce::String(formatTimecode(it.tcStart + m.time, fps))) + "," + q(m.end > m.time ? juce::String(formatTimecode(it.tcStart + m.end, fps)) : juce::String()) + ","
+                 + q(m.automatic ? chipText(m.status) : "Note") + "," + q(juce::String::fromUTF8(m.text.c_str())) + "," + q(m.automatic ? "analysis" : "by hand"));
+    }
+    return juce::String(juce::CharPointer_UTF8("\xEF\xBB\xBF")) + rows.joinIntoString("\n") + "\n";
+}
+
+juce::File qcListFileFor(const Item& it, const juce::File& folder) {
+    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_MARK_QC.csv");
 }
 
 juce::File markersFileFor(const Item& it, const juce::File& folder) {
@@ -79,8 +101,13 @@ int exportItems(const std::vector<Item*>& items, const Preset& preset, double fp
     int written = 0;
     for (const Item* it : items) {
         if (!it || it->state != Item::State::Ready) continue;
+        if (what == ExportWhat::QcList) {
+            if (qcListFileFor(*it, folder).replaceWithText(qcListCsv(*it, fps), false, false, "\n")) ++written;
+            else error = "Could not write " + qcListFileFor(*it, folder).getFileName();
+            continue;
+        }
         if (what != ExportWhat::Report) {
-            if (markersFileFor(*it, folder).replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers).c_str()), false, false, "\n")) ++written;
+            if (markersFileFor(*it, folder).replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers, it->tcStart).c_str()), false, false, "\n")) ++written;
             else error = "Could not write " + markersFileFor(*it, folder).getFileName();
         }
         if (what != ExportWhat::Markers) {

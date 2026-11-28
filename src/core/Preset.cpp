@@ -18,6 +18,19 @@ std::vector<Preset> Preset::builtIn() {
     web.minBits = 16;
     v.push_back(web);
 
+    Preset surround;
+    surround.name = "5.1 mix (EBU R128, -23 LUFS)";
+    surround.channels = 6;
+    surround.realStereo = false;
+    v.push_back(surround);
+
+    Preset atsc;
+    atsc.name = "ATSC A/85 (-24 LKFS, -2 dBTP)";
+    atsc.targetLufs = -24.0;
+    atsc.truePeakMax = -2.0;
+    atsc.truePeakWarn = -1.0;
+    v.push_back(atsc);
+
     Preset tv;
     tv.name = "Broadcast short form (-23 LUFS, -3 dBTP)";
     tv.truePeakMax = -3.0;
@@ -75,6 +88,14 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
         }
     }
 
+    // ---- data instead of sound (Dolby E, AC-3 ... in a channel pair) ----
+    if (r.dataPair >= 0) {
+        const std::string what = r.dataType == 28 ? "Dolby E" : r.dataType == 1 ? "AC-3" : "SMPTE 337 data (type " + std::to_string(r.dataType) + ")";
+        add("data", "Encoded stream", what + " in ch " + std::to_string(r.dataPair * 2 + 1) + "/" + std::to_string(r.dataPair * 2 + 2) + ", " + std::to_string(r.dataBits) + " bit",
+            Status::Info, "Encoded data, not sound: loudness and peaks of this pair are not meaningful until it is decoded.");
+        if (r.channels <= 2) return out;   // the whole file is the stream: no sound to measure
+    }
+
     // ---- loudness ----
     if (r.integratedLufs < -900) add("lufs", "Integrated", "silent", Status::Fail, "The file is silent.");
     else {
@@ -102,14 +123,56 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
         else add("gaps", "Dropouts", std::to_string(gaps) + (gaps == 1 ? " gap" : " gaps"), Status::Warn, "Digital silence inside the mix: missing atmo or a cut?");
     }
 
+    // ---- 5.1 ----
+    if (r.channels == 6) {
+        static const char* names[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
+        // how it came: interleaved (in which order) or split mono files
+        if (r.layout == Audio::Layout::SplitMono) {
+            std::string miss;
+            for (const auto& m : r.splitMissing) miss += (miss.empty() ? "" : ", ") + m;
+            if (!miss.empty()) add("layout", "5.1 files", std::to_string(r.splitFiles) + " mono files, missing " + miss, Status::Fail, "The set needs six files: L, R, C, LFE, Ls, Rs.");
+            else if (r.splitLengthMismatch) add("layout", "5.1 files", "6 mono files, lengths differ", Status::Fail, "All six files must have the same length and sample rate.");
+            else add("layout", "5.1 files", "6 mono files (split)", Status::Pass, "");
+        } else {
+            const char* order = r.detectedOrder == 1 ? "ITU/SMPTE (L R C LFE Ls Rs)" : r.detectedOrder == 2 ? "film (L C R Ls Rs LFE)" : "order unclear";
+            const std::string v = std::string("interleaved, ") + order;
+            if (r.detectedOrder == 0) add("layout", "5.1 order", v, Status::Info, "MARK could not find the LFE; it reads the file as ITU/SMPTE (L R C LFE Ls Rs).");
+            else if (r.detectedOrder == p.surroundOrder) add("layout", "5.1 order", v, Status::Pass, "");
+            else add("layout", "5.1 order", v, Status::Warn, std::string("Deliver in ") + (p.surroundOrder == 2 ? "film order (L C R Ls Rs LFE)" : "ITU/SMPTE order (L R C LFE Ls Rs)") + ": check the output path / export setting.");
+        }
+        // LFE: only low end
+        if (r.channelPeakDb[3] < -100) add("lfe", "LFE", "empty", Status::Info, "");
+        else if (r.lfeHighRatio > 0.08) add("lfe", "LFE", fmt("%.0f %% above 150 Hz", r.lfeHighRatio * 100.0), Status::Warn, "The LFE carries content above 150 Hz: low-pass it (120 Hz).");
+        else add("lfe", "LFE", "low end only", Status::Pass, "");
+        // centre and surrounds used?
+        if (r.channelPeakDb[2] < -100) add("center", "Center", "empty", Status::Warn, "The center is empty: dialogue usually belongs in C.");
+        else add("center", "Center", fmt("peak %.1f dBFS", r.channelPeakDb[2]), Status::Pass, "");
+        // (a missing split file is already reported above)
+        auto missing = [&](const char* n) { for (auto& m : r.splitMissing) if (m == n) return true; return false; };
+        const bool lsEmpty = r.channelPeakDb[4] < -100 && !missing("Ls"), rsEmpty = r.channelPeakDb[5] < -100 && !missing("Rs");
+        if (lsEmpty && rsEmpty) add("surrounds", "Surrounds", "empty", Status::Warn, "Ls and Rs are empty: is this really a 5.1 mix?");
+        else if (lsEmpty || rsEmpty) add("surrounds", "Surrounds", std::string(lsEmpty ? "Ls" : "Rs") + " empty", Status::Warn, "One surround channel is empty.");
+        else add("surrounds", "Surrounds", "used", Status::Pass, "");
+        for (int c : { 0, 1 }) if (r.channelPeakDb[c] < -100) add("front", "Front", std::string(names[c]) + " empty", Status::Fail, "A front channel is empty.");
+        // the ITU stereo downmix
+        {
+            const std::string v = (r.downmixTruePeakDbtp < -900 ? std::string("-inf") : fmt("%.1f dBTP", r.downmixTruePeakDbtp))
+                                + (r.downmixLufs < -900 ? std::string() : fmt(", %.1f LUFS", r.downmixLufs));
+            const Status s = r.downmixTruePeakDbtp <= p.truePeakMax + 1e-9 ? Status::Pass : (r.downmixTruePeakDbtp <= p.truePeakWarn + 1e-9 ? Status::Warn : Status::Fail);
+            add("downmix", "Stereo downmix", v, s, s == Status::Pass ? std::string() : "The stereo downmix (ITU) peaks too high: lower the centre or the surrounds.");
+        }
+    }
+
     // ---- stereo ----
-    if (r.channels >= 2) {
+    if (r.channels >= 2 && r.channels != 6) {
         if (r.silentChannel >= 0)
             add("stereo", "Stereo", (r.silentChannel == 0 ? "left silent" : (r.silentChannel == 1 ? "right silent" : "channel " + std::to_string(r.silentChannel + 1) + " silent")), Status::Fail, "One channel is empty.");
         else if (r.identicalChannels)
             add("stereo", "Stereo", "mono as stereo", p.realStereo ? Status::Warn : Status::Info, p.realStereo ? "Left and right are identical." : "");
         else
             add("stereo", "Stereo", "real stereo", Status::Pass, "");
+    }
+    if (r.channels >= 2) {
         int phase = 0; for (const auto& e : r.events) if (e.kind == Event::Kind::OutOfPhase) ++phase;
         const std::string v = fmt("%+.2f", r.correlation);
         if (r.correlation < 0.0) add("phase", "Correlation", v, Status::Fail, "Left and right cancel in mono: check polarity.");

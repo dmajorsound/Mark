@@ -2,6 +2,7 @@
 #include "Theme.h"
 #include <juce_dsp/juce_dsp.h>
 #include <cmath>
+#include <map>
 
 namespace mark {
 
@@ -10,11 +11,86 @@ static juce::StringArray extensions() { return { "wav", "wave", "bwf", "aif", "a
 bool Library::canOpen(const juce::File& f) {
     return f.existsAsFile() && extensions().contains(f.getFileExtension().trimCharactersAtStart(".").toLowerCase());
 }
-bool Library::canOpenOrFolder(const juce::File& f) { return f.isDirectory() || canOpen(f); }
+bool Library::canOpenOrFolder(const juce::File& f) { return f.isDirectory() || canOpen(f) || isMoodleZip(f) || isWorksheet(f); }
 
 juce::String Library::wildcard() {
     juce::StringArray w; for (auto& e : extensions()) w.add("*." + e);
+    w.add("*.zip"); w.add("*.csv");
     return w.joinIntoString(";");
+}
+
+juce::File appDataFolder() {
+    auto f = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+   #if JUCE_MAC
+    f = f.getChildFile("Application Support");
+   #endif
+    f = f.getChildFile("dmajorsound").getChildFile("MARK");
+    f.createDirectory();
+    return f;
+}
+
+juce::String Item::displayName() const {
+    if (moodle.ok && !lastName.empty())
+        return juce::String::fromUTF8(lastName.c_str()) + (firstName.empty() ? juce::String() : ", " + juce::String::fromUTF8(firstName.c_str()));
+    if (!parts.isEmpty()) {
+        juce::String set;
+        Library::channelOfName(file.getFileNameWithoutExtension(), set);
+        return set + (parts.size() == 6 ? " (5.1)" : " (L/R)");
+    }
+    return file.getFileNameWithoutExtension();
+}
+
+int Library::channelOfName(const juce::String& name, juce::String& setName) {
+    // the last part after ".", "_", "-" or " " names the channel
+    const int cut = juce::jmax(name.lastIndexOfChar('.'), name.lastIndexOfChar('_'), name.lastIndexOfChar('-'), name.lastIndexOfChar(' '));
+    if (cut <= 0 || cut >= name.length() - 1) return -1;
+    const juce::String tag = name.substring(cut + 1).toLowerCase();
+    setName = name.substring(0, cut);
+    if (tag == "l") return 0;
+    if (tag == "r") return 1;
+    if (tag == "c") return 2;
+    if (tag == "lfe" || tag == "sw" || tag == "sub") return 3;
+    if (tag == "ls" || tag == "sl" || tag == "lsr") return 4;
+    if (tag == "rs" || tag == "sr" || tag == "rsr") return 5;
+    return -1;
+}
+
+bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, Audio& out, juce::String& format, juce::String& error) {
+    if (parts.isEmpty()) {
+        if (!decode(f, out, format, error)) return false;
+        if (out.channels() == 6) {
+            out.detectedOrder = detectSurroundOrder(out);
+            if (out.detectedOrder == 2) filmToSmpte(out);   // MARK works in ITU/SMPTE order (the check reports the order)
+        }
+        return true;
+    }
+    // split mono: every file into its slot; missing ones stay silent and are reported
+    static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
+    out = Audio();
+    out.layout = Audio::Layout::SplitMono;
+    std::vector<Audio> mono((size_t)parts.size());
+    juce::String fmt0;
+    for (int i = 0; i < parts.size(); ++i) {
+        if (parts[i] == juce::File()) { if (parts.size() == 6) out.splitMissing.push_back(names6[i]); else out.splitMissing.push_back(i == 0 ? "L" : "R"); continue; }
+        juce::String fm, er;
+        if (!decode(parts[i], mono[(size_t)i], fm, er)) { error = parts[i].getFileName() + ": " + er; return false; }
+        ++out.splitFiles;
+        if (fmt0.isEmpty()) { fmt0 = fm; out.tcStartSec = mono[(size_t)i].tcStartSec; out.sampleRate = mono[(size_t)i].sampleRate; out.bitsPerSample = mono[(size_t)i].bitsPerSample; out.lossy = mono[(size_t)i].lossy; }
+        if (std::abs(mono[(size_t)i].sampleRate - out.sampleRate) > 0.5) out.splitLengthMismatch = true;
+    }
+    int64_t len = -1;
+    for (auto& m : mono) if (m.channels() > 0) { if (len >= 0 && m.length() != len) out.splitLengthMismatch = true; len = std::max(len, m.length()); }
+    if (len <= 0) { error = "The split files contain no audio."; return false; }
+    out.ch.assign((size_t)parts.size(), std::vector<float>((size_t)len, 0.0f));
+    for (int i = 0; i < parts.size(); ++i)
+        if (mono[(size_t)i].channels() > 0) {
+            auto& src = mono[(size_t)i].ch[0];
+            std::copy(src.begin(), src.end(), out.ch[(size_t)i].begin());
+        }
+    const juce::String kind = fmt0.upToFirstOccurrenceOf(" ", false, false);
+    const juce::String rest = fmt0.fromFirstOccurrenceOf("· "_u, false, false).replace("PCM ", "");
+    format = kind + " · split mono, "_u + juce::String(out.splitFiles) + " files · "_u + rest;
+    return true;
 }
 
 Library::Library() : alive(std::make_shared<std::atomic<bool>>(true)) { presetList = Preset::builtIn(); }
@@ -22,6 +98,7 @@ Library::Library() : alive(std::make_shared<std::atomic<bool>>(true)) { presetLi
 Library::~Library() {
     *alive = false;
     pool.removeAllJobs(true, 20000);
+    saveDirtyReviews();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -34,6 +111,12 @@ bool Library::decode(const juce::File& f, Audio& out, juce::String& format, juce
     const juce::int64 n = rd->lengthInSamples;
     if (nc <= 0 || n <= 0) { error = "The file contains no audio."; return false; }
     if (n > (juce::int64)rd->sampleRate * 60 * 60 * 4) { error = "The file is longer than 4 hours."; return false; }
+    // BWF: the time reference (samples since midnight) is the timecode of the first sample
+    {
+        const juce::String tr = rd->metadataValues.getValue("TimeReference", rd->metadataValues.getValue(juce::WavAudioFormat::bwavTimeReference, "0"));
+        const juce::int64 samples = tr.getLargeIntValue();
+        out.tcStartSec = samples > 0 && rd->sampleRate > 0 ? (double)samples / rd->sampleRate : 0.0;
+    }
     const juce::String ext = f.getFileExtension().trimCharactersAtStart(".").toLowerCase();
     out.sampleRate = rd->sampleRate;
     out.lossy = ext == "mp3" || ext == "m4a" || ext == "aac" || ext == "ogg";
@@ -173,11 +256,11 @@ static std::shared_ptr<Spectro> makeSpectro(const Audio& a) {
 // ---------------------------------------------------------------------------------------------------------------------
 struct Library::Job final : juce::ThreadPoolJob {
     Job(Library& l, Item& i, bool analyse, bool keepAudio)
-        : juce::ThreadPoolJob("MARK analysis"), lib(&l), item(&i), alive(l.alive), file(i.file), doAnalysis(analyse), keep(keepAudio) {}
+        : juce::ThreadPoolJob("MARK analysis"), lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), doAnalysis(analyse), keep(keepAudio) {}
     JobStatus runJob() override {
         auto audio = std::make_shared<Audio>();
         juce::String format, error;
-        const bool ok = decode(file, *audio, format, error);
+        const bool ok = decodeItem(file, parts, *audio, format, error);
         Report rep;
         std::shared_ptr<const Peaks> pk;
         std::shared_ptr<const Spectro> sp;
@@ -192,7 +275,13 @@ struct Library::Job final : juce::ThreadPoolJob {
             else {
                 // the audio stays only while this file is still the selected one
                 if (keepAudio && l->current() == it) it->audio = keptAudio;
-                if (analysed) { it->report = std::move(rep); it->peaks = pk; it->spectro = sp; it->format = format; it->state = Item::State::Ready; l->apply(*it); }
+                if (analysed) {
+                    it->report = std::move(rep); it->peaks = pk; it->spectro = sp; it->format = format; it->state = Item::State::Ready;
+                    it->tcStart = it->report.tcStartSec > 0 ? it->report.tcStartSec : l->defaultStart;
+                    l->apply(*it);
+                    if (!it->reviewLoaded) { it->reviewLoaded = true; l->loadReview(*it); }
+                    l->computeResult(*it);
+                }
             }
             if (l->onChange) l->onChange();
         });
@@ -201,35 +290,94 @@ struct Library::Job final : juce::ThreadPoolJob {
     Library* lib; Item* item;
     std::shared_ptr<std::atomic<bool>> alive;
     juce::File file;
+    juce::Array<juce::File> parts;
     bool doAnalysis, keep;
 };
 
+juce::Array<juce::File> Library::unpackZip(const juce::File& zip) {
+    // into the data folder (Sessions/<zip name>), so the download folder stays as it is
+    juce::Array<juce::File> out;
+    juce::ZipFile z(zip);
+    const juce::File dest = appDataFolder().getChildFile("Sessions").getChildFile(zip.getFileNameWithoutExtension());
+    dest.createDirectory();
+    const auto r = z.uncompressTo(dest, true);
+    if (r.failed()) { lastAddMessage = "The ZIP could not be unpacked: " + r.getErrorMessage(); return out; }
+    out.add(dest);
+    return out;
+}
+
 void Library::add(const juce::Array<juce::File>& dropped) {
-    // folders: every audio file in them, also in sub-folders (e.g. an unpacked Moodle download)
-    juce::Array<juce::File> files;
+    lastAddMessage.clear();
+    // a Moodle ZIP is unpacked, a CSV is the grading worksheet, folders bring every audio file in them
+    juce::Array<juce::File> files, folders;
     for (const auto& f : dropped) {
-        if (f.isDirectory()) {
-            for (const auto& e : juce::RangedDirectoryIterator(f, true, "*", juce::File::findFiles))
-                if (!e.isHidden() && canOpen(e.getFile())) files.add(e.getFile());
-        } else files.add(f);
+        if (f.isDirectory()) folders.add(f);
+        else if (isMoodleZip(f)) folders.addArray(unpackZip(f));
+        else if (isWorksheet(f)) {
+            Worksheet w;
+            if (w.load(f.loadFileAsString().toStdString())) {
+                sheet = std::move(w); sheetFile = f; worksheetLoaded = true;
+                lastAddMessage = "Grading worksheet: " + juce::String((int)sheet.rows.size() - 1) + " students";
+            } else lastAddMessage = f.getFileName() + " is not a Moodle grading worksheet";
+        }
+        else files.add(f);
     }
+    for (const auto& d : folders)
+        for (const auto& e : juce::RangedDirectoryIterator(d, true, "*", juce::File::findFiles))
+            if (!e.isHidden() && canOpen(e.getFile())) files.add(e.getFile());
+            else if (!e.isHidden() && isWorksheet(e.getFile()) && !worksheetLoaded) add({ e.getFile() });
+    // split mono sets (Pro Tools "Mix.L.wav", "Mix.C.wav" ... or "_L", "_C" ...): one entry per set
+    struct Set { juce::Array<juce::File> slot; int count = 0; bool surround = false; };
+    std::map<juce::String, Set> sets;
+    juce::Array<juce::File> singles;
     for (const auto& f : files) {
         if (!canOpen(f)) continue;
+        juce::String setName;
+        const int c = channelOfName(f.getFileNameWithoutExtension(), setName);
+        if (c < 0) { singles.add(f); continue; }
+        auto& st = sets[f.getParentDirectory().getFullPathName() + "/" + setName.toLowerCase()];
+        if (st.slot.isEmpty()) for (int k = 0; k < 6; ++k) st.slot.add(juce::File());
+        if (st.slot[c] == juce::File()) ++st.count;
+        st.slot.set(c, f);
+        if (c >= 2) st.surround = true;
+    }
+    std::vector<std::pair<juce::File, juce::Array<juce::File>>> entries;
+    for (auto& f : singles) entries.push_back({ f, {} });
+    for (auto& [key, st] : sets) {
+        juce::ignoreUnused(key);
+        juce::Array<juce::File> parts;
+        if (st.surround && st.count >= 3) parts = st.slot;                                   // 5.1 (missing channels are reported)
+        else if (!st.surround && st.count == 2) { parts.add(st.slot[0]); parts.add(st.slot[1]); }   // a split stereo pair
+        if (parts.isEmpty()) { for (auto& f : st.slot) if (f != juce::File()) entries.push_back({ f, {} }); continue; }
+        juce::File first; for (auto& f : parts) if (f != juce::File()) { first = f; break; }
+        entries.push_back({ first, parts });
+    }
+    for (const auto& [f, parts] : entries) {
         bool there = false;
-        for (auto& it : items) if (it->file == f) there = true;
+        for (auto& it : items) {
+            if (it->file == f) there = true;
+            for (auto& p : it->parts) if (p != juce::File() && (p == f || parts.contains(p))) there = true;
+        }
         if (there) continue;
         auto it = std::make_unique<Item>();
         it->file = f;
+        it->parts = parts;
         it->state = Item::State::Analysing;
+        // the student from Moodle's folder or file name
+        std::vector<std::string> pathParts;
+        for (juce::File p = f; p.getParentDirectory() != p; p = p.getParentDirectory()) pathParts.insert(pathParts.begin(), p.getFileName().toStdString());
+        it->moodle = parseMoodlePath(pathParts);
+        if (it->moodle.ok) splitName(it->moodle.fullName, it->firstName, it->lastName);
         Item& ref = *it;
         items.push_back(std::move(it));
         if (sel < 0) sel = (int)items.size() - 1;
         pool.addJob(new Job(*this, ref, true, sel == (int)items.size() - 1), true);
     }
-    // sorted by file name (students' last names come first in the naming rule)
+    // by last name, then first name, then file name (without Moodle: by file name)
     Item* cur = current();
     std::stable_sort(items.begin(), items.end(), [](const std::unique_ptr<Item>& a, const std::unique_ptr<Item>& b) {
-        return a->file.getFileName().compareNatural(b->file.getFileName()) < 0; });
+        const int c = a->displayName().compareNatural(b->displayName());
+        return c != 0 ? c < 0 : a->file.getFileName().compareNatural(b->file.getFileName()) < 0; });
     for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
     if (onChange) onChange();
 }
@@ -247,9 +395,13 @@ void Library::select(int i) {
 void Library::apply(Item& it) {
     it.checks = evaluate(it.report, presetList[(size_t)preset]);
     it.verdict = verdictOf(it.checks);
-    std::vector<Marker> keep;
-    for (auto& m : it.markers) if (!m.automatic) keep.push_back(m);
+    std::vector<Marker> keep, oldAutos;
+    for (auto& m : it.markers) (m.automatic ? oldAutos : keep).push_back(m);
     auto autos = autoMarkers(it.report, presetList[(size_t)preset], it.nextMarkerId);
+    // the same automatic marker as before keeps its id, its edited text and "ignored"
+    for (auto& m : autos)
+        for (const auto& o : oldAutos)
+            if (o.check == m.check && std::abs(o.time - m.time) < 0.02) { m.id = o.id; m.ignored = o.ignored; m.text = o.text; break; }
     keep.insert(keep.end(), autos.begin(), autos.end());
     std::stable_sort(keep.begin(), keep.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
     it.markers = std::move(keep);
@@ -259,8 +411,103 @@ void Library::apply(Item& it) {
 void Library::setPreset(int i) {
     if (i < 0 || i >= (int)presetList.size()) return;
     preset = i;
-    for (auto& it : items) if (it->state == Item::State::Ready) apply(*it);
+    for (auto& it : items) if (it->state == Item::State::Ready) { apply(*it); computeResult(*it); }
     if (onChange) onChange();
+}
+
+void Library::setPresets(std::vector<Preset> p, int index) {
+    if (p.empty()) return;
+    presetList = std::move(p);
+    preset = -1;
+    setPreset(juce::jlimit(0, (int)presetList.size() - 1, index));
+}
+
+void Library::setDefaultTcStart(double sec) {
+    defaultStart = std::max(0.0, sec);
+    for (auto& it : items) if (it->state == Item::State::Ready) it->tcStart = it->report.tcStartSec > 0 ? it->report.tcStartSec : defaultStart;
+    if (onChange) onChange();
+}
+
+void Library::setScale(const GradeScale& s) {
+    gradeScale = s;
+    for (auto& it : items) if (it->state == Item::State::Ready) computeResult(*it);
+    if (onChange) onChange();
+}
+
+void Library::computeResult(Item& it) {
+    const Grading& g = presetList[(size_t)preset].grading;
+    it.input.points.resize(g.criteria.size(), -1.0);
+    it.result = mark::computeResult(g, gradeScale, it.checks, it.qc(), it.input);
+}
+
+void Library::reviewChanged(Item& it) {
+    computeResult(it);
+    if (std::find(dirty.begin(), dirty.end(), &it) == dirty.end()) dirty.push_back(&it);
+}
+
+void Library::saveDirtyReviews() {
+    for (Item* it : dirty) saveReview(*it);
+    dirty.clear();
+}
+
+// ---- the review on disk: Reviews/<file name>_<hash of the path>.json ----
+juce::File Library::reviewFileFor(const Item& it) const {
+    const juce::String key = it.file.getFileNameWithoutExtension().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-").substring(0, 60)
+                           + "_" + juce::String::toHexString(it.file.getFullPathName().hashCode64());
+    return appDataFolder().getChildFile("Reviews").getChildFile(key + ".json");
+}
+
+void Library::saveReview(Item& it) {
+    auto* o = new juce::DynamicObject();
+    o->setProperty("file", it.file.getFullPathName());
+    o->setProperty("comment", juce::String::fromUTF8(it.comment.c_str()));
+    o->setProperty("qc", it.qcChoice);
+    o->setProperty("lateDays", it.input.lateDays);
+    o->setProperty("waiveLate", it.input.waiveLate);
+    o->setProperty("reviewed", it.reviewed);
+    juce::Array<juce::var> pts;
+    for (double p : it.input.points) pts.add(p);
+    o->setProperty("points", pts);
+    juce::Array<juce::var> ms;
+    for (const auto& m : it.markers) {
+        auto* mo = new juce::DynamicObject();
+        mo->setProperty("id", m.id); mo->setProperty("time", m.time); mo->setProperty("end", m.end);
+        mo->setProperty("text", juce::String::fromUTF8(m.text.c_str())); mo->setProperty("status", (int)m.status);
+        mo->setProperty("automatic", m.automatic); mo->setProperty("ignored", m.ignored); mo->setProperty("check", juce::String(m.check)); mo->setProperty("value", m.value);
+        ms.add(juce::var(mo));
+    }
+    o->setProperty("markers", ms);
+    const juce::File f = reviewFileFor(it);
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText(juce::JSON::toString(juce::var(o)));
+}
+
+void Library::loadReview(Item& it) {
+    const juce::File f = reviewFileFor(it);
+    if (!f.existsAsFile()) return;
+    const juce::var v = juce::JSON::parse(f);
+    if (!v.isObject()) return;
+    it.comment = v["comment"].toString().toStdString();
+    it.qcChoice = (int)v["qc"];
+    it.input.lateDays = (int)v["lateDays"];
+    it.input.waiveLate = (bool)v["waiveLate"];
+    it.reviewed = (bool)v["reviewed"];
+    it.input.points.clear();
+    if (auto* a = v["points"].getArray()) for (auto& p : *a) it.input.points.push_back((double)p);
+    if (auto* a = v["markers"].getArray()) {
+        for (auto& mv : *a) {
+            Marker m;
+            m.id = (int)mv["id"]; m.time = (double)mv["time"]; m.end = (double)mv["end"];
+            m.text = mv["text"].toString().toStdString(); m.status = (Status)(int)mv["status"];
+            m.automatic = (bool)mv["automatic"]; m.ignored = (bool)mv["ignored"]; m.check = mv["check"].toString().toStdString(); m.value = (double)mv["value"];
+            if (m.automatic) {
+                // the automatic marker of the analysis keeps what Bernd changed (text, ignored)
+                for (auto& x : it.markers) if (x.automatic && x.check == m.check && std::abs(x.time - m.time) < 0.02) { x.ignored = m.ignored; x.text = m.text; x.id = m.id; }
+            } else it.markers.push_back(m);
+            it.nextMarkerId = std::max(it.nextMarkerId, m.id + 1);
+        }
+        std::stable_sort(it.markers.begin(), it.markers.end(), [](const Marker& x, const Marker& y) { return x.time < y.time; });
+    }
 }
 
 void Library::handleAsyncUpdate() {}

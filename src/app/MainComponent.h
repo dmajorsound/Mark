@@ -2,6 +2,9 @@
 // MARK's one window: header (logo, views, Start · Review · Finish, help), the page, the footer with hover hints.
 #include "Library.h"
 #include "Export.h"
+#include "Feedback.h"
+#include "Settings.h"
+#include "GradePanel.h"
 #include "Panels.h"
 #include "Player.h"
 #include "Theme.h"
@@ -21,7 +24,7 @@ public:
 
     enum class Page { Start, Review, Finish };
     void showPage(Page p);
-    void addFiles(const juce::Array<juce::File>& files) { lib.add(files); }
+    void addFiles(const juce::Array<juce::File>& files);   // audio, folders, Moodle ZIP, grading worksheet
     void setThemeMode(ThemeMode m);
     Library& library() { return lib; }
     Viewer& viewer() { return view; }
@@ -97,6 +100,49 @@ private:
     Viewer view;
     WorkList work { lib };
     Findings findings { lib };
+    GradePanel grade { lib };
+    // the right column: Findings and Grade as tabs (F / G)
+    struct RightColumn : juce::Component {
+        juce::TextButton tabF { "Findings" }, tabG { "Grade" };
+        juce::String note;
+        void paint(juce::Graphics& g) override {
+            const auto& p = pal();
+            drawPanel(g, getLocalBounds().toFloat(), p.pn);
+            juce::Graphics::ScopedSaveState st(g);
+            juce::Path clip; clip.addRoundedRectangle(getLocalBounds().toFloat(), 10.0f); g.reduceClipRegion(clip);
+            drawPanelTitle(g, getLocalBounds().removeFromTop(34), "", "");
+            g.setFont(uiFont(11.5f)); g.setColour(p.mu);
+            g.drawText(note, getLocalBounds().removeFromTop(34).withTrimmedLeft(tabG.getRight() + 8).withTrimmedRight(10), juce::Justification::centredRight, true);
+        }
+        void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
+        void resized() override {
+            tabF.setBounds(8, 4, 86, 26);
+            tabG.setBounds(94, 4, 74, 26);
+            for (auto* c : getChildren()) if (c != &tabF && c != &tabG) c->setBounds(getLocalBounds().withTrimmedTop(35).reduced(2, 0).withTrimmedBottom(3));
+        }
+    } right;
+    void updateRightNote();
+    int sideTab = 0;
+    juce::String feedbackLang { "de" };
+    int saveCounter = 0;
+    juce::String teacher, course;
+    bool studio = false;          // Studio QC: masters, flags, timecode, CSV; no grades, Moodle or feedback sheets
+public:
+    void setStudioMode(bool s);
+private:
+    std::unique_ptr<SettingsWindow> settingsWin;
+    juce::PopupMenu appleExtras;
+public:
+    void openSettings(int page = 0);
+    SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
+    void refreshAllForTests() { refreshAll(); }
+    void showSideTab(int t);   // 0 Findings, 1 Grade (F / G)
+private:
+    FeedbackInfo feedbackInfo() const;
+    void exportMoodle();
+    void exportFeedbackSheets();
+    // a last look for typos before feedback leaves MARK; calls go() when it is fine (or Bernd says export anyway)
+    void checkSpellingThen(const std::vector<Item*>& items, std::function<void()> go);
     MarkerList markers { lib };
     juce::TextButton tabStart { "Start" }, tabReview { "Review" }, tabFinish { "Finish" };
     juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" };
@@ -104,6 +150,8 @@ private:
     juce::TextButton prevFile, prev { "Prev" }, playBtn { "Play" }, next { "Next" }, nextFile;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, addMarker { "Marker" }, ignore { "Ignore" };
     juce::TextButton chooseBtn { "Choose files ..." }, exportBtn { "Export REAPER markers ..." }, reportBtn { "Export report ..." }, copyBtn { "Copy findings" };
+    juce::TextButton moodleBtn { "Export for Moodle ..." }, sheetsBtn { "Feedback sheets ..." }, qcListBtn { "Export QC list ..." };
+    juce::TextButton modeTeach { "Teaching" }, modeStudio { "Studio QC" };
     juce::ComboBox startPreset;
     struct TimeDisplay : juce::Component {
         std::function<juce::String()> text;

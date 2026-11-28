@@ -17,7 +17,7 @@ struct ShortcutsOverlay : juce::Component {
     void paint(juce::Graphics& g) override {
         const auto& p = pal();
         g.fillAll(juce::Colours::black.withAlpha(0.45f));
-        auto card = getLocalBounds().withSizeKeepingCentre(std::min(760, getWidth() - 40), std::min(470, getHeight() - 40));
+        auto card = getLocalBounds().withSizeKeepingCentre(std::min(840, getWidth() - 40), std::min(590, getHeight() - 40));
         drawPanel(g, card.toFloat(), p.pn);
         auto in = card.reduced(24, 18);
         g.setFont(uiFont(16.0f, true)); g.setColour(p.ink);
@@ -36,17 +36,18 @@ struct ShortcutsOverlay : juce::Component {
             { "Comma / Period", "Previous / next marker" }, { opt + " 1 / " + opt + " 2", "Wave view / X-ray view" },
             { opt + " ]  /  " + opt + " [", "Next / previous colour preset" } };
         const std::vector<std::pair<juce::String, juce::String>> right = {
+            { "Shift 1 / 2 / 3", "Start / Review / Finish" }, { "Up / Down", "Previous / next file" },
             { "M", "Marker at the playhead" }, { "E", "Edit the marker text" }, { "I", "Ignore / use the marker" },
             { "Delete", "Remove a hand-set marker" }, { cmd + " O", "Open files" }, { cmd + " E", "Export REAPER markers" },
-            { cmd + " C", "Copy the findings as text" }, { "?", "This list" } };
+            { cmd + " C", "Copy the findings as text" }, { cmd + " +  /  " + cmd + " -", "Interface size" }, { "Right-click file", "Export markers / report" }, { "?", "This list" } };
         auto colL = in.removeFromLeft(in.getWidth() / 2 - 10);
         in.removeFromLeft(20);
         auto drawCol = [&](juce::Rectangle<int> col, const std::vector<std::pair<juce::String, juce::String>>& rows) {
             for (const auto& r : rows) {
-                auto row = col.removeFromTop(34);
-                auto key = row.removeFromLeft(150).withSizeKeepingCentre(150, 24);
+                auto row = col.removeFromTop(36);
+                auto key = row.removeFromLeft(170).withSizeKeepingCentre(170, 26);
                 const int kw = juce::GlyphArrangement::getStringWidthInt(monoFont(11.5f), r.first) + 16;
-                auto cap = key.withWidth(std::min(150, kw)).toFloat();
+                auto cap = key.withWidth(std::min(170, kw)).toFloat();
                 g.setColour(p.btn); g.fillRoundedRectangle(cap, 6.0f);
                 g.setColour(p.ln); g.drawRoundedRectangle(cap.reduced(0.5f), 6.0f, 1.0f);
                 g.setFont(monoFont(11.5f)); g.setColour(p.ink);
@@ -63,7 +64,7 @@ struct ShortcutsOverlay : juce::Component {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice) {
+MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), realWindow(withAudioDevice) {
     juce::PropertiesFile::Options o;
     o.applicationName = "MARK"; o.folderName = "dmajorsound"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support";
     settings.setStorageParameters(o);
@@ -81,9 +82,9 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice) {
         b.setWantsKeyboardFocus(false);
         addAndMakeVisible(b);
     };
-    setup(tabStart, "Start · drop the files of an exercise, choose the preset"_u);
-    setup(tabReview, "Review · listen, mark and check"_u);
-    setup(tabFinish, "Finish · export the markers for REAPER, copy the findings"_u);
+    setup(tabStart, "Start · drop the files of an exercise, choose the preset. Shift 1"_u);
+    setup(tabReview, "Review · listen, mark and check. Shift 2"_u);
+    setup(tabFinish, "Finish · export markers and reports, copy the findings. Shift 3"_u);
     tabStart.setConnectedEdges(juce::Button::ConnectedOnRight);
     tabReview.setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
     tabFinish.setConnectedEdges(juce::Button::ConnectedOnLeft);
@@ -104,6 +105,12 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice) {
     setup(help, "Help · all keyboard shortcuts. Press ?"_u);
     help.onClick = [this] { showShortcuts(true); };
 
+    setup(prevFile, "Previous file · Up arrow"_u);
+    setup(nextFile, "Next file · Down arrow"_u);
+    prevFile.getProperties().set("icon", "prevfile");
+    nextFile.getProperties().set("icon", "nextfile");
+    prevFile.onClick = [this] { stepFile(-1); };
+    nextFile.onClick = [this] { stepFile(1); };
     setup(prev, "Previous marker · comma"_u);
     setup(playBtn, "Play / stop · Space toggles, Shift Space plays from the start"_u);
     setup(next, "Next marker · period"_u);
@@ -130,6 +137,8 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice) {
     setup(exportBtn, "Saves the markers of the selected file as a CSV for REAPER (Region/Marker Manager, Import)");
     exportBtn.getProperties().set("primary", true);
     exportBtn.onClick = [this] { exportMarkers(); };
+    setup(reportBtn, "Saves the QC report of the selected files as a web page (opens in any browser, prints to PDF)");
+    reportBtn.onClick = [this] { exportSelection(ExportWhat::Report); };
     setup(copyBtn, "Copies the findings and markers of the selected file as text");
     copyBtn.onClick = [this] { copyFindings(); };
 
@@ -152,6 +161,11 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice) {
 
     lib.onChange = [this] { refreshAll(); };
     work.onSelect = [this](int i) { selectFile(i); };
+    work.onContextMenu = [this](int row) { fileMenu(row); };
+    for (auto* d : { &workDivider, &findDivider }) { d->getProperties().set("hint", "Drag to make the column wider or narrower"); addAndMakeVisible(*d); }
+    workDivider.onDrag = [this](int dx) { if (dragStartW == 0) dragStartW = workW; workW = dragStartW + dx; resized(); };
+    findDivider.onDrag = [this](int dx) { if (dragStartW == 0) dragStartW = findW; findW = dragStartW - dx; resized(); };
+    workDivider.onEnd = findDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
     findings.onJumpToMarker = [this](int id) {
         if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) { seek(m.time); view.setSelectedMarker(id); markers.select(id); }
@@ -180,6 +194,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice) {
     if (withAudioDevice) juce::MenuBarModel::setMacMainMenu(this);
 #endif
     setSize(1280, 840);
+    if (realWindow && std::abs(uiScale - 1.0f) > 0.01f) { const float f = uiScale; uiScale = 1.0f; juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), f] { if (sp) sp->setUiScale(f); }); }
     showPage(Page::Start);
     startTimerHz(30);
 }
@@ -202,6 +217,9 @@ void MainComponent::loadSettings() {
     lib.setPreset(juce::jlimit(0, (int)lib.presets().size() - 1, s->getIntValue("preset", 0)));
     view.setMode(s->getIntValue("view", 1) == 0 ? Viewer::Mode::Wave : Viewer::Mode::Xray);
     view.setColormap(s->getIntValue("colormap", 0));
+    workW = s->getIntValue("workW", 236);
+    uiScale = (float)s->getDoubleValue("uiScale", 1.0);
+    findW = s->getIntValue("findW", 318);
 }
 
 void MainComponent::saveSettings() {
@@ -210,6 +228,9 @@ void MainComponent::saveSettings() {
     s->setValue("preset", lib.presetIndex());
     s->setValue("view", view.getMode() == Viewer::Mode::Wave ? 0 : 1);
     s->setValue("colormap", view.getColormap());
+    s->setValue("workW", workW);
+    s->setValue("uiScale", uiScale);
+    s->setValue("findW", findW);
     s->saveIfNeeded();
 }
 
@@ -244,6 +265,7 @@ void MainComponent::refreshAll() {
     viewXray.setToggleState(view.getMode() == Viewer::Mode::Xray, juce::dontSendNotification);
     const bool have = it && it->state == Item::State::Ready;
     exportBtn.setEnabled(have);
+    reportBtn.setEnabled(have);
     copyBtn.setEnabled(have);
     repaint();
 }
@@ -255,13 +277,14 @@ void MainComponent::showPage(Page p) {
     tabFinish.setToggleState(p == Page::Finish, juce::dontSendNotification);
     const bool review = p == Page::Review;
     for (juce::Component* c : { (juce::Component*)&view, (juce::Component*)&work, (juce::Component*)&findings, (juce::Component*)&markers,
-                                (juce::Component*)&prev, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
+                                (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&workDivider, (juce::Component*)&findDivider, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
                                 (juce::Component*)&zoomIn, (juce::Component*)&addMarker, (juce::Component*)&ignore,
                                 (juce::Component*)&viewWave, (juce::Component*)&viewXray })
         c->setVisible(review);
     chooseBtn.setVisible(p == Page::Start);
     startPreset.setVisible(p == Page::Start);
     exportBtn.setVisible(p == Page::Finish);
+    reportBtn.setVisible(p == Page::Finish);
     copyBtn.setVisible(p == Page::Finish);
     resized();
     refreshAll();
@@ -353,22 +376,86 @@ void MainComponent::chooseFiles() {
         });
 }
 
-void MainComponent::exportMarkers() {
-    Item* it = cur();
-    if (!it || it->state != Item::State::Ready) return;
-    const juce::File suggestion = it->file.getSiblingFile(it->file.getFileNameWithoutExtension() + "_MARK_markers.csv");
-    chooser = std::make_unique<juce::FileChooser>("MARK: save the REAPER markers", suggestion, "*.csv");
-    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this](const juce::FileChooser& fc) {
-            Item* item = cur();
-            juce::File f = fc.getResult();
-            if (!item || f == juce::File()) return;
-            if (!f.hasFileExtension("csv")) f = f.withFileExtension("csv");
-            const bool ok = f.replaceWithText(juce::String(reaperCsv(item->markers)), false, false, "\n");
-            flash = ok ? "Saved " + f.getFileName() + " · in REAPER: View > Region/Marker Manager > Import"_u : "The file could not be saved.";
-            flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
-            repaint();
+std::vector<Item*> MainComponent::selectedItems() {
+    std::vector<Item*> v;
+    for (int r : work.selectedRows()) if (r >= 0 && r < lib.size() && lib.at(r).state == Item::State::Ready) v.push_back(&lib.at(r));
+    if (v.empty() && cur() && cur()->state == Item::State::Ready) v.push_back(cur());
+    return v;
+}
+
+void MainComponent::exportSelection(ExportWhat what) {
+    auto items = selectedItems();
+    if (items.empty()) return;
+    const Preset preset = lib.presets()[(size_t)lib.presetIndex()];
+    auto done = [this](int written, const juce::String& error, const juce::File& where) {
+        flash = error.isNotEmpty() ? error
+              : "Saved " + juce::String(written) + (written == 1 ? " file" : " files") + " to " + where.getFileName()
+                + " · REAPER: View > Region/Marker Manager > Import"_u;
+        flashUntil = juce::Time::getMillisecondCounterHiRes() + 7000.0;
+        repaint();
+    };
+    if (items.size() == 1 && what != ExportWhat::Both) {
+        // one file: save as, with the suggested name next to the submission
+        Item* it = items[0];
+        const juce::File folder = it->file.getParentDirectory();
+        const juce::File suggestion = what == ExportWhat::Markers ? markersFileFor(*it, folder) : reportFileFor(*it, folder);
+        chooser = std::make_unique<juce::FileChooser>(what == ExportWhat::Markers ? "MARK: save the REAPER markers" : "MARK: save the report",
+                                                      suggestion, what == ExportWhat::Markers ? "*.csv" : "*.html");
+        juce::Component::SafePointer<MainComponent> self(this);
+        chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            [self, it, what, preset, done](const juce::FileChooser& fc) {
+                juce::File f = fc.getResult();
+                if (self == nullptr || f == juce::File()) return;
+                const juce::String ext = what == ExportWhat::Markers ? "csv" : "html";
+                if (!f.hasFileExtension(ext)) f = f.withFileExtension(ext);
+                const bool ok = what == ExportWhat::Markers
+                    ? f.replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers).c_str()), false, false, "\n")
+                    : f.replaceWithText(reportHtml(*it, preset, self->fps), false, false, "\n");
+                done(ok ? 1 : 0, ok ? juce::String() : "The file could not be saved.", f.getParentDirectory());
+            });
+        return;
+    }
+    // several files (or markers and report): choose a folder, the names come from the submissions
+    chooser = std::make_unique<juce::FileChooser>("MARK: choose the folder for " + juce::String((int)items.size()) + (items.size() == 1 ? " submission" : " submissions"),
+                                                  items[0]->file.getParentDirectory());
+    juce::Component::SafePointer<MainComponent> self(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [self, items, what, preset, done](const juce::FileChooser& fc) {
+            const juce::File dir = fc.getResult();
+            if (self == nullptr || !dir.isDirectory()) return;
+            juce::String error;
+            const int n = exportItems(items, preset, self->fps, what, dir, error);
+            done(n, error, dir);
         });
+}
+
+void MainComponent::fileMenu(int row) {
+    auto items = selectedItems();
+    const int n = (int)items.size();
+    const juce::String which = n <= 1 ? "for the selected assignment" : "for the " + juce::String(n) + " selected assignments";
+    juce::PopupMenu m;
+    m.addItem(1, "Export markers " + which + " ...", n > 0);
+    m.addItem(2, "Export report " + which + " ...", n > 0);
+    m.addItem(3, "Export markers and report " + which + " ...", n > 0);
+    m.addSeparator();
+   #if JUCE_MAC
+    m.addItem(4, "Show in Finder", row >= 0);
+   #else
+    m.addItem(4, "Show in Explorer", row >= 0);
+   #endif
+    juce::Component::SafePointer<MainComponent> self(this);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&work).withMousePosition(), [self, row](int cmd) {
+        if (self == nullptr) return;
+        if (cmd == 1) self->exportSelection(ExportWhat::Markers);
+        else if (cmd == 2) self->exportSelection(ExportWhat::Report);
+        else if (cmd == 3) self->exportSelection(ExportWhat::Both);
+        else if (cmd == 4 && row < self->lib.size()) self->lib.at(row).file.revealToUser();
+    });
+}
+
+void MainComponent::stepFile(int dir) {
+    const int i = lib.selected() + dir;
+    if (i >= 0 && i < lib.size()) selectFile(i);
 }
 
 void MainComponent::copyFindings() {
@@ -452,6 +539,30 @@ void MainComponent::mouseUp(const juce::MouseEvent& e) {
     }
 }
 
+void MainComponent::setUiScale(float f) {
+    // the whole window grows sharp (vector drawing); it must still fit on the screen at its smallest size
+    float maxF = 2.0f;
+    if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        maxF = (float)std::min(d->userArea.getWidth() * juce::Desktop::getInstance().getGlobalScaleFactor() / 1100.0,
+                               d->userArea.getHeight() * juce::Desktop::getInstance().getGlobalScaleFactor() / 720.0);
+    f = juce::jlimit(1.0f, std::max(1.0f, std::min(2.0f, maxF)), std::round(f * 4.0f) / 4.0f);
+    uiScale = f;
+    if (realWindow) {
+        juce::Desktop::getInstance().setGlobalScaleFactor(f);
+        if (auto* top = getTopLevelComponent()) {
+            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect(top->getScreenBounds())) {
+                const auto area = d->userArea;   // in the new (scaled) coordinates
+                if (top->getWidth() > area.getWidth() || top->getHeight() > area.getHeight())
+                    top->setBounds(area.reduced(10).withSizeKeepingCentre(std::min(top->getWidth(), area.getWidth() - 20), std::min(top->getHeight(), area.getHeight() - 20)));
+            }
+        }
+    }
+    saveSettings();
+    flash = "Interface size " + juce::String(juce::roundToInt(f * 100)) + " %";
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+    repaint();
+}
+
 void MainComponent::cycleTheme() {
     setThemeMode(themeMode == ThemeMode::System ? ThemeMode::Dark : themeMode == ThemeMode::Dark ? ThemeMode::Light : ThemeMode::System);
     flash = juce::String("Look: ") + (themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light");
@@ -511,10 +622,19 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     const juce::juce_wchar ch = k.getTextCharacter();
     if (shortcuts->isVisible()) { if (code == juce::KeyPress::escapeKey || ch == '?') { showShortcuts(false); return true; } }
     if (ch == '?') { showShortcuts(true); return true; }
+    // Shift 1 / 2 / 3: Start, Review, Finish (the shifted characters of US and German keyboards too)
+    if (mods.isShiftDown() && !mods.isCommandDown() && !mods.isAltDown()) {
+        if (code == '1' || ch == '!') { showPage(Page::Start); return true; }
+        if (code == '2' || ch == '@' || ch == '"') { showPage(Page::Review); return true; }
+        if (code == '3' || ch == '#' || ch == 0xa7) { showPage(Page::Finish); return true; }
+    }
     if (mods.isCommandDown()) {
         if (code == 'O') { chooseFiles(); return true; }
         if (code == 'E') { exportMarkers(); return true; }
         if (code == 'C') { copyFindings(); return true; }
+        if (code == '=' || code == '+' || ch == '+' || code == juce::KeyPress::numberPadAdd) { setUiScale(uiScale + 0.25f); return true; }
+        if (code == '-' || ch == '-' || code == juce::KeyPress::numberPadSubtract) { setUiScale(uiScale - 0.25f); return true; }
+        if (code == '0') { setUiScale(1.0f); return true; }
         return false;
     }
     if (mods.isAltDown()) {
@@ -542,11 +662,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteMarker(); return true; }
     if (ch == ',') { jumpFinding(-1); return true; }
     if (ch == '.') { jumpFinding(1); return true; }
-    if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) {
-        const int i = lib.selected() + (code == juce::KeyPress::upKey ? -1 : 1);
-        if (i >= 0 && i < lib.size()) selectFile(i);
-        return true;
-    }
+    if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { stepFile(code == juce::KeyPress::upKey ? -1 : 1); return true; }
     return false;
 }
 
@@ -579,6 +695,9 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         juce::PopupMenu cm;
         for (int i = 0; i < 5; ++i) cm.addItem(20 + i, Viewer::colormapNames()[i], true, view.getColormap() == i);
         m.addSubMenu("X-ray colours", cm);
+        juce::PopupMenu sm;
+        for (int i = 0; i < 5; ++i) sm.addItem(50 + i, juce::String(100 + 25 * i) + " %", true, std::abs(uiScale - (1.0f + 0.25f * (float)i)) < 0.01f);
+        m.addSubMenu("Interface size  (Cmd + / Cmd -)", sm);
         m.addSeparator();
         m.addItem(30, "Look: System", true, themeMode == ThemeMode::System);
         m.addItem(31, "Look: Dark", true, themeMode == ThemeMode::Dark);
@@ -602,7 +721,10 @@ void MainComponent::menuItemSelected(int id, int) {
         case 32: setThemeMode(ThemeMode::Light); break;
         case 40: showShortcuts(true); break;
         case 41: juce::URL("https://dmajorsound.com").launchInDefaultBrowser(); break;
-        default: if (id >= 20 && id < 25) { view.setColormap(id - 20); saveSettings(); } break;
+        default:
+            if (id >= 20 && id < 25) { view.setColormap(id - 20); saveSettings(); }
+            if (id >= 50 && id < 55) setUiScale(1.0f + 0.25f * (float)(id - 50));
+            break;
     }
 }
 
@@ -616,44 +738,54 @@ void MainComponent::resized() {
     header.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(uiFont(18.0f, true), "MARK") + 2);
     help.setBounds(header.removeFromRight(30));
     header.removeFromRight(10);
-    tabFinish.setBounds(header.removeFromRight(76));
-    tabReview.setBounds(header.removeFromRight(76));
-    tabStart.setBounds(header.removeFromRight(76));
+    tabFinish.setBounds(header.removeFromRight(84));
+    tabReview.setBounds(header.removeFromRight(84));
+    tabStart.setBounds(header.removeFromRight(84));
     header.removeFromRight(12);
     // the preset name gets what is left between the title and the view switch (drawn in paint)
-    const int ctx = std::min(260, std::max(0, header.getWidth() - 160 - 22));
+    const int ctx = std::min(300, std::max(0, header.getWidth() - 172 - 22));
     header.removeFromLeft(12 + ctx + 10);
-    viewWave.setBounds(header.removeFromLeft(70));
-    viewXray.setBounds(header.removeFromLeft(70));
+    viewWave.setBounds(header.removeFromLeft(76));
+    viewXray.setBounds(header.removeFromLeft(76));
 
     auto body = r.reduced(10);
     if (page == Page::Review) {
-        const bool slim = body.getWidth() < 1180;
-        work.setBounds(body.removeFromLeft(slim ? 200 : 236));
-        body.removeFromLeft(10);
-        findings.setBounds(body.removeFromRight(slim ? 296 : 318));
-        body.removeFromRight(10);
+        // column widths: dragged by the user (the gaps are handles), kept so the middle has at least 520 px
+        const int minMid = 610;
+        workW = juce::jlimit(170, 460, workW);
+        findW = juce::jlimit(280, 520, findW);
+        int over = workW + findW + 20 + minMid - body.getWidth();
+        int wW = workW, fW = findW;
+        if (over > 0) { const int cutF = std::min(over / 2 + over % 2, fW - 280); fW -= cutF; over -= cutF; wW -= std::min(over, wW - 170); }
+        work.setBounds(body.removeFromLeft(wW));
+        workDivider.setBounds(body.removeFromLeft(10));
+        findings.setBounds(body.removeFromRight(fW));
+        findDivider.setBounds(body.removeFromRight(10));
         auto mid = body;
-        markers.setBounds(mid.removeFromBottom(std::min(190, mid.getHeight() / 3)));
+        markers.setBounds(mid.removeFromBottom(std::min(200, mid.getHeight() / 3)));
         mid.removeFromBottom(10);
-        auto tr = mid.removeFromBottom(30);
+        auto tr = mid.removeFromBottom(32);
         mid.removeFromBottom(10);
         view.setBounds(mid);
-        // transport: time left (drawn), Prev / Play / Next in the middle, Marker / Ignore and zoom right.
-        // Narrow windows: the side panels get slimmer and the buttons more compact, Marker and Ignore always stay.
-        const bool compact = tr.getWidth() < 760;
-        const int pw = compact ? 66 : 80, plw = compact ? 88 : 96;
-        auto centre = tr.withSizeKeepingCentre(pw + 6 + plw + 6 + pw, 30);
+        // transport: time left; previous file, Prev / Play / Next marker, next file in the middle; Marker / Ignore and
+        // zoom right. Narrow: the marker buttons show only their icons; Marker and Ignore always stay.
+        const bool compact = tr.getWidth() < 700;
+        const int fw = 36, pw = compact ? 36 : 84, plw = compact ? 92 : 100;
+        prev.setButtonText(compact ? "" : "Prev");
+        next.setButtonText(compact ? "" : "Next");
+        auto centre = tr.withSizeKeepingCentre(fw + 6 + pw + 6 + plw + 6 + pw + 6 + fw, 32);
+        prevFile.setBounds(centre.removeFromLeft(fw)); centre.removeFromLeft(6);
         prev.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
         playBtn.setBounds(centre.removeFromLeft(plw)); centre.removeFromLeft(6);
-        next.setBounds(centre.removeFromLeft(pw));
-        timeDisplay.setBounds(tr.withRight(prev.getX() - 8));
-        auto right = tr.withTrimmedLeft(next.getRight() - tr.getX() + 10);
-        const int mw = compact ? 72 : 76, iw = compact ? 66 : 70;
+        next.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
+        nextFile.setBounds(centre.removeFromLeft(fw));
+        timeDisplay.setBounds(tr.withRight(prevFile.getX() - 8));
+        auto right = tr.withTrimmedLeft(nextFile.getRight() - tr.getX() + 10);
+        const int mw = compact ? 74 : 84, iw = compact ? 68 : 78;
         const bool roomMarkers = right.getWidth() >= mw + 6 + iw;
-        const bool roomZoom = right.getWidth() >= mw + 6 + iw + 10 + 64;
+        const bool roomZoom = right.getWidth() >= mw + 6 + iw + 10 + 72;
         if (roomMarkers) { ignore.setBounds(right.removeFromRight(iw)); right.removeFromRight(6); addMarker.setBounds(right.removeFromRight(mw)); right.removeFromRight(10); }
-        if (roomZoom) { zoomIn.setBounds(right.removeFromRight(32)); zoomOut.setBounds(right.removeFromRight(32)); }
+        if (roomZoom) { zoomIn.setBounds(right.removeFromRight(36)); zoomOut.setBounds(right.removeFromRight(36)); }
         ignore.setVisible(roomMarkers); addMarker.setVisible(roomMarkers);
         zoomIn.setVisible(roomZoom); zoomOut.setVisible(roomZoom);
     } else if (page == Page::Start) {
@@ -661,9 +793,10 @@ void MainComponent::resized() {
         chooseBtn.setBounds(card.getCentreX() - 80, card.getY() + 196, 160, 32);
         startPreset.setBounds(card.getX() + 150, card.getBottom() - 52, card.getWidth() - 174, 30);
     } else {
-        auto card = body.reduced(20, 10).removeFromTop(136);
-        exportBtn.setBounds(card.getX() + 20, card.getY() + 86, 210, 32);
-        copyBtn.setBounds(card.getX() + 240, card.getY() + 86, 140, 32);
+        auto card = body.reduced(20, 10).removeFromTop(150);
+        exportBtn.setBounds(card.getX() + 20, card.getY() + 98, 236, 34);
+        reportBtn.setBounds(card.getX() + 266, card.getY() + 98, 170, 34);
+        copyBtn.setBounds(card.getX() + 446, card.getY() + 98, 150, 34);
     }
     if (shortcuts) shortcuts->setBounds(getLocalBounds());
 }
@@ -775,15 +908,19 @@ void MainComponent::drawStart(juce::Graphics& g) {
 void MainComponent::drawFinish(juce::Graphics& g) {
     const auto& p = pal();
     auto body = getLocalBounds().withTrimmedTop(48).withTrimmedBottom(30).reduced(10).reduced(20, 10);
-    auto card = body.removeFromTop(136);
+    auto card = body.removeFromTop(150);
     drawPanel(g, card.toFloat(), p.pn);
     auto in = card.reduced(20, 16);
     g.setFont(uiFont(15.0f, true)); g.setColour(p.ink);
     Item* it = cur();
-    g.drawText(it ? "Markers for REAPER · "_u + it->file.getFileName() : juce::String("Markers for REAPER"), in.removeFromTop(24), juce::Justification::centredLeft, true);
+    {
+        const int n = (int)selectedItems().size();
+        g.drawText(n > 1 ? "Markers and reports · "_u + juce::String(n) + " selected files"
+                         : (it ? "Markers and reports · "_u + it->file.getFileName() : juce::String("Markers and reports")), in.removeFromTop(26), juce::Justification::centredLeft, true);
+    }
     g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-    g.drawFittedText("Saves the markers of the selected file (ignored ones are left out) as a CSV. In REAPER: View > Region/Marker Manager > Import. "
-                     "Feedback sheets and the Moodle export follow in the next builds.", in.removeFromTop(44), juce::Justification::topLeft, 2, 1.0f);
+    g.drawFittedText("For the files selected in Review (Cmd or Shift click selects several; right-click a file works too). Markers: a CSV for REAPER "
+                     "(View > Region/Marker Manager > Import), ignored ones left out. Report: a web page with the findings and markers.", in.removeFromTop(48), juce::Justification::topLeft, 2, 1.0f);
 
     body.removeFromTop(14);
     // batch overview: every file of the session

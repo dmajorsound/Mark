@@ -70,12 +70,12 @@ Viewer::Layout Viewer::layout() const {
     Layout l;
     l.panel = getLocalBounds().toFloat();
     auto in = l.panel.reduced(12.0f, 0.0f);
-    in.removeFromTop(34.0f);     // corner texts, top
-    in.removeFromBottom(24.0f);  // corner texts, bottom
-    l.gutter = in.removeFromLeft(36.0f);
+    in.removeFromTop(42.0f);     // corner texts, top
+    in.removeFromBottom(28.0f);  // corner texts, bottom
+    l.gutter = in.removeFromLeft(44.0f);
     l.inner = in;
-    l.ruler = in.removeFromTop(16.0f);
-    l.lane = in.removeFromTop(36.0f);
+    l.ruler = in.removeFromTop(20.0f);
+    l.lane = in.removeFromTop(44.0f);
     in.removeFromTop(2.0f);
     if (mode == Mode::Xray) {
         l.loud = in.removeFromBottom(46.0f); in.removeFromBottom(6.0f);
@@ -98,8 +98,9 @@ std::vector<Viewer::Placed> Viewer::placeMarkers(const juce::Rectangle<float>& l
     for (const auto& m : item->markers) {
         const float x = xOf(m.time, lane);
         if (x < lane.getX() - 8 || x > lane.getRight() + 8) continue;
+        // the row with the most room behind the previous marker (its text can be longer there)
         int row = -1;
-        for (int r = 0; r < 2; ++r) if (x - last[r] >= 20.0f) { row = r; break; }
+        for (int r = 0; r < 2; ++r) if (x - last[r] >= 24.0f && (row < 0 || last[r] < last[row])) row = r;
         if (row >= 0) last[row] = x;
         out.push_back({ m.id, x, row });   // row -1: no room for its number, a tick shows it
     }
@@ -111,8 +112,8 @@ int Viewer::markerAt(juce::Point<float> p) const {
     if (!l.lane.expanded(0, 2).contains(p)) return -1;
     for (const auto& pm : placeMarkers(l.lane)) {
         if (pm.row < 0) continue;
-        const float cy = l.lane.getY() + 9.0f + (float)pm.row * 18.0f;
-        if (p.getDistanceFrom({ pm.x, cy }) <= 9.0f) return pm.id;
+        const float cy = l.lane.getY() + 11.0f + (float)pm.row * 22.0f;
+        if (p.getDistanceFrom({ pm.x, cy }) <= 11.0f) return pm.id;
     }
     return -1;
 }
@@ -123,15 +124,15 @@ void Viewer::drawRuler(juce::Graphics& g, juce::Rectangle<float> r) const {
     static const double steps[] = { 0.04, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600 };
     const double pxPerSec = r.getWidth() / vlen;
     double step = steps[15];
-    for (double s : steps) if (s * pxPerSec >= 96.0) { step = s; break; }
-    g.setFont(monoFont(10.0f, false));
+    for (double s : steps) if (s * pxPerSec >= 112.0) { step = s; break; }
+    g.setFont(monoFont(11.0f, false));
     const double first = std::ceil(v0 / step) * step;
     for (double t = first; t <= v0 + vlen + 1e-9; t += step) {
         const float x = xOf(t, r);
         g.setColour(p.viewerLine.brighter(0.3f));
         g.fillRect(x, r.getBottom() - 4.0f, 1.0f, 4.0f);
         const juce::String s(formatTimecode(t, fps));
-        if (x + 74.0f <= r.getRight() + 0.5f) { g.setColour(p.viewerText); g.drawText(s, juce::Rectangle<float>(x + 3.0f, r.getY(), 74.0f, r.getHeight() - 3.0f), juce::Justification::centredLeft, false); }
+        if (x + 92.0f <= r.getRight() + 0.5f) { g.setColour(p.viewerText); g.drawText(s, juce::Rectangle<float>(x + 3.0f, r.getY(), 92.0f, r.getHeight() - 3.0f), juce::Justification::centredLeft, false); }
     }
 }
 
@@ -174,7 +175,7 @@ void Viewer::drawWave(juce::Graphics& g, juce::Rectangle<float> r, float gx) con
         if (nc > 1) {
             static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
             const juce::String nm = nc == 2 ? juce::String(c == 0 ? "L" : "R") : (nc == 6 ? juce::String(names6[c]) : juce::String(c + 1));
-            g.setFont(monoFont(9.5f, false)); g.setColour(p.viewerText);
+            g.setFont(monoFont(10.5f, false)); g.setColour(p.viewerText);
             g.drawText(nm, juce::Rectangle<float>(gx, mid - 6.0f, lane.getX() - gx - 6.0f, 12.0f), juce::Justification::centredRight, false);
         }
     }
@@ -213,10 +214,10 @@ void Viewer::drawLoudness(juce::Graphics& g, juce::Rectangle<float> r, float gx)
         g.strokePath(path, juce::PathStrokeType(1.3f));
     }
     // scale in the gutter: "LUFS" at the top, the target at its line
-    g.setFont(monoFont(9.5f, false));
+    g.setFont(monoFont(10.5f, false));
     g.setColour(p.viewerText);
     const float ty = yOf(tgt);
-    if (ty - r.getY() > 20.0f) g.drawText("LUFS", juce::Rectangle<float>(gx, r.getY() + 1.0f, r.getX() - gx - 6.0f, 12.0f), juce::Justification::centredRight, false);
+    if (ty - r.getY() > 24.0f) g.drawText("LUFS", juce::Rectangle<float>(gx, r.getY() + 1.0f, r.getX() - gx - 6.0f, 12.0f), juce::Justification::centredRight, false);
     g.drawText(juce::String((int)std::lround(tgt)), juce::Rectangle<float>(gx, ty - 6.0f, r.getX() - gx - 6.0f, 12.0f), juce::Justification::centredRight, false);
 }
 
@@ -334,7 +335,7 @@ void Viewer::drawSpectro(juce::Graphics& g, juce::Rectangle<float> r, float gx) 
         if (b > v0 && a < v0 + vlen) drawSpecImage(g, r, imageFor(detailImg, detailSpec), *detailSpec);
     }
     // frequency scale, in the gutter
-    g.setFont(monoFont(9.5f, false));
+    g.setFont(monoFont(10.5f, false));
     const double fHi = std::min(20000.0, item->report.sampleRate * 0.5);
     for (double f : { 100.0, 1000.0, 10000.0 }) {
         const float rel = (float)(std::log(f / 30.0) / std::log(fHi / 30.0));
@@ -354,10 +355,10 @@ void Viewer::paint(juce::Graphics& g) {
     g.drawRoundedRectangle(l.panel.reduced(0.5f), 10.0f, 1.0f);
 
     // ---- corner texts (own bands: nothing is drawn under them) ----
-    g.setFont(monoFont(11.0f, false));
+    g.setFont(monoFont(12.0f, false));
     g.setColour(p.mint);
-    const auto top = juce::Rectangle<float>(l.panel.getX() + 12.0f, l.panel.getY() + 5.0f, l.panel.getWidth() - 24.0f, 28.0f);
-    const auto bottom = juce::Rectangle<float>(l.panel.getX() + 12.0f, l.panel.getBottom() - 21.0f, l.panel.getWidth() - 24.0f, 16.0f);
+    const auto top = juce::Rectangle<float>(l.panel.getX() + 12.0f, l.panel.getY() + 6.0f, l.panel.getWidth() - 24.0f, 34.0f);
+    const auto bottom = juce::Rectangle<float>(l.panel.getX() + 12.0f, l.panel.getBottom() - 24.0f, l.panel.getWidth() - 24.0f, 18.0f);
     const float halfW = top.getWidth() * 0.5f - 6.0f;
     if (item) {
         const auto& rp = item->report;
@@ -402,23 +403,37 @@ void Viewer::paint(juce::Graphics& g) {
         int number = 0;
         std::map<int, int> numbers;
         for (const auto& m : item->markers) numbers[m.id] = ++number;
-        for (const auto& pm : placeMarkers(l.lane)) {
+        const auto placed = placeMarkers(l.lane);
+        for (size_t k = 0; k < placed.size(); ++k) {
+            const auto& pm = placed[k];
             const Marker* m = nullptr;
             for (const auto& mm : item->markers) if (mm.id == pm.id) m = &mm;
             if (!m) continue;
             const juce::Colour c = m->ignored ? p.viewerText.withAlpha(0.6f) : (m->status == Status::Fail ? p.failMark : p.coral);
             if (pm.row < 0) { g.setColour(c); g.fillRect(pm.x - 0.5f, l.lane.getBottom() - 5.0f, 1.0f, 5.0f); continue; }
-            const auto circle = juce::Rectangle<float>(16.0f, 16.0f).withCentre({ pm.x, l.lane.getY() + 9.0f + (float)pm.row * 18.0f });
+            const float cy = l.lane.getY() + 11.0f + (float)pm.row * 22.0f;
+            const auto circle = juce::Rectangle<float>(19.0f, 19.0f).withCentre({ pm.x, cy });
             if (m->id == selId) { g.setColour(c); g.fillEllipse(circle); g.setColour(p.viewer); }
             else { g.setColour(p.viewer); g.fillEllipse(circle); g.setColour(c); g.drawEllipse(circle.reduced(0.75f), 1.5f); }
             g.setFont(monoFont(10.0f, true));
             g.drawText(juce::String(numbers[m->id]), circle, juce::Justification::centred, false);
+            // the first words of the note, up to the next marker in the same row (cut with "...", never on top of it)
+            float limit = l.lane.getRight();
+            for (size_t j = k + 1; j < placed.size(); ++j) if (placed[j].row == pm.row) { limit = placed[j].x - 13.0f; break; }
+            const auto textArea = juce::Rectangle<float>(circle.getRight() + 5.0f, cy - 9.0f, std::min(220.0f, limit - circle.getRight() - 11.0f), 18.0f);
+            if (textArea.getWidth() >= 34.0f) {
+                g.setFont(uiFont(10.5f));
+                g.setColour(m->ignored ? p.viewerText.withAlpha(0.6f) : c.interpolatedWith(juce::Colours::white, 0.25f));
+                g.drawText(juce::String::fromUTF8(m->text.c_str()), textArea, juce::Justification::centredLeft, true);
+            }
         }
         // ---- playhead ----
         const float px = xOf(play, l.ruler);
         if (px >= l.inner.getX() - 0.5f && px <= l.inner.getRight() + 0.5f) {
+            // through the ruler and the content, not through the marker lane (its texts stay readable)
             g.setColour(p.mint);
-            g.fillRect(px - 0.5f, l.ruler.getY(), 1.0f, l.loud.getBottom() - l.ruler.getY());
+            g.fillRect(px - 0.5f, l.ruler.getY(), 1.0f, l.ruler.getHeight());
+            g.fillRect(px - 0.5f, l.lane.getBottom(), 1.0f, l.loud.getBottom() - l.lane.getBottom());
             juce::Path tri; tri.addTriangle(px - 4.0f, l.ruler.getY(), px + 4.0f, l.ruler.getY(), px, l.ruler.getY() + 5.0f);
             g.fillPath(tri);
         }

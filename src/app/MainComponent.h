@@ -1,6 +1,7 @@
 #pragma once
 // MARK's one window: header (logo, views, Start · Review · Finish, help), the page, the footer with hover hints.
 #include "Library.h"
+#include "Export.h"
 #include "Panels.h"
 #include "Player.h"
 #include "Theme.h"
@@ -26,6 +27,7 @@ public:
     Viewer& viewer() { return view; }
     void showShortcuts(bool show);
     void seekTo(double t) { seek(t); }
+    void setUiScale(float f);   // View > Interface size, Cmd + / Cmd - / Cmd 0 (100 % ... 200 %)
 
     void paint(juce::Graphics&) override;
     void paintOverChildren(juce::Graphics&) override;
@@ -54,7 +56,30 @@ private:
     void deleteMarker();
     void jumpFinding(int dir);
     void chooseFiles();
-    void exportMarkers();
+    void exportMarkers() { exportSelection(ExportWhat::Markers); }
+    void exportSelection(ExportWhat what);
+    std::vector<Item*> selectedItems();
+    void fileMenu(int row);
+    void stepFile(int dir);
+    // the gaps between the columns are handles: drag them to make the file list or the findings wider
+    struct Divider : juce::Component {
+        std::function<void(int)> onDrag;   // total x movement since the drag started
+        std::function<void()> onEnd;
+        bool over = false;
+        Divider() { setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); }
+        void paint(juce::Graphics& g) override {
+            if (!over) return;
+            g.setColour(pal().accent);
+            g.fillRoundedRectangle(getLocalBounds().toFloat().withSizeKeepingCentre(3.0f, (float)getHeight() - 20.0f), 1.5f);
+        }
+        void mouseEnter(const juce::MouseEvent&) override { over = true; repaint(); }
+        void mouseExit(const juce::MouseEvent&) override { over = false; repaint(); }
+        void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(e.getDistanceFromDragStartX()); }
+        void mouseUp(const juce::MouseEvent&) override { if (onEnd) onEnd(); }
+    } workDivider, findDivider;
+    int workW = 236, findW = 318, dragStartW = 0;
+    float uiScale = 1.0f;
+    bool realWindow = false;
     void copyFindings();
     void seek(double t);
     Item* cur() { return lib.current(); }
@@ -76,14 +101,14 @@ private:
     juce::TextButton tabStart { "Start" }, tabReview { "Review" }, tabFinish { "Finish" };
     juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" };
     juce::TextButton help { "?" };
-    juce::TextButton prev { "Prev" }, playBtn { "Play" }, next { "Next" };
+    juce::TextButton prevFile, prev { "Prev" }, playBtn { "Play" }, next { "Next" }, nextFile;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, addMarker { "Marker" }, ignore { "Ignore" };
-    juce::TextButton chooseBtn { "Choose files ..." }, exportBtn { "Export REAPER markers ..." }, copyBtn { "Copy findings" };
+    juce::TextButton chooseBtn { "Choose files ..." }, exportBtn { "Export REAPER markers ..." }, reportBtn { "Export report ..." }, copyBtn { "Copy findings" };
     juce::ComboBox startPreset;
     struct TimeDisplay : juce::Component {
         std::function<juce::String()> text;
         void paint(juce::Graphics& g) override {
-            g.setFont(monoFont(15.0f, true)); g.setColour(pal().ink);
+            g.setFont(monoFont(16.0f, true)); g.setColour(pal().ink);
             g.drawText(text ? text() : juce::String(), getLocalBounds(), juce::Justification::centredLeft, true);
         }
     } timeDisplay;

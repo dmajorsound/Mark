@@ -23,10 +23,13 @@ public:
     void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
     void resized() override;
     std::function<void(int)> onSelect;
+    std::function<void(int row)> onContextMenu;      // right-click on a row (the selection already includes it)
+    std::vector<int> selectedRows() const;           // several with Cmd / Shift click
 private:
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged(int row) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
     Library& lib;
     juce::ListBox list;
     bool updating = false;
@@ -48,9 +51,12 @@ public:
 private:
     int rowAt(juce::Point<int>) const;
     const Marker* firstMarker(const std::string& check) const;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    int rowHeight() const;      // two lines (44) when all rows fit, else one line (34) and the list scrolls
+    int listHeight() const { return getHeight() - 52 - kTop; }
     Library& lib;
-    int hover = -1;
-    static constexpr int kTop = 34 + 44, kRow = 36;
+    int hover = -1, scroll = 0;
+    static constexpr int kTop = 34 + 46;
 };
 
 class MarkerList : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener {

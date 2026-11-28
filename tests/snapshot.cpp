@@ -57,10 +57,12 @@ static void shot(MainComponent& mc, const juce::File& dir, const juce::String& n
     std::printf("wrote %s\n", f.getFullPathName().toRawUTF8());
 }
 
+static juce::File dir;
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     const juce::File out = argc > 1 ? juce::File(juce::String(argv[1])) : juce::File::getCurrentWorkingDirectory().getChildFile("shots");
     out.createDirectory();
+    dir = out;
     const juce::File tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mark_snap");
     tmp.createDirectory();
     writeWav(tmp.getChildFile("Huber_Lena_Ex3.wav"), 48000, 32, true);
@@ -85,6 +87,8 @@ int main(int argc, char** argv) {
         if (auto* it = mc.library().current()) {
             Marker m; m.id = it->nextMarkerId++; m.time = 24.5; m.text = "Atmo too quiet behind the dialogue"; m.status = Status::Warn;
             it->markers.push_back(m);
+            Marker m2; m2.id = it->nextMarkerId++; m2.time = 3.2; m2.text = "Door Foley late, about two frames after the picture"; m2.status = Status::Warn;
+            it->markers.push_back(m2);
             std::stable_sort(it->markers.begin(), it->markers.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
         }
         mc.showPage(MainComponent::Page::Review);
@@ -111,7 +115,11 @@ int main(int argc, char** argv) {
         mc.showShortcuts(false);
         mc.setSize(1100, 700);
         shot(mc, out, "09_review_small_dark");
-        if (auto* it = mc.library().current()) std::printf("%s", reaperCsv(it->markers).c_str());
+        if (auto* it = mc.library().current()) {
+            std::printf("%s", reaperCsv(it->markers).c_str());
+            juce::String err;
+            exportItems({ it }, mc.library().presets()[0], 25.0, ExportWhat::Both, dir, err);
+        }
         mc.setThemeMode(ThemeMode::System);
     }
     return 0;

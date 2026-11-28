@@ -45,11 +45,13 @@ struct Faces {
 Faces& faces() { static Faces f; return f; }
 }
 
+// every size in the code is multiplied by this: readable on 4K screens too (and View > Interface size scales all)
+static constexpr float kTextScale = 1.25f;
 juce::Font uiFont(float size, bool semibold) {
-    return juce::Font(juce::FontOptions(semibold ? faces().semibold : faces().regular).withHeight(size));
+    return juce::Font(juce::FontOptions(semibold ? faces().semibold : faces().regular).withHeight(size * kTextScale));
 }
 juce::Font monoFont(float size, bool medium) {
-    return juce::Font(juce::FontOptions(medium ? faces().monoMedium : faces().mono).withHeight(size));
+    return juce::Font(juce::FontOptions(medium ? faces().monoMedium : faces().mono).withHeight(size * kTextScale));
 }
 
 void drawPanel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, float radius) {
@@ -144,6 +146,9 @@ static juce::Path iconPath(const juce::String& icon, juce::Rectangle<float> r) {
     else if (icon == "stop") p.addRectangle(x + w * 0.1f, y + h * 0.1f, w * 0.8f, h * 0.8f);
     else if (icon == "prev") { p.addTriangle(x + w, y, x + w, y + h, x + w * 0.25f, y + h * 0.5f); p.addRectangle(x, y, w * 0.16f, h); }
     else if (icon == "next") { p.addTriangle(x, y, x, y + h, x + w * 0.75f, y + h * 0.5f); p.addRectangle(x + w * 0.84f, y, w * 0.16f, h); }
+    // files: two triangles (rewind / fast forward), the markers have one with a bar
+    else if (icon == "prevfile") { p.addTriangle(x + w * 0.55f, y, x + w * 0.55f, y + h, x - w * 0.05f, y + h * 0.5f); p.addTriangle(x + w * 1.15f, y, x + w * 1.15f, y + h, x + w * 0.55f, y + h * 0.5f); }
+    else if (icon == "nextfile") { p.addTriangle(x - w * 0.15f, y, x - w * 0.15f, y + h, x + w * 0.45f, y + h * 0.5f); p.addTriangle(x + w * 0.45f, y, x + w * 0.45f, y + h, x + w * 1.05f, y + h * 0.5f); }
     return p;
 }
 
@@ -155,7 +160,7 @@ void Lnf::drawButtonText(juce::Graphics& g, juce::TextButton& b, bool, bool) {
     g.setColour((primary ? p.accentInk : p.ink).withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.5f));
     const juce::String icon = b.getProperties()["icon"].toString();
     if (icon.isEmpty()) { g.drawFittedText(b.getButtonText(), b.getLocalBounds().reduced(8, 0), juce::Justification::centred, 1, 0.9f); return; }
-    const float isz = 9.0f, gap = b.getButtonText().isEmpty() ? 0.0f : 7.0f;
+    const float isz = 10.0f, gap = b.getButtonText().isEmpty() ? 0.0f : 7.0f;
     const float tw = (float)juce::GlyphArrangement::getStringWidthInt(f, b.getButtonText());
     const bool after = (bool)b.getProperties()["iconAfter"];
     const float total = isz + gap + tw, x0 = ((float)b.getWidth() - total) * 0.5f, cy = (float)b.getHeight() * 0.5f;

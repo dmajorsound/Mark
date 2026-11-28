@@ -35,7 +35,7 @@ set_target_properties(MarkData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(MARK_APP_SOURCES
   src/app/Theme.cpp src/app/Library.cpp src/app/Player.cpp src/app/Viewer.cpp src/app/Panels.cpp
-  src/app/MainComponent.cpp src/app/UpdateCheck.cpp)
+  src/app/MainComponent.cpp src/app/Export.cpp src/app/UpdateCheck.cpp)
 
 set(MARK_DEFS
   MARK_VERSION_STRING="${PROJECT_VERSION}"

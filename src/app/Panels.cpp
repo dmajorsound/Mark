@@ -39,16 +39,18 @@ static void clipPanel(juce::Graphics& g, juce::Rectangle<int> r) {
 // ---------------------------------------------------------------------------------------------------------------------
 WorkList::WorkList(Library& l) : lib(l) {
     list.setModel(this);
-    list.setRowHeight(30);
+    list.setRowHeight(34);
     list.setOutlineThickness(0);
+    list.setMultipleSelectionEnabled(true);
     addAndMakeVisible(list);
-    getProperties().set("hint", "Files · every dropped file is analysed at once (batch). Click to review it"_u);
+    getProperties().set("hint", "Files · click to review, Cmd / Shift click selects several, right-click exports markers and reports"_u);
 }
 
 void WorkList::refresh() {
     updating = true;
     list.updateContent();
-    if (lib.selected() >= 0) list.selectRow(lib.selected(), true, true);
+    // keep a multi-selection as long as it contains the file under review
+    if (lib.selected() >= 0 && !list.isRowSelected(lib.selected())) list.selectRow(lib.selected(), true, true);
     updating = false;
     list.setColour(juce::ListBox::backgroundColourId, pal().pn);
     list.repaint();
@@ -78,7 +80,7 @@ void WorkList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool s
     Item& it = lib.at(row);
     g.fillAll(selected ? p.sel : (row % 2 ? p.zeb : p.pn));
     auto r = juce::Rectangle<int>(0, 0, w, h).reduced(10, 0);
-    auto pill = r.removeFromRight(58).toFloat().withSizeKeepingCentre(58.0f, 17.0f);
+    auto pill = r.removeFromRight(62).toFloat().withSizeKeepingCentre(62.0f, 20.0f);
     if (it.state == Item::State::Ready) {
         static const char* shortText[] = { "OK", "Notes", "Fix" };
         drawChip(g, pill, shortText[(int)it.verdict], verdictColour(it.verdict));
@@ -97,6 +99,19 @@ void WorkList::selectedRowsChanged(int row) {
     if (onSelect) onSelect(row);
 }
 
+void WorkList::listBoxItemClicked(int row, const juce::MouseEvent& e) {
+    if (!e.mods.isPopupMenu() || row < 0) return;
+    if (!list.isRowSelected(row)) list.selectRow(row);
+    if (onContextMenu) onContextMenu(row);
+}
+
+std::vector<int> WorkList::selectedRows() const {
+    std::vector<int> v;
+    const auto sel = list.getSelectedRows();
+    for (int i = 0; i < sel.size(); ++i) v.push_back(sel[i]);
+    return v;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 Findings::Findings(Library& l) : lib(l) {
     for (int i = 0; i < (int)lib.presets().size(); ++i) preset.addItem(lib.presets()[(size_t)i].name, i + 1);
@@ -111,11 +126,25 @@ void Findings::refresh() { preset.setSelectedId(lib.presetIndex() + 1, juce::don
 
 void Findings::resized() { preset.setBounds(10, 34 + 8, getWidth() - 20, 28); }
 
+int Findings::rowHeight() const {
+    auto* it = const_cast<Library&>(lib).current();
+    const int n = it ? (int)it->checks.size() : 0;
+    return n * 44 <= listHeight() ? 44 : 34;
+}
+
 int Findings::rowAt(juce::Point<int> pt) const {
     auto* it = const_cast<Library&>(lib).current();
-    if (!it || pt.y < kTop) return -1;
-    const int r = (pt.y - kTop) / kRow;
+    if (!it || pt.y < kTop || pt.y >= kTop + listHeight()) return -1;
+    const int r = (pt.y - kTop + scroll) / rowHeight();
     return r < (int)it->checks.size() ? r : -1;
+}
+
+void Findings::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) {
+    auto* it = lib.current();
+    const int n = it ? (int)it->checks.size() : 0;
+    const int maxScroll = std::max(0, n * rowHeight() - listHeight());
+    scroll = juce::jlimit(0, maxScroll, scroll - (int)std::lround(w.deltaY * 120.0f));
+    repaint();
 }
 
 const Marker* Findings::firstMarker(const std::string& check) const {
@@ -144,25 +173,44 @@ void Findings::paint(juce::Graphics& g) {
         g.restoreState();
         return;
     }
-    for (int r = 0; r < (int)it->checks.size(); ++r) {
-        const auto& c = it->checks[(size_t)r];
-        auto row = juce::Rectangle<int>(0, kTop + r * kRow, getWidth(), kRow);
-        if (row.getBottom() > getHeight() - 52) break;   // the verdict keeps its place at the bottom
-        g.setColour(r == hover ? p.btnHi : (r % 2 ? p.zeb : p.pn));
-        g.fillRect(row);
-        auto in = row.reduced(10, 0);
-        drawChip(g, in.removeFromLeft(44).toFloat().withSizeKeepingCentre(44.0f, 17.0f), statusText(c.status), statusColour(c.status));
-        in.removeFromLeft(8);
-        const Marker* m = firstMarker(c.id);
-        if (m) {
-            g.setFont(monoFont(11.5f, false)); g.setColour(p.ink);
-            g.drawText(juce::String(formatTimecode(m->time, 25.0)), in.removeFromRight(84), juce::Justification::centredRight, false);
-            in.removeFromRight(6);
+    const int rh = rowHeight(), n = (int)it->checks.size();
+    scroll = juce::jlimit(0, std::max(0, n * rh - listHeight()), scroll);
+    {
+        juce::Graphics::ScopedSaveState clipRows(g);
+        g.reduceClipRegion(0, kTop, getWidth(), listHeight());
+        for (int r = 0; r < n; ++r) {
+            const auto& c = it->checks[(size_t)r];
+            auto row = juce::Rectangle<int>(0, kTop + r * rh - scroll, getWidth(), rh);
+            if (row.getBottom() < kTop || row.getY() > kTop + listHeight()) continue;
+            g.setColour(r == hover ? p.btnHi : (r % 2 ? p.zeb : p.pn));
+            g.fillRect(row);
+            auto in = row.reduced(10, 0);
+            drawChip(g, in.removeFromLeft(50).toFloat().withSizeKeepingCentre(50.0f, 20.0f), statusText(c.status), statusColour(c.status));
+            in.removeFromLeft(8);
+            const Marker* m = firstMarker(c.id);
+            if (m) {
+                g.setFont(monoFont(11.5f, false)); g.setColour(p.ink);
+                g.drawText(juce::String(formatTimecode(m->time, 25.0)), in.removeFromRight(100), juce::Justification::centredRight, false);
+                in.removeFromRight(6);
+            }
+            if (rh >= 44) {
+                g.setFont(uiFont(12.5f)); g.setColour(p.ink);
+                g.drawText(c.label, in.withHeight(20).withY(row.getY() + 3), juce::Justification::bottomLeft, true);
+                g.setFont(uiFont(11.0f)); g.setColour(p.mu);
+                g.drawText(c.value, in.withHeight(17).withY(row.getY() + 23), juce::Justification::topLeft, true);
+            } else {
+                // one line: the label left, the value after it (cut if it does not fit)
+                g.setFont(uiFont(12.5f)); g.setColour(p.ink);
+                const juce::String label(c.label);
+                const int lw = std::min(in.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), label) + 2);
+                g.drawText(label, in.removeFromLeft(lw), juce::Justification::centredLeft, true);
+                in.removeFromLeft(10);
+                if (in.getWidth() >= 44) {   // the value only where it has room (the full text is in the hint)
+                    g.setFont(uiFont(11.0f)); g.setColour(p.mu);
+                    g.drawText(c.value, in, juce::Justification::centredLeft, true);
+                }
+            }
         }
-        g.setFont(uiFont(12.5f)); g.setColour(p.ink);
-        g.drawText(c.label, in.withHeight(18).withY(row.getY() + 2), juce::Justification::bottomLeft, true);
-        g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-        g.drawText(c.value, in.withHeight(15).withY(row.getY() + 19), juce::Justification::topLeft, true);
     }
     // QC verdict: a small friendly pill at the bottom
     auto bottom = getLocalBounds().removeFromBottom(46).reduced(10, 9);
@@ -180,7 +228,10 @@ void Findings::mouseMove(const juce::MouseEvent& e) {
     const int r = rowAt(e.getPosition());
     if (r != hover) { hover = r; repaint(); }
     auto* it = lib.current();
-    if (it && r >= 0 && !it->checks[(size_t)r].hint.empty()) getProperties().set("hint", juce::String(it->checks[(size_t)r].label) + " · "_u + juce::String(it->checks[(size_t)r].hint));
+    if (it && r >= 0) {
+        const auto& c = it->checks[(size_t)r];
+        getProperties().set("hint", juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " · "_u + juce::String(c.hint)));
+    }
     else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its first marker"_u);
 }
 
@@ -194,7 +245,7 @@ void Findings::mouseUp(const juce::MouseEvent& e) {
 // ---------------------------------------------------------------------------------------------------------------------
 MarkerList::MarkerList(Library& l) : lib(l) {
     list.setModel(this);
-    list.setRowHeight(26);
+    list.setRowHeight(30);
     list.setOutlineThickness(0);
     addAndMakeVisible(list);
     editor.setFont(uiFont(12.5f));
@@ -251,11 +302,11 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     const juce::Colour ink = selected ? p.selInk : p.ink;
     const juce::Colour num = m.ignored ? p.mu : (m.status == Status::Fail ? p.failMark : p.coral);
     g.setFont(monoFont(12.0f, true)); g.setColour(selected ? p.selInk : num);
-    g.drawText(juce::String(row + 1), r.removeFromLeft(24), juce::Justification::centredLeft, false);
+    g.drawText(juce::String(row + 1), r.removeFromLeft(28), juce::Justification::centredLeft, false);
     g.setFont(monoFont(11.5f, false)); g.setColour(selected ? p.selInk : p.mu);
-    g.drawText(juce::String(formatTimecode(m.time, fps)), r.removeFromRight(84), juce::Justification::centredRight, false);
+    g.drawText(juce::String(formatTimecode(m.time, fps)), r.removeFromRight(100), juce::Justification::centredRight, false);
     r.removeFromRight(8);
-    auto tag = r.removeFromRight(46);
+    auto tag = r.removeFromRight(56);
     g.setFont(uiFont(10.5f)); g.setColour(selected ? p.selInk : p.mu);
     g.drawText(m.ignored ? "ignored" : (m.automatic ? "auto" : "by hand"), tag, juce::Justification::centredRight, false);
     g.setFont(uiFont(12.5f)); g.setColour(m.ignored ? (selected ? p.selInk.withAlpha(0.6f) : p.mu) : ink);
@@ -283,7 +334,7 @@ void MarkerList::edit(int id) {
         select(id);
         list.scrollToEnsureRowIsOnscreen(r);
         auto rb = list.getRowPosition(r, true).translated(list.getX(), list.getY());
-        editor.setBounds(rb.withTrimmedLeft(30).withTrimmedRight(146).reduced(0, 2));
+        editor.setBounds(rb.withTrimmedLeft(38).withTrimmedRight(174).reduced(0, 2));
         editor.setText(it->markers[(size_t)r].text, false);
         editor.selectAll();
         editId = id;

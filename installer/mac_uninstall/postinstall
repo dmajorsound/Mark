@@ -1,0 +1,6 @@
+#!/bin/sh
+# MARK uninstaller: removes the app. Settings, presets and reviews (in the folder chosen in MARK) stay untouched.
+pkill -x MARK >/dev/null 2>&1
+rm -rf "/Applications/MARK.app"
+for ID in app uninstall; do pkgutil --forget "com.dmajorsound.mark.$ID" >/dev/null 2>&1; done
+exit 0

@@ -1,0 +1,5 @@
+build/
+core/
+*.dmg
+*.pkg
+.DS_Store

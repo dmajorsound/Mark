@@ -1,0 +1,153 @@
+# Builds MARK on GitHub's own Macs: the app (Universal: Apple Silicon and Intel, ad-hoc signed) and the installer
+# disk image like OLAAF and Ahh ("Install MARK.pkg", "Blocked? Open Privacy & Security", "Uninstall MARK.pkg").
+# The results are under "Actions" -> the run -> "Artifacts".
+# "Run workflow" with a tag (e.g. v0.1.0) also publishes the installers as a GitHub release.
+# Mac only for now; the core is plain C++ and the app JUCE, so a Windows job can be added later.
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a release with this tag, e.g. v0.1.0 (empty = just build)"
+        required: false
+        default: ""
+
+env:
+  VERSION: "0.1.0"            # shown in the installers
+  FILEVER: "0.1.0"            # used in the file names
+  PKGVER: "0.1.0"             # numeric version for the macOS package receipts
+  JUCE_COMMIT: 654bdbc7a9db0dae90849b44abe91f339e9f0768   # JUCE 9.0.6, the version MARK is tested with
+  # a released MARK installer for the update self-test (empty until the first release exists)
+  UPDATE_TEST_URL: ""
+
+jobs:
+  checks:
+    name: Analysis tests and text check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests (EBU R128 reference cases, true peak, stereo, markers)
+        run: |
+          cmake -S . -B core -DMARK_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build core -j 4
+          core/mark_core_tests
+      - name: Every character is in the built-in fonts
+        run: |
+          python3 -m pip install --quiet fonttools
+          python3 tools/check_text.py
+
+  macos:
+    name: macOS (Apple Silicon + Intel)
+    needs: checks
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_COMMIT }}
+          path: juce
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build
+        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests -j 4
+      - name: Core tests on the Mac
+        run: build/mark_core_tests
+      - name: Check the update download (fetches a released installer like the footer note does)
+        if: env.UPDATE_TEST_URL != ''
+        run: build/mark_update_test_artefacts/Release/mark_update_test "$UPDATE_TEST_URL" "$RUNNER_TEMP"
+      - name: Strip and sign (ad hoc)
+        run: |
+          mkdir -p out
+          cp -R build/MARK_artefacts/Release/MARK.app out/
+          strip -x out/MARK.app/Contents/MacOS/MARK
+          lipo -info out/MARK.app/Contents/MacOS/MARK
+          codesign --force --deep -s - out/MARK.app
+          du -sh out/*
+      - name: Installer (.pkg) and disk image (.dmg)
+        run: |
+          rm -rf payload && mkdir payload && cp -R out/MARK.app payload/
+          pkgbuild --analyze --root payload comp.plist
+          plutil -replace 0.BundleIsRelocatable -bool NO comp.plist
+          pkgbuild --root payload --component-plist comp.plist --install-location /Applications \
+            --identifier com.dmajorsound.mark.app --version "$PKGVER" mark-app.pkg
+          mkdir -p ui
+          cp installer/mac_ui/welcome.html installer/mac_ui/logo.png installer/mac_ui/logo-dark.png installer/mac_ui/icon.png ui/
+          tiffutil -cathidpicheck installer/mac_ui/background.png installer/mac_ui/background@2x.png -out ui/background.tiff
+          tiffutil -cathidpicheck installer/mac_ui/background-darkAqua.png installer/mac_ui/background-darkAqua@2x.png -out ui/background-darkAqua.tiff
+          sed "s/VERSION/$PKGVER/g" installer/mac_ui/distribution.xml > distribution.xml
+          productbuild --distribution distribution.xml --resources ui --package-path . "MARK_${FILEVER}_installer_mac.pkg"
+          # uninstaller: an empty package whose script removes the app (settings and reviews stay)
+          pkgbuild --nopayload --scripts installer/mac_uninstall --identifier com.dmajorsound.mark.uninstall \
+            --version "$PKGVER" mark-uninstall-component.pkg
+          cp installer/mac_ui/uninstall.html ui/
+          sed "s/VERSION/$PKGVER/g" installer/mac_ui/uninstall.xml > uninstall.xml
+          productbuild --distribution uninstall.xml --resources ui --package-path . "MARK_${FILEVER}_uninstaller_mac.pkg"
+          # disk image like OLAAF: installer, the Privacy & Security shortcut and the uninstaller in one window
+          mkdir -p dmg/.background
+          cp "MARK_${FILEVER}_installer_mac.pkg" "dmg/Install MARK.pkg"
+          cp "MARK_${FILEVER}_uninstaller_mac.pkg" "dmg/Uninstall MARK.pkg"
+          test -d /System/Library/PreferencePanes/Security.prefPane
+          ln -s /System/Library/PreferencePanes/Security.prefPane "dmg/Blocked? Open Privacy & Security"
+          tiffutil -cathidpicheck installer/mac_dmg/background.png installer/mac_dmg/background@2x.png -out dmg/.background/background.tiff
+          hdiutil create -volname "MARK $FILEVER" -srcfolder dmg -ov -format UDRW -fs HFS+ rw.dmg
+          DEV=$(hdiutil attach -readwrite -noverify -noautoopen rw.dmg | grep -E '^/dev/' | head -1 | awk '{print $1}')
+          sleep 2
+          osascript <<OSA || echo "Finder layout skipped"
+          tell application "Finder"
+            tell disk "MARK $FILEVER"
+              open
+              set current view of container window to icon view
+              set toolbar visible of container window to false
+              set statusbar visible of container window to false
+              set the bounds of container window to {200, 120, 840, 562}
+              set vo to the icon view options of container window
+              set arrangement of vo to not arranged
+              set icon size of vo to 64
+              set text size of vo to 12
+              set background picture of vo to file ".background:background.tiff"
+              set position of item "Install MARK.pkg" of container window to {150, 160}
+              set position of item "Blocked? Open Privacy & Security" of container window to {330, 160}
+              set position of item "Uninstall MARK.pkg" of container window to {530, 160}
+              update without registering applications
+              delay 2
+              close
+            end tell
+          end tell
+          OSA
+          sync
+          for n in 1 2 3 4 5 6 7 8 9 10; do hdiutil detach "$DEV" && break; sleep 3; done
+          if hdiutil info | grep -q "^$DEV"; then hdiutil detach -force "$DEV"; fi
+          hdiutil convert rw.dmg -format UDZO -imagekey zlib-level=9 -o "MARK_${FILEVER}_installer_mac.dmg"
+          ls -la MARK_*_mac.pkg MARK_*_mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MARK_mac
+          path: |
+            MARK_*_installer_mac.dmg
+            MARK_*_uninstaller_mac.pkg
+
+  # "Run workflow" with a tag (e.g. v0.1.0) publishes the installers as a GitHub release
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+    needs: [ checks, macos ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release }}
+        run: |
+          sed "s/FILEVER/$FILEVER/g; s/VERSION/$VERSION/g" installer/release_notes.md > notes.txt
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MARK $VERSION" \
+            --prerelease --notes-file notes.txt dl/MARK_mac/*.dmg dl/MARK_mac/*.pkg

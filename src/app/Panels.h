@@ -1,0 +1,86 @@
+#pragma once
+// The side panels of the Review page: the file list (worklist), the findings (QC) and the marker list.
+#include "Library.h"
+#include "Theme.h"
+
+namespace mark {
+
+juce::Colour statusColour(Status s);
+juce::String statusText(Status s);
+juce::Colour verdictColour(Verdict v);
+
+// the panel's rounded line, drawn last so title bars and rows never cover it
+void drawPanelOutline(juce::Graphics& g, juce::Rectangle<int> r);
+
+// panel title bar: 34 px, title left, a note right
+void drawPanelTitle(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title, const juce::String& note);
+
+class WorkList : public juce::Component, private juce::ListBoxModel {
+public:
+    explicit WorkList(Library& l);
+    void refresh();
+    void paint(juce::Graphics&) override;
+    void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
+    void resized() override;
+    std::function<void(int)> onSelect;
+private:
+    int getNumRows() override;
+    void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
+    void selectedRowsChanged(int row) override;
+    Library& lib;
+    juce::ListBox list;
+    bool updating = false;
+};
+
+class Findings : public juce::Component {
+public:
+    explicit Findings(Library& l);
+    void refresh();
+    void paint(juce::Graphics&) override;
+    void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
+    void resized() override;
+    void mouseUp(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override { hover = -1; repaint(); }
+    std::function<void(int)> onJumpToMarker;   // marker id
+    std::function<void(int)> onPreset;
+    juce::ComboBox preset;
+private:
+    int rowAt(juce::Point<int>) const;
+    const Marker* firstMarker(const std::string& check) const;
+    Library& lib;
+    int hover = -1;
+    static constexpr int kTop = 34 + 44, kRow = 36;
+};
+
+class MarkerList : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener {
+public:
+    explicit MarkerList(Library& l);
+    void refresh();
+    void select(int id);
+    void edit(int id);            // the text of a marker, inline
+    bool isEditing() const { return editId >= 0; }
+    int selectedId() const;
+    void paint(juce::Graphics&) override;
+    void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
+    void resized() override;
+    std::function<void(int)> onSelect;     // marker id
+    std::function<void()> onChanged;       // text edited
+    double fps = 25.0;
+private:
+    int getNumRows() override;
+    void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
+    void selectedRowsChanged(int row) override;
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
+    void textEditorReturnKeyPressed(juce::TextEditor&) override;
+    void textEditorEscapeKeyPressed(juce::TextEditor&) override;
+    void textEditorFocusLost(juce::TextEditor&) override;
+    void commit(bool keep);
+    Library& lib;
+    juce::ListBox list;
+    juce::TextEditor editor;
+    int editId = -1;
+    bool updating = false;
+};
+
+} // namespace mark

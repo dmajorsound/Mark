@@ -102,6 +102,8 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     viewXray.setConnectedEdges(juce::Button::ConnectedOnLeft);
     viewWave.onClick = [this] { view.setMode(Viewer::Mode::Wave); saveSettings(); refreshAll(); };
     viewXray.onClick = [this] { view.setMode(Viewer::Mode::Xray); saveSettings(); refreshAll(); };
+    setup(pictureBtn, "Picture reference · a video, or clips on a reel, in sync with the playhead. V"_u);
+    pictureBtn.onClick = [this] { showPicture(!(pictureWin && pictureWin->isVisible())); };
     setup(help, "Help · all keyboard shortcuts. Press ?"_u);
     help.onClick = [this] { showShortcuts(true); };
 
@@ -191,6 +193,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     findDivider.onDrag = [this](int dx) { if (dragStartW == 0) dragStartW = findW; findW = dragStartW - dx; resized(); };
     workDivider.onEnd = findDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
+    findings.onProgramme = [this](int p) { lib.setDolbyProgramme(lib.selected(), p); };
     findings.onJumpToMarker = [this](int id) {
         if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) { seek(m.time); view.setSelectedMarker(id); markers.select(id); }
     };
@@ -315,6 +318,7 @@ void MainComponent::refreshAll() {
     grade.refresh();
     updateRightNote();
     markers.refresh();
+    updatePicture();
     startPreset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     viewWave.setToggleState(view.getMode() == Viewer::Mode::Wave, juce::dontSendNotification);
     viewXray.setToggleState(view.getMode() == Viewer::Mode::Xray, juce::dontSendNotification);
@@ -371,7 +375,7 @@ void MainComponent::showPage(Page p) {
     for (juce::Component* c : { (juce::Component*)&view, (juce::Component*)&work, (juce::Component*)&right, (juce::Component*)&markers,
                                 (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&workDivider, (juce::Component*)&findDivider, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
                                 (juce::Component*)&zoomIn, (juce::Component*)&addMarker, (juce::Component*)&ignore,
-                                (juce::Component*)&viewWave, (juce::Component*)&viewXray })
+                                (juce::Component*)&viewWave, (juce::Component*)&viewXray, (juce::Component*)&pictureBtn })
         c->setVisible(review);
     chooseBtn.setVisible(p == Page::Start);
     modeTeach.setVisible(p == Page::Start);
@@ -402,6 +406,34 @@ void MainComponent::selectFile(int i) {
     player.setPosition(0.0);
     refreshAll();
     grabKeyboardFocus();
+}
+
+void MainComponent::showPicture(bool show) {
+    if (!pictureWin) {
+        if (!show) return;
+        pictureWin = std::make_unique<PictureWindow>();
+        auto& pv = pictureWin->view();
+        pv.getTime = [this] { return player.position(); };
+        pv.onSeek = [this](double t) { seek(t); };
+        pv.onReelChanged = [this] { if (auto* it = cur()) lib.reviewChanged(*it); };
+    }
+    pictureWin->setVisible(show);
+    if (show) { updatePicture(); pictureWin->toFront(true); }
+    pictureBtn.setToggleState(show, juce::dontSendNotification);
+}
+
+void MainComponent::updatePicture() {
+    if (!pictureWin || !pictureWin->isVisible()) return;
+    Item* it = cur();
+    if (it && !it->reel) it->reel = std::make_shared<Reel>();
+    const double len = it && it->state == Item::State::Ready ? it->report.durationSec : 0.0;
+    // only re-set when the file (or what is known about it) changes: keeps the decoded frame
+    const std::shared_ptr<Reel> r = it ? it->reel : nullptr;
+    const double tc = it ? it->tcStart : 0.0;
+    if (r == shownReel && len == shownLen && tc == shownTc && fps == shownFps) return;
+    shownReel = r; shownLen = len; shownTc = tc; shownFps = fps;
+    pictureWin->view().setReel(r, len, tc, fps);
+    pictureWin->setName("MARK Picture" + (it ? " · "_u + it->displayName() : juce::String()));
 }
 
 void MainComponent::seek(double t) {
@@ -539,6 +571,14 @@ void MainComponent::fileMenu(int row) {
     m.addItem(5, "Export QC list (CSV) " + which + " ...", n > 0);
     m.addItem(2, "Export report " + which + " ...", n > 0);
     m.addItem(3, "Export markers and report " + which + " ...", n > 0);
+    if (row >= 0 && row < lib.size() && lib.at(row).report.dolbyE.decoded && lib.at(row).report.dolbyE.programmes.size() > 1) {
+        const auto& d = lib.at(row).report.dolbyE;
+        juce::PopupMenu pm;
+        for (size_t i = 0; i < d.programmes.size(); ++i)
+            pm.addItem(100 + (int)i, juce::String((int)i + 1) + ": " + juce::String(d.programmes[i]), true, (int)i == d.programme);
+        m.addSeparator();
+        m.addSubMenu("Dolby E programme (" + juce::String(d.config) + ")", pm);
+    }
     m.addSeparator();
    #if JUCE_MAC
     m.addItem(4, "Show in Finder", row >= 0);
@@ -553,6 +593,7 @@ void MainComponent::fileMenu(int row) {
         else if (cmd == 3) self->exportSelection(ExportWhat::Both);
         else if (cmd == 5) self->exportSelection(ExportWhat::QcList);
         else if (cmd == 4 && row < self->lib.size()) self->lib.at(row).file.revealToUser();
+        else if (cmd >= 100 && cmd < 200) self->lib.setDolbyProgramme(row, cmd - 100);
     });
 }
 
@@ -888,6 +929,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteMarker(); return true; }
     if (lc == 'f') { showSideTab(0); return true; }
     if (lc == 'g' && !studio) { showSideTab(1); return true; }
+    if (lc == 'v') { showPicture(!(pictureWin && pictureWin->isVisible())); return true; }
     if (ch == ',') { jumpFinding(-1); return true; }
     if (ch == '.') { jumpFinding(1); return true; }
     if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { stepFile(code == juce::KeyPress::upKey ? -1 : 1); return true; }
@@ -986,10 +1028,12 @@ void MainComponent::resized() {
     tabStart.setBounds(header.removeFromRight(84));
     header.removeFromRight(12);
     // the preset name gets what is left between the title and the view switch (drawn in paint)
-    const int ctx = std::min(300, std::max(0, header.getWidth() - 172 - 22));
+    const int ctx = std::min(300, std::max(0, header.getWidth() - 172 - 22 - 94));
     header.removeFromLeft(12 + ctx + 10);
     viewWave.setBounds(header.removeFromLeft(76));
     viewXray.setBounds(header.removeFromLeft(76));
+    header.removeFromLeft(10);
+    pictureBtn.setBounds(header.removeFromLeft(84));
 
     auto body = r.reduced(10);
     if (page == Page::Review) {

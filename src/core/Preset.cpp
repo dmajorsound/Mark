@@ -89,7 +89,18 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
     }
 
     // ---- data instead of sound (Dolby E, AC-3 ... in a channel pair) ----
-    if (r.dataPair >= 0) {
+    if (r.dolbyE.decoded) {
+        const auto& d = r.dolbyE;
+        const std::string prog = d.programme < (int)d.programmes.size() ? d.programmes[(size_t)d.programme] : std::string("?");
+        std::string v = "Dolby E " + d.config + ", programme " + std::to_string(d.programme + 1) + " (" + prog + ")";
+        std::string hint = "Decoded from ch " + std::to_string(d.pair * 2 + 1) + "/" + std::to_string(d.pair * 2 + 2) + ", " + std::to_string(d.bits) + " bit"
+                         + (d.frameRate > 0 ? fmt(", %.3g fps", d.frameRate) : std::string()) + ". The checks below measure this programme."
+                         + " Decoded with FFmpeg (not Dolby certified): for checking, not for delivery.";
+        if (d.badFrames > 0) {
+            add("data", "Dolby E", v + ", " + std::to_string(d.badFrames) + " bad frames", Status::Fail,
+                std::to_string(d.badFrames) + " of " + std::to_string(d.frames + d.badFrames) + " frames could not be decoded (damaged stream or a hard edit). " + hint);
+        } else add("data", "Dolby E", v, Status::Info, hint);
+    } else if (r.dataPair >= 0) {
         const std::string what = r.dataType == 28 ? "Dolby E" : r.dataType == 1 ? "AC-3" : "SMPTE 337 data (type " + std::to_string(r.dataType) + ")";
         add("data", "Encoded stream", what + " in ch " + std::to_string(r.dataPair * 2 + 1) + "/" + std::to_string(r.dataPair * 2 + 2) + ", " + std::to_string(r.dataBits) + " bit",
             Status::Info, "Encoded data, not sound: loudness and peaks of this pair are not meaningful until it is decoded.");

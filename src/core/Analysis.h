@@ -8,6 +8,20 @@
 namespace mark {
 
 // The decoded audio, one vector per channel (order as in the file: L R C LFE Ls Rs for 5.1).
+
+// A decoded Dolby E stream: what was in the carrier and which programme MARK shows
+struct DolbyEInfo {
+    bool decoded = false;
+    std::string config;                     // "5.1+2"
+    std::vector<std::string> programmes;    // "5.1", "Stereo" ...
+    int programme = 0;                      // the one in Audio::ch
+    int pair = 0, bits = 0;                 // the carrier pair (0 = ch 1/2) and word length
+    double frameRate = 0.0;                 // the video frame rate the stream was made for
+    int frames = 0, badFrames = 0;          // bursts decoded, bursts the decoder rejected
+    std::vector<double> badTimes;           // where those bursts start (seconds), grouped
+    std::string error;                      // decoding not possible (no decoder in this build ...)
+};
+
 struct Audio {
     double sampleRate = 48000.0;
     int bitsPerSample = 0;          // 0 = unknown / not meaningful (MP3, AAC)
@@ -20,6 +34,7 @@ struct Audio {
     bool splitLengthMismatch = false;       // split mono: the files differ in length or sample rate
     int splitFiles = 0;
     double tcStartSec = 0.0;               // BWF time reference (seconds since midnight), 0 if none
+    DolbyEInfo dolbyE;                     // set when ch is a programme decoded from a Dolby E carrier
     int64_t length() const { return ch.empty() ? 0 : (int64_t)ch[0].size(); }
     int channels() const { return (int)ch.size(); }
 };
@@ -65,6 +80,7 @@ struct Report {
     double downmixTruePeakDbtp = -1e9, downmixLufs = -1e9, downmixCorrelation = 1.0;   // ITU stereo downmix
     // SMPTE 337 data in a channel pair (Dolby E, AC-3 ...): pair index (0 = ch 1/2), word length, data type (28 = Dolby E)
     int dataPair = -1, dataBits = 0, dataType = -1;
+    DolbyEInfo dolbyE;              // the audio is a decoded Dolby E programme
 
     // problems found at a place
     int clippedRuns = 0;
@@ -85,6 +101,11 @@ double highShare(const std::vector<float>& x, double fs);
 // SMPTE 337 burst preambles (Pa/Pb) in a channel pair: Dolby E and other data carried in PCM
 struct DataStream { int pair = -1, bits = 0, type = -1; };
 DataStream findSmpte337(const Audio& a);
+// The bursts of a SMPTE 337 stream in a channel pair: each burst's first sample and its payload (the words after
+// Pa Pb Pc Pd up to the next burst, both channels interleaved, big-endian; 16-bit words as 2 bytes, 20/24-bit as 3) -
+// what FFmpeg's s337m demuxer hands to the Dolby E decoder.
+struct Smpte337Burst { int64_t sample = 0; std::vector<uint8_t> payload; };
+std::vector<Smpte337Burst> extractSmpte337(const Audio& a, int pair, int bits);
 
 // True-peak overs above a limit, grouped (gaps under 1 s join): used for the markers of a preset.
 std::vector<Event> truePeakOvers(const Report& r, double limitDbtp);

@@ -1,0 +1,10 @@
+MARK uses these open-source parts:
+
+FFmpeg 7.1 (libavformat, libavcodec, libswscale, libswresample, libavutil)
+  https://ffmpeg.org - licensed under the GNU Lesser General Public License 2.1 (FFmpeg_LGPL-2.1.txt).
+  Built without GPL or non-free parts (tools/ffmpeg_configure.sh). The libraries are separate files in
+  MARK.app/Contents/Frameworks and can be replaced by your own build of the same version.
+  The Dolby E decoder is FFmpeg's own; it is not made or certified by Dolby Laboratories.
+
+Fonts: Mulish and Red Hat Mono - SIL Open Font License (resources/fonts/OFL-*.txt).
+JUCE - https://juce.com.

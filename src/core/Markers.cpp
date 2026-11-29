@@ -41,6 +41,11 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
         m.check = "tp";
         out.push_back(m);
     }
+    for (double t : r.dolbyE.badTimes) {
+        Marker m; m.automatic = true; m.time = t; m.status = Status::Fail; m.check = "data";
+        m.text = "Dolby E frame not decoded";
+        out.push_back(m);
+    }
     std::sort(out.begin(), out.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
     for (auto& m : out) m.id = nextId++;
     return out;

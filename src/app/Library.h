@@ -34,6 +34,8 @@ struct Spectro {
 std::shared_ptr<Spectro> computeSpectro(const Audio& a, int64_t s0, int64_t s1, int cols, int rows,
                                         const std::atomic<int>* generation = nullptr, int myGeneration = 0);
 
+struct Reel;
+
 struct Item {
     juce::File file;                      // (split mono: the first file of the set)
     juce::Array<juce::File> parts;        // split mono set: one file per channel (L R C LFE Ls Rs / L R), File() if missing
@@ -62,6 +64,8 @@ struct Item {
     Result result;                    // computed from the checks and the input
     Verdict qc() const { return qcChoice >= 0 ? (Verdict)qcChoice : verdict; }
     double tcStart = 0.0;             // the timecode of the file's first sample (BWF, or the default start)
+    int dolbyProgramme = 0;           // Dolby E: the programme shown (the last entry can be the file's PCM channels)
+    std::shared_ptr<Reel> reel;       // the picture reference (video clips), nullptr until Bernd opens it
 };
 
 // where MARK keeps its data: macOS ~/Library/Application Support/dmajorsound/MARK, Windows %APPDATA%/dmajorsound/MARK
@@ -87,6 +91,7 @@ public:
     Item& at(int i) { return *items[(size_t)i]; }
     int selected() const { return sel; }
     void select(int i);                               // loads the audio of that file (for the player)
+    void setDolbyProgramme(int item, int programme);  // Dolby E: decode and check another programme
     Item* current() { return sel >= 0 && sel < size() ? items[(size_t)sel].get() : nullptr; }
 
     const std::vector<Preset>& presets() const { return presetList; }
@@ -128,7 +133,7 @@ private:
     bool worksheetLoaded = false;
     static bool decode(const juce::File& f, Audio& out, juce::String& format, juce::String& error);
     // a file or a split mono set; 5.1 interleaved in film order is put into ITU/SMPTE order
-    static bool decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, Audio& out, juce::String& format, juce::String& error);
+    static bool decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, int dolbyProgramme, Audio& out, juce::String& format, juce::String& error);
 public:
     // split mono files of one mix: "Mix.L.wav" ... "Mix.Lfe.wav" (Pro Tools) or "Mix_L.wav" ...; -1 if the name has no channel
     static int channelOfName(const juce::String& nameWithoutExtension, juce::String& setName);

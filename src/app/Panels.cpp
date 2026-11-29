@@ -134,12 +134,35 @@ Findings::Findings(Library& l) : lib(l) {
     preset.onChange = [this] { if (onPreset) onPreset(preset.getSelectedId() - 1); };
     preset.getProperties().set("hint", "Exercise preset · the delivery rules every file is checked against"_u);
     addAndMakeVisible(preset);
+    programme.onChange = [this] { if (onProgramme && programme.getSelectedId() > 0) onProgramme(programme.getSelectedId() - 1); };
+    programme.getProperties().set("hint", "Dolby E · the programme MARK decodes, plays and checks"_u);
+    addChildComponent(programme);
     getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its first marker"_u);
 }
 
-void Findings::refresh() { preset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification); repaint(); }
+bool Findings::showsProgramme() const {
+    auto* it = const_cast<Library&>(lib).current();
+    return it && it->report.dolbyE.decoded && it->report.dolbyE.programmes.size() > 1;
+}
 
-void Findings::resized() { preset.setBounds(10, (embedded ? 0 : 34) + 8, getWidth() - 20, 28); }
+void Findings::refresh() {
+    preset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
+    const bool show = showsProgramme();
+    if (show) {
+        const auto& d = lib.current()->report.dolbyE;
+        programme.clear(juce::dontSendNotification);
+        for (size_t i = 0; i < d.programmes.size(); ++i)
+            programme.addItem("Dolby E " + juce::String(d.config) + " · programme "_u + juce::String((int)i + 1) + ": " + juce::String(d.programmes[i]), (int)i + 1);
+        programme.setSelectedId(d.programme + 1, juce::dontSendNotification);
+    }
+    if (show != programme.isVisible()) { programme.setVisible(show); resized(); }
+    repaint();
+}
+
+void Findings::resized() {
+    preset.setBounds(10, (embedded ? 0 : 34) + 8, getWidth() - 20, 28);
+    programme.setBounds(10, preset.getBottom() + 8, getWidth() - 20, 28);
+}
 
 int Findings::rowHeight() const {
     auto* it = const_cast<Library&>(lib).current();

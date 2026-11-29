@@ -2,6 +2,11 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.3:
+- Picture reference (V): one video or several clips on a reel. Clips with a source timecode (MOV, MXF) go to their place, clips without one line up behind them and can be dragged; gaps stay black. Sync offset in frames.
+- Dolby E: decoded and played; choose the programme (e.g. 5.1 or stereo of a 5.1+2 stream), all checks run on it, undecodable frames are marked. Decoded with FFmpeg (not Dolby certified): for checking, not for delivery.
+- Studio QC mode, 5.1 checks (interleaved or split mono, ITU or film order).
+
 New in 0.2:
 - Moodle: drop "Download all submissions" (ZIP) and the grading worksheet (CSV); students listed by last name.
 - Grade tab: QC decision, points per criterion with MARK's suggestion, days late, grade (grade scale) or exercise points, feedback text with spell check.

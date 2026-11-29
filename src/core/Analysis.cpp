@@ -278,6 +278,7 @@ Report analyze(const Audio& a) {
         const DataStream ds = findSmpte337(a);
         r.dataPair = ds.pair; r.dataBits = ds.bits; r.dataType = ds.type;
     }
+    r.dolbyE = a.dolbyE;
     r.layout = a.layout; r.detectedOrder = a.detectedOrder; r.splitMissing = a.splitMissing;
     r.splitLengthMismatch = a.splitLengthMismatch; r.splitFiles = a.splitFiles;
     for (int c = 0; c < std::min(nc, 8); ++c) r.channelPeakDb[c] = gainToDb(chPeak[(size_t)c]);
@@ -319,13 +320,48 @@ DataStream findSmpte337(const Audio& a) {
                 const int32_t y = (int32_t)std::lround((double)B[i] * 8388608.0);
                 if (std::abs(y - m.pb) > 2) continue;
                 const int32_t pc = (int32_t)std::lround((double)A[i + 1] * 8388608.0) & 0xFFFFFF;
-                type = (pc >> m.shift) & 0x1F;
+                // the data type: FFmpeg's s337m demuxer reads Pc as a 16-bit value at the top of the word
+                // (bits 8..12 of the 24-bit container); some writers put it at the bottom of the word. Both are accepted.
+                const int top = (pc >> 8) & 0x1F, bottom = (pc >> m.shift) & 0x1F;
+                type = top == 28 || bottom == 28 ? 28 : (top == 1 || bottom == 1 ? 1 : top);
                 if (++hits >= 3) break;
             }
             if (hits >= 3) { d.pair = p / 2; d.bits = m.bits; d.type = type; return d; }
         }
     }
     return d;
+}
+
+std::vector<Smpte337Burst> extractSmpte337(const Audio& a, int pair, int bits) {
+    std::vector<Smpte337Burst> out;
+    if (pair < 0 || 2 * pair + 1 >= a.channels() || (bits != 16 && bits != 20 && bits != 24)) return out;
+    const float* A = a.ch[(size_t)pair * 2].data();
+    const float* B = a.ch[(size_t)pair * 2 + 1].data();
+    const int64_t n = a.length();
+    auto word = [](float v) { int32_t x = (int32_t)std::lround((double)v * 8388608.0); return x & 0xFFFFFF; };
+    const int32_t pa = bits == 16 ? 0xF87200 : bits == 20 ? 0x6F8720 : 0x96F872;
+    const int32_t pb = bits == 16 ? 0x4E1F00 : bits == 20 ? 0x54E1F0 : 0xA54E1F;
+    const int32_t mask = bits == 16 ? 0xFFFF00 : bits == 20 ? 0xFFFFF0 : 0xFFFFFF;
+    std::vector<int64_t> starts;
+    for (int64_t i = 0; i + 2 < n; ++i)
+        if ((word(A[i]) & mask) == pa && (word(B[i]) & mask) == pb) starts.push_back(i);
+    const int wb = bits == 16 ? 2 : 3;
+    for (size_t k = 0; k < starts.size(); ++k) {
+        const int64_t s0 = starts[k] + 2;   // after Pa/Pb and Pc/Pd
+        const int64_t s1 = k + 1 < starts.size() ? starts[k + 1] : n;
+        if (s1 <= s0) continue;
+        Smpte337Burst b;
+        b.sample = starts[k];
+        b.payload.reserve((size_t)(s1 - s0) * 2 * (size_t)wb);
+        for (int64_t i = s0; i < s1; ++i)
+            for (const float* C : { A, B }) {
+                const int32_t w = word(C[i]) & mask;
+                if (wb == 2) { b.payload.push_back((uint8_t)(w >> 16)); b.payload.push_back((uint8_t)(w >> 8)); }
+                else { b.payload.push_back((uint8_t)(w >> 16)); b.payload.push_back((uint8_t)(w >> 8)); b.payload.push_back((uint8_t)w); }
+            }
+        out.push_back(std::move(b));
+    }
+    return out;
 }
 
 double highShare(const std::vector<float>& x, double fs) {

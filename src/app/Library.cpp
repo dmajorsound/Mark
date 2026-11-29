@@ -1,5 +1,7 @@
 #include "Library.h"
 #include "Theme.h"
+#include "Media.h"
+#include "Picture.h"
 #include <juce_dsp/juce_dsp.h>
 #include <cmath>
 #include <map>
@@ -55,9 +57,43 @@ int Library::channelOfName(const juce::String& name, juce::String& setName) {
     return -1;
 }
 
-bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, Audio& out, juce::String& format, juce::String& error) {
+// Dolby E in a channel pair: decoded (FFmpeg), and the chosen programme replaces the carrier. With more channels
+// than the pair, the last choice is the file's own PCM channels (the pair left out).
+static void decodeDolbyEIn(Audio& out, int programme, juce::String& format) {
+    const DataStream ds = findSmpte337(out);
+    if (ds.pair < 0 || ds.type != 28) return;
+    DolbyEStream st; std::string err;
+    if (!decodeDolbyE(out, ds.pair, ds.bits, st, err)) { out.dolbyE.error = err; return; }
+    const int nprog = (int)st.size.size();
+    juce::String pcmName;
+    if (out.channels() > 2) {
+        juce::StringArray chs;
+        for (int c = 0; c < out.channels(); ++c) if (c / 2 != ds.pair) chs.add(juce::String(c + 1));
+        pcmName = "PCM ch " + chs.joinIntoString(" ");
+        st.info.programmes.push_back(pcmName.toStdString());
+    }
+    programme = juce::jlimit(0, (int)st.info.programmes.size() - 1, programme);
+    const int bits = out.bitsPerSample;
+    if (programme < nprog) {
+        Audio p = dolbyEProgramme(st, programme);
+        p.dolbyE.programmes = st.info.programmes;
+        p.bitsPerSample = bits;
+        if (p.channels() == 6) p.detectedOrder = 1;   // Dolby E 5.1 is L R C LFE Ls Rs
+        out = std::move(p);
+    } else {
+        out.ch.erase(out.ch.begin() + ds.pair * 2, out.ch.begin() + ds.pair * 2 + 2);
+        out.dolbyE = st.info;
+        out.dolbyE.programme = programme;
+        if (out.channels() == 6) { out.detectedOrder = detectSurroundOrder(out); if (out.detectedOrder == 2) filmToSmpte(out); }
+    }
+    format << " · Dolby E "_u << juce::String(st.info.config) << " · programme "_u << juce::String(st.info.programmes[(size_t)programme]);
+}
+
+bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, int dolbyProgramme, Audio& out, juce::String& format, juce::String& error) {
     if (parts.isEmpty()) {
         if (!decode(f, out, format, error)) return false;
+        decodeDolbyEIn(out, dolbyProgramme, format);
+        if (out.dolbyE.decoded) return true;
         if (out.channels() == 6) {
             out.detectedOrder = detectSurroundOrder(out);
             if (out.detectedOrder == 2) filmToSmpte(out);   // MARK works in ITU/SMPTE order (the check reports the order)
@@ -256,11 +292,11 @@ static std::shared_ptr<Spectro> makeSpectro(const Audio& a) {
 // ---------------------------------------------------------------------------------------------------------------------
 struct Library::Job final : juce::ThreadPoolJob {
     Job(Library& l, Item& i, bool analyse, bool keepAudio)
-        : juce::ThreadPoolJob("MARK analysis"), lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), doAnalysis(analyse), keep(keepAudio) {}
+        : juce::ThreadPoolJob("MARK analysis"), lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), programme(i.dolbyProgramme), doAnalysis(analyse), keep(keepAudio) {}
     JobStatus runJob() override {
         auto audio = std::make_shared<Audio>();
         juce::String format, error;
-        const bool ok = decodeItem(file, parts, *audio, format, error);
+        const bool ok = decodeItem(file, parts, programme, *audio, format, error);
         Report rep;
         std::shared_ptr<const Peaks> pk;
         std::shared_ptr<const Spectro> sp;
@@ -291,6 +327,7 @@ struct Library::Job final : juce::ThreadPoolJob {
     std::shared_ptr<std::atomic<bool>> alive;
     juce::File file;
     juce::Array<juce::File> parts;
+    int programme = 0;
     bool doAnalysis, keep;
 };
 
@@ -392,6 +429,18 @@ void Library::select(int i) {
     if (onChange) onChange();
 }
 
+void Library::setDolbyProgramme(int i, int programme) {
+    if (i < 0 || i >= size()) return;
+    Item& it = *items[(size_t)i];
+    if (it.dolbyProgramme == programme || it.state == Item::State::Analysing || it.state == Item::State::Queued) return;
+    it.dolbyProgramme = programme;
+    it.state = Item::State::Analysing;
+    it.audio.reset();
+    reviewChanged(it);
+    pool.addJob(new Job(*this, it, true, &it == current()), true);
+    if (onChange) onChange();
+}
+
 void Library::apply(Item& it) {
     it.checks = evaluate(it.report, presetList[(size_t)preset]);
     it.verdict = verdictOf(it.checks);
@@ -465,6 +514,8 @@ void Library::saveReview(Item& it) {
     o->setProperty("lateDays", it.input.lateDays);
     o->setProperty("waiveLate", it.input.waiveLate);
     o->setProperty("reviewed", it.reviewed);
+    o->setProperty("dolbyProgramme", it.dolbyProgramme);
+    if (it.reel && !it.reel->clips.empty()) o->setProperty("picture", it.reel->toVar());
     juce::Array<juce::var> pts;
     for (double p : it.input.points) pts.add(p);
     o->setProperty("points", pts);
@@ -492,6 +543,15 @@ void Library::loadReview(Item& it) {
     it.input.lateDays = (int)v["lateDays"];
     it.input.waiveLate = (bool)v["waiveLate"];
     it.reviewed = (bool)v["reviewed"];
+    if (v.hasProperty("dolbyProgramme") && it.report.dolbyE.decoded) {
+        const int p = (int)v["dolbyProgramme"];
+        if (p != it.dolbyProgramme) {   // the programme Bernd chose last time: decode that one
+            it.dolbyProgramme = p;
+            it.state = Item::State::Analysing;
+            pool.addJob(new Job(*this, it, true, &it == current()), true);
+        }
+    }
+    if (v.hasProperty("picture")) it.reel = Reel::fromVar(v["picture"]);
     it.input.points.clear();
     if (auto* a = v["points"].getArray()) for (auto& p : *a) it.input.points.push_back((double)p);
     if (auto* a = v["markers"].getArray()) {

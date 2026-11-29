@@ -14,9 +14,9 @@ on:
         default: ""
 
 env:
-  VERSION: "0.2.0"            # shown in the installers
-  FILEVER: "0.2.0"            # used in the file names
-  PKGVER: "0.2.0"             # numeric version for the macOS package receipts
+  VERSION: "0.3.0"            # shown in the installers
+  FILEVER: "0.3.0"            # used in the file names
+  PKGVER: "0.3.0"             # numeric version for the macOS package receipts
   JUCE_COMMIT: 654bdbc7a9db0dae90849b44abe91f339e9f0768   # JUCE 9.0.6, the version MARK is tested with
   # a released MARK installer for the update self-test (empty until the first release exists)
   UPDATE_TEST_URL: ""
@@ -32,6 +32,24 @@ jobs:
           cmake -S . -B core -DMARK_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build core -j 4
           core/mark_core_tests
+      - name: FFmpeg (LGPL, minimal) for the media tests
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-linux
+          key: ffmpeg-linux-n7.1-${{ hashFiles('tools/ffmpeg_configure.sh') }}
+      - name: Build FFmpeg
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git ffsrc
+          mkdir ffb && cd ffb && sh ../tools/ffmpeg_configure.sh ../ffsrc "$GITHUB_WORKSPACE/ffmpeg-linux" --disable-x86asm
+          make -j 4 >/dev/null && make install >/dev/null
+      - name: Media tests (Dolby E with FFmpeg's own test stream)
+        run: |
+          cmake -S . -B media -DMARK_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release -DFFMPEG_DIR="$GITHUB_WORKSPACE/ffmpeg-linux"
+          cmake --build media -j 4 --target mark_media_tests
+          curl -fsSL -o de.s337 https://fate-suite.ffmpeg.org/dolby_e/16-11 && curl -fsSL -o de.pcm https://fate-suite.ffmpeg.org/dolby_e/16-11.pcm || true
+          if [ -s de.s337 ]; then media/mark_media_tests de.s337 de.pcm; else echo "test stream not reachable"; media/mark_media_tests; fi
       - name: Every character is in the built-in fonts
         run: |
           python3 -m pip install --quiet fonttools
@@ -48,12 +66,27 @@ jobs:
           repository: juce-framework/JUCE
           ref: ${{ env.JUCE_COMMIT }}
           path: juce
+      - name: FFmpeg (LGPL, shared, Universal) from cache
+        id: ffmac
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-mac
+          key: ffmpeg-mac-n7.1-${{ hashFiles('tools/ffmpeg_configure.sh', 'tools/ffmpeg_mac.sh') }}
+      - name: Build FFmpeg for Apple Silicon and Intel
+        if: steps.ffmac.outputs.cache-hit != 'true'
+        run: |
+          brew install nasm >/dev/null || true
+          git clone -q --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git ffsrc
+          sh tools/ffmpeg_mac.sh "$GITHUB_WORKSPACE/ffsrc" "$GITHUB_WORKSPACE/ffmpeg-mac"
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DFFMPEG_DIR="$GITHUB_WORKSPACE/ffmpeg-mac"
       - name: Build
-        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests -j 4
-      - name: Core tests on the Mac
-        run: build/mark_core_tests
+        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests mark_media_tests -j 4
+      - name: Core and media tests on the Mac
+        run: |
+          build/mark_core_tests
+          curl -fsSL -o de.s337 https://fate-suite.ffmpeg.org/dolby_e/16-11 || true
+          if [ -s de.s337 ]; then build/mark_media_tests de.s337; else build/mark_media_tests; fi
       - name: Check the update download (fetches a released installer like the footer note does)
         if: env.UPDATE_TEST_URL != ''
         run: build/mark_update_test_artefacts/Release/mark_update_test "$UPDATE_TEST_URL" "$RUNNER_TEMP"
@@ -61,8 +94,16 @@ jobs:
         run: |
           mkdir -p out
           cp -R build/MARK_artefacts/Release/MARK.app out/
+          # FFmpeg (LGPL) as separate libraries inside the app, so they can be replaced
+          mkdir -p out/MARK.app/Contents/Frameworks
+          cp resources/licenses/THIRD_PARTY.txt resources/licenses/FFmpeg_LGPL-2.1.txt out/MARK.app/Contents/Resources/
+          for l in avformat avcodec swscale swresample avutil; do cp -L ffmpeg-mac/lib/lib$l.*.*.*.dylib out/MARK.app/Contents/Frameworks/ 2>/dev/null || cp -L $(ls ffmpeg-mac/lib/lib$l.[0-9]*.dylib | head -1) out/MARK.app/Contents/Frameworks/; done
+          ( cd out/MARK.app/Contents/Frameworks && for f in lib*.dylib; do base=$(echo $f | sed -E 's/^(lib[a-z]+\.[0-9]+)\..*/\1/'); [ "$f" != "$base.dylib" ] && mv "$f" "$base.dylib"; done; ls -la )
+          install_name_tool -delete_rpath "$GITHUB_WORKSPACE/ffmpeg-mac/lib" out/MARK.app/Contents/MacOS/MARK 2>/dev/null || true
+          otool -L out/MARK.app/Contents/MacOS/MARK | grep -E "av|sw" || true
           strip -x out/MARK.app/Contents/MacOS/MARK
           lipo -info out/MARK.app/Contents/MacOS/MARK
+          for f in out/MARK.app/Contents/Frameworks/*.dylib; do lipo -info "$f"; codesign --force -s - "$f"; done
           codesign --force --deep -s - out/MARK.app
           du -sh out/*
       - name: Installer (.pkg) and disk image (.dmg)

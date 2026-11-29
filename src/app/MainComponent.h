@@ -6,6 +6,7 @@
 #include "Settings.h"
 #include "GradePanel.h"
 #include "Panels.h"
+#include "Picture.h"
 #include "Player.h"
 #include "Theme.h"
 #include "UpdateCheck.h"
@@ -131,8 +132,13 @@ public:
     void setStudioMode(bool s);
 private:
     std::unique_ptr<SettingsWindow> settingsWin;
+    std::unique_ptr<PictureWindow> pictureWin;
+    void updatePicture();
+    std::shared_ptr<Reel> shownReel; double shownLen = -1, shownTc = -1, shownFps = -1;
     juce::PopupMenu appleExtras;
 public:
+    void showPicture(bool show);   // the picture reference window (V)
+    PictureWindow* pictureWindowForTests() { return pictureWin.get(); }
     void openSettings(int page = 0);
     SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
     void refreshAllForTests() { refreshAll(); }
@@ -145,7 +151,7 @@ private:
     void checkSpellingThen(const std::vector<Item*>& items, std::function<void()> go);
     MarkerList markers { lib };
     juce::TextButton tabStart { "Start" }, tabReview { "Review" }, tabFinish { "Finish" };
-    juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" };
+    juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" }, pictureBtn { "Picture" };
     juce::TextButton help { "?" };
     juce::TextButton prevFile, prev { "Prev" }, playBtn { "Play" }, next { "Next" }, nextFile;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, addMarker { "Marker" }, ignore { "Ignore" };

@@ -3,6 +3,7 @@
 #include "../src/app/MainComponent.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <random>
+#include <cstdlib>
 
 using namespace mark;
 
@@ -291,6 +292,35 @@ int main(int argc, char** argv) {
             std::printf("master TC start %.3f s\n%s", it->tcStart, qcListCsv(*it, 25.0).toRawUTF8());
             std::printf("%s", reaperCsv(it->markers, it->tcStart).c_str());
             out.getChildFile("Feature_R3_QC.csv").replaceWithText(qcListCsv(*it, 25.0));
+        }
+        // the picture reference: two clips with source timecode, one without (appended), a gap between
+        {
+            const juce::File v = tmp.getChildFile("picture"); v.createDirectory();
+            const juce::String ff = "ffmpeg -hide_banner -loglevel error -y -f lavfi -i ";
+            const int rc = std::system((ff + "testsrc2=size=1280x720:rate=25 -t 4 -timecode 01:00:02:00 -c:v mpeg4 -q:v 4 '" + v.getChildFile("R3_reel_A.mov").getFullPathName() + "'").toRawUTF8())
+                         | std::system((ff + "testsrc=size=1280x720:rate=25 -t 6 -timecode 01:00:12:00 -c:v mpeg4 -q:v 4 '" + v.getChildFile("R3_reel_B.mov").getFullPathName() + "'").toRawUTF8())
+                         | std::system((ff + "smptebars=size=1280x720:rate=25 -t 3 -c:v mpeg4 -q:v 4 '" + v.getChildFile("R3_insert_no_tc.mp4").getFullPathName() + "'").toRawUTF8());
+            if (rc == 0) {
+                mc.showPicture(true);
+                if (auto* w = mc.pictureWindowForTests()) {
+                    auto& pv = w->view();
+                    pv.addFiles({ v.getChildFile("R3_reel_A.mov").getFullPathName(), v.getChildFile("R3_reel_B.mov").getFullPathName(), v.getChildFile("R3_insert_no_tc.mp4").getFullPathName() });
+                    for (double t : { 3.0, 9.0, 14.0 }) {
+                        mc.seekTo(t);
+                        pv.renderNowForTests(t);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil(150);
+                        auto* c = w->getContentComponent();
+                        const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 1.5f);
+                        juce::PNGImageFormat png;
+                        const juce::File f = out.getChildFile("20_picture_" + juce::String((int)t) + "s.png");
+                        f.deleteFile();
+                        if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                    }
+                    if (auto* it = mc.library().current(); it && it->reel)
+                        for (auto& c : it->reel->clips) std::printf("clip %s at %.2f s, %.2f s long, tc %s%s\n", c.file.getFileName().toRawUTF8(), c.at, c.info.duration, c.info.tcString.c_str(), c.byTimecode ? " (by timecode)" : "");
+                }
+                mc.showPicture(false);
+            } else std::printf("no ffmpeg command: picture snapshots skipped\n");
         }
         for (int pg : { 0, 3 }) {
             mc.openSettings(pg);

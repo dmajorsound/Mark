@@ -36,6 +36,9 @@ std::shared_ptr<Spectro> computeSpectro(const Audio& a, int64_t s0, int64_t s1, 
 
 struct Reel;
 
+// test hook (snapshot tool only): called after a file is decoded
+extern std::function<void(Audio&, juce::String& format, const juce::File&)> decodeHookForTests;
+
 struct Item {
     juce::File file;                      // (split mono: the first file of the set)
     juce::Array<juce::File> parts;        // split mono set: one file per channel (L R C LFE Ls Rs / L R), File() if missing
@@ -65,6 +68,10 @@ struct Item {
     Verdict qc() const { return qcChoice >= 0 ? (Verdict)qcChoice : verdict; }
     double tcStart = 0.0;             // the timecode of the file's first sample (BWF, or the default start)
     int dolbyProgramme = 0;           // Dolby E: the programme shown (the last entry can be the file's PCM channels)
+    // M&E voice search (runs after the analysis, one file at a time; slow: separation + recognition)
+    bool meRunning = false;
+    double meProgress = 0.0;
+    juce::String meStage;
     std::shared_ptr<Reel> reel;       // the picture reference (video clips), nullptr until Bernd opens it
 };
 
@@ -113,11 +120,28 @@ public:
     Worksheet& worksheet() { return sheet; }
     juce::File worksheetFile() const { return sheetFile; }
 
+    // ---- M&E voice search: models and jobs ----
+    // the three speech models (Silero VAD, Demucs vocals, Whisper small): in the app (Resources/Models) or
+    // downloaded into <data folder>/Models
+    static juce::File modelFile(const char* fileName);
+    static bool speechModelsReady();
+    static double missingModelMegabytes();
+    void downloadSpeechModels();                      // in the background; then the waiting files are searched
+    bool downloadingModels() const { return downloading; }
+    juce::String modelDownloadText;                   // "Whisper small: 42 %" / "Download failed ..."
+    double modelDownloadProgress = 0.0;
+    void startSpeechSearch();                         // every file of an M&E preset that has not been searched
+
     std::function<void()> onChange;                   // message thread: something was analysed / loaded
     void waitForAll(int timeoutMs);                   // (tests)
 
 private:
     struct Job;
+    struct SpeechJob;
+    struct ModelDownload;
+    std::unique_ptr<ModelDownload> modelDownload;
+    bool downloading = false;
+    void startSpeech(Item& it);
     void handleAsyncUpdate() override;
     void apply(Item& it);
     void computeResult(Item& it);
@@ -142,8 +166,10 @@ private:
     std::vector<Preset> presetList;
     int preset = 0, sel = -1;
     juce::ThreadPool pool { 2 };
+    juce::ThreadPool speechPool { 1 };   // one voice search at a time (it uses every core)
     std::shared_ptr<std::atomic<bool>> alive;
     friend struct Job;
+    friend struct SpeechJob;
 };
 
 } // namespace mark

@@ -50,6 +50,9 @@ struct Preset {
     bool checkSilenceGaps = true;     // digital silence inside the programme (WARN)
     // 5.1: the channel order expected in an interleaved file (split mono files are named, so their order is clear)
     int surroundOrder = 1;            // 1 ITU/SMPTE (L R C LFE Ls Rs), 2 film / Pro Tools (L C R Ls Rs LFE)
+    // M&E: a mix without dialogue. MARK searches for voices (Silero VAD, Demucs, Whisper) and has no loudness target.
+    bool meCheck = false;
+    int meSensitivity = 1;            // 0 lenient, 1 normal, 2 strict (see meStatus in SpeechCheck.h)
     // grading: criteria, grade or points, pass rules, late penalty
     Grading grading = Grading::standard();
 

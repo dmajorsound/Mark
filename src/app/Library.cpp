@@ -1,10 +1,12 @@
 #include "Library.h"
 #include "Theme.h"
 #include "Media.h"
+#include "Speech.h"
 #include "Picture.h"
 #include <juce_dsp/juce_dsp.h>
 #include <cmath>
 #include <map>
+#include <thread>
 
 namespace mark {
 
@@ -59,6 +61,8 @@ int Library::channelOfName(const juce::String& name, juce::String& setName) {
 
 // Dolby E in a channel pair: decoded (FFmpeg), and the chosen programme replaces the carrier. With more channels
 // than the pair, the last choice is the file's own PCM channels (the pair left out).
+std::function<void(Audio&, juce::String&, const juce::File&)> decodeHookForTests;
+
 static void decodeDolbyEIn(Audio& out, int programme, juce::String& format) {
     const DataStream ds = findSmpte337(out);
     if (ds.pair < 0 || ds.type != 28) return;
@@ -93,6 +97,7 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
     if (parts.isEmpty()) {
         if (!decode(f, out, format, error)) return false;
         decodeDolbyEIn(out, dolbyProgramme, format);
+        if (decodeHookForTests) decodeHookForTests(out, format, f);
         if (out.dolbyE.decoded) return true;
         if (out.channels() == 6) {
             out.detectedOrder = detectSurroundOrder(out);
@@ -133,6 +138,8 @@ Library::Library() : alive(std::make_shared<std::atomic<bool>>(true)) { presetLi
 
 Library::~Library() {
     *alive = false;
+    modelDownload.reset();
+    speechPool.removeAllJobs(true, 30000);
     pool.removeAllJobs(true, 20000);
     saveDirtyReviews();
 }
@@ -317,6 +324,7 @@ struct Library::Job final : juce::ThreadPoolJob {
                     l->apply(*it);
                     if (!it->reviewLoaded) { it->reviewLoaded = true; l->loadReview(*it); }
                     l->computeResult(*it);
+                    l->startSpeech(*it);
                 }
             }
             if (l->onChange) l->onChange();
@@ -429,6 +437,171 @@ void Library::select(int i) {
     if (onChange) onChange();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// M&E voice search
+
+juce::File Library::modelFile(const char* fileName) {
+    // shipped with the app first (Silero VAD), then the downloaded ones
+    const auto inApp = juce::File::getSpecialLocation(juce::File::currentApplicationFile).getChildFile("Contents/Resources/Models").getChildFile(fileName);
+    if (inApp.existsAsFile()) return inApp;
+    return appDataFolder().getChildFile("Models").getChildFile(fileName);
+}
+
+bool Library::speechModelsReady() {
+    for (const auto& m : speechModels()) if (!modelFile(m.file).existsAsFile()) return false;
+    return speechAvailable();
+}
+
+double Library::missingModelMegabytes() {
+    double mb = 0;
+    for (const auto& m : speechModels()) if (!modelFile(m.file).existsAsFile()) mb += m.megabytes;
+    return mb;
+}
+
+// downloads the missing models one after the other (into a .part file, renamed when complete)
+struct Library::ModelDownload : juce::Thread {
+    Library& lib; std::shared_ptr<std::atomic<bool>> alive;
+    explicit ModelDownload(Library& l) : juce::Thread("MARK model download"), lib(l), alive(l.alive) {}
+    ~ModelDownload() override { stopThread(10000); }
+    void post(double p, juce::String text, bool finished, bool ok) {
+        auto flag = alive; Library* l = &lib;
+        juce::MessageManager::callAsync([=] {
+            if (!*flag) return;
+            l->modelDownloadProgress = p; l->modelDownloadText = text;
+            if (finished) { l->downloading = false; if (ok) l->startSpeechSearch(); }
+            if (l->onChange) l->onChange();
+        });
+    }
+    void run() override {
+        const auto dir = appDataFolder().getChildFile("Models");
+        dir.createDirectory();
+        double total = 0, done = 0;
+        for (const auto& m : speechModels()) if (!modelFile(m.file).existsAsFile()) total += m.megabytes;
+        for (const auto& m : speechModels()) {
+            if (modelFile(m.file).existsAsFile()) continue;
+            const auto part = dir.getChildFile(juce::String(m.file) + ".part");
+            part.deleteFile();
+            int status = 0;
+            auto in = juce::URL(m.url).createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+                                                              .withConnectionTimeoutMs(20000).withNumRedirectsToFollow(8).withStatusCode(&status));
+            if (!in || (status != 0 && status >= 400)) { post(0, juce::String(m.label) + ": download failed (no connection?)", true, false); return; }
+            const int64_t size = in->getTotalLength();
+            {
+                juce::FileOutputStream out(part);
+                if (!out.openedOk()) { post(0, "Cannot write into the Models folder", true, false); return; }
+                juce::HeapBlock<char> buf(1 << 16);
+                int64_t got = 0; uint32_t lastPost = 0;
+                while (!threadShouldExit()) {
+                    const int n = in->read(buf, 1 << 16);
+                    if (n <= 0) break;
+                    out.write(buf, (size_t)n);
+                    got += n;
+                    if (juce::Time::getMillisecondCounter() - lastPost > 250) {
+                        lastPost = juce::Time::getMillisecondCounter();
+                        const double mb = (double)got / 1048576.0;
+                        const double p = total > 0 ? (done + mb) / total : 0;
+                        post(p, juce::String(m.label) + ": " + juce::String(mb, 0) + " of " + juce::String(m.megabytes, 0) + " MB", false, false);
+                    }
+                }
+                out.flush();
+                if (threadShouldExit()) { part.deleteFile(); return; }
+                if (size > 0 && got != size) { part.deleteFile(); post(0, juce::String(m.label) + ": download incomplete", true, false); return; }
+            }
+            part.moveFileTo(dir.getChildFile(m.file));
+            done += m.megabytes;
+        }
+        post(1.0, "Speech models ready", true, true);
+    }
+};
+
+void Library::downloadSpeechModels() {
+    if (downloading || speechModelsReady()) return;
+    downloading = true;
+    modelDownloadText = "Starting the download ...";
+    modelDownload = std::make_unique<ModelDownload>(*this);
+    modelDownload->startThread();
+    if (onChange) onChange();
+}
+
+// decodes the file again (the audio is not kept for every file) and runs Silero VAD -> Demucs -> Whisper
+struct Library::SpeechJob final : juce::ThreadPoolJob {
+    SpeechJob(Library& l, Item& i) : juce::ThreadPoolJob("MARK voice search"), lib(&l), item(&i), alive(l.alive),
+                                     file(i.file), parts(i.parts), programme(i.dolbyProgramme) {}
+    JobStatus runJob() override {
+        Audio audio; juce::String format, error;
+        auto flag = alive; Library* l = lib; Item* it = item;
+        MeResult res;
+        if (!decodeItem(file, parts, programme, audio, format, error)) res.error = "The file could not be read again for the voice search.";
+        else {
+            SpeechModelPaths m;
+            for (const auto& info : speechModels()) {
+                const std::string path = modelFile(info.file).getFullPathName().toStdString();
+                if (std::string(info.key) == "vad") m.vad = path; else if (std::string(info.key) == "demucs") m.demucs = path; else m.whisper = path;
+            }
+            std::atomic<bool> stop { false };
+            uint32_t last = 0;
+            // shouldExit() (MARK quits) also stops the search
+            std::thread watch([&] { while (!stop) { if (shouldExit() || !*flag) { stop = true; break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
+            res = runMeCheck(audio, m, [&](double p, const std::string& what) {
+                if (juce::Time::getMillisecondCounter() - last < 250 && p < 1.0) return;
+                last = juce::Time::getMillisecondCounter();
+                const juce::String stage(what);
+                juce::MessageManager::callAsync([=] {
+                    if (!*flag) return;
+                    it->meProgress = p; it->meStage = stage;
+                    for (auto& c : it->checks)   // live in the Findings row
+                        if (c.id == "me") { c.value = juce::String("searching " + juce::String((int)(p * 100)) + " %").toStdString(); c.hint = stage.toStdString(); }
+                    if (l->onChange) l->onChange();
+                });
+            }, &stop);
+            const bool quit = stop.load();
+            stop = true;
+            watch.join();
+            if (quit) return jobHasFinished;
+        }
+        const int prog = programme;
+        juce::MessageManager::callAsync([=, res = std::move(res)]() mutable {
+            if (!*flag) return;
+            it->meRunning = false;
+            // another Dolby E programme was chosen meanwhile: this result belongs to the old one, search again
+            if (it->dolbyProgramme != prog) { l->startSpeech(*it); return; }
+            it->report.me = std::move(res);
+            l->apply(*it);
+            l->computeResult(*it);
+            if (it->report.me.done) l->reviewChanged(*it);   // keep the result
+            if (l->onChange) l->onChange();
+        });
+        return jobHasFinished;
+    }
+    Library* lib; Item* item;
+    std::shared_ptr<std::atomic<bool>> alive;
+    juce::File file;
+    juce::Array<juce::File> parts;
+    int programme = 0;
+};
+
+void Library::startSpeech(Item& it) {
+    if (preset < 0 || !presetList[(size_t)preset].meCheck) return;
+    if (it.state != Item::State::Ready || it.report.me.done || it.meRunning) return;
+    if (!speechAvailable()) { it.report.me.error = "This build of MARK has no voice search."; apply(it); return; }
+    if (!speechModelsReady()) {
+        it.report.me.error = "The M&E check needs its speech models (" + std::to_string((int)std::lround(missingModelMegabytes())) + " MB): Download in Findings.";
+        apply(it);
+        return;
+    }
+    it.report.me.error.clear();
+    it.meRunning = true; it.meProgress = 0; it.meStage = "waiting";
+    apply(it);
+    for (auto& c : it.checks) if (c.id == "me") c.value = "waiting for the voice search";
+    speechPool.addJob(new SpeechJob(*this, it), true);
+}
+
+void Library::startSpeechSearch() {
+    // the selected file first
+    if (auto* c = current()) startSpeech(*c);
+    for (auto& it : items) startSpeech(*it);
+}
+
 void Library::setDolbyProgramme(int i, int programme) {
     if (i < 0 || i >= size()) return;
     Item& it = *items[(size_t)i];
@@ -461,6 +634,7 @@ void Library::setPreset(int i) {
     if (i < 0 || i >= (int)presetList.size()) return;
     preset = i;
     for (auto& it : items) if (it->state == Item::State::Ready) { apply(*it); computeResult(*it); }
+    startSpeechSearch();
     if (onChange) onChange();
 }
 
@@ -515,6 +689,22 @@ void Library::saveReview(Item& it) {
     o->setProperty("waiveLate", it.input.waiveLate);
     o->setProperty("reviewed", it.reviewed);
     o->setProperty("dolbyProgramme", it.dolbyProgramme);
+    if (it.report.me.done) {   // the voice search takes minutes: keep its result
+        auto* me = new juce::DynamicObject();
+        me->setProperty("regions", it.report.me.regions);
+        me->setProperty("voiceSeconds", it.report.me.voiceSeconds);
+        me->setProperty("length", it.report.durationSec);
+        juce::Array<juce::var> hs;
+        for (const auto& h : it.report.me.hits) {
+            auto* ho = new juce::DynamicObject();
+            ho->setProperty("t0", h.t0); ho->setProperty("t1", h.t1); ho->setProperty("kind", (int)h.kind);
+            ho->setProperty("text", juce::String::fromUTF8(h.text.c_str())); ho->setProperty("words", h.words);
+            ho->setProperty("confidence", h.confidence); ho->setProperty("vocalDb", h.vocalDb); ho->setProperty("language", juce::String(h.language));
+            hs.add(juce::var(ho));
+        }
+        me->setProperty("hits", hs);
+        o->setProperty("me", juce::var(me));
+    }
     if (it.reel && !it.reel->clips.empty()) o->setProperty("picture", it.reel->toVar());
     juce::Array<juce::var> pts;
     for (double p : it.input.points) pts.add(p);
@@ -552,6 +742,19 @@ void Library::loadReview(Item& it) {
         }
     }
     if (v.hasProperty("picture")) it.reel = Reel::fromVar(v["picture"]);
+    // the earlier voice search of this file (same length: same file)
+    if (auto me = v["me"]; me.isObject() && std::abs((double)me["length"] - it.report.durationSec) < 0.01 && it.state == Item::State::Ready) {
+        MeResult r; r.done = true; r.regions = (int)me["regions"]; r.voiceSeconds = (double)me["voiceSeconds"];
+        if (auto* hs = me["hits"].getArray())
+            for (auto& h : *hs) {
+                SpeechHit x; x.t0 = (double)h["t0"]; x.t1 = (double)h["t1"]; x.kind = (SpeechHit::Kind)(int)h["kind"];
+                x.text = h["text"].toString().toStdString(); x.words = (int)h["words"]; x.confidence = (double)h["confidence"];
+                x.vocalDb = (double)h["vocalDb"]; x.language = h["language"].toString().toStdString();
+                r.hits.push_back(x);
+            }
+        it.report.me = r;
+        apply(it);
+    }
     it.input.points.clear();
     if (auto* a = v["points"].getArray()) for (auto& p : *a) it.input.points.push_back((double)p);
     if (auto* a = v["markers"].getArray()) {

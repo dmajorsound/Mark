@@ -41,6 +41,16 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
         m.check = "tp";
         out.push_back(m);
     }
+    // M&E: every voice the preset's strictness reports
+    if (p.meCheck)
+        for (const auto& h : r.me.hits) {
+            const Status st = meStatus(h, p.meSensitivity);
+            if (st == Status::Pass) continue;
+            Marker m; m.automatic = true; m.time = h.t0; m.end = h.t1; m.status = st; m.check = "me";
+            m.value = h.confidence;
+            m.text = h.kind == SpeechHit::Kind::Words ? "Speech: \"" + h.text + "\"" : std::string("Voices (walla, no clear words)");
+            out.push_back(m);
+        }
     for (double t : r.dolbyE.badTimes) {
         Marker m; m.automatic = true; m.time = t; m.status = Status::Fail; m.check = "data";
         m.text = "Dolby E frame not decoded";

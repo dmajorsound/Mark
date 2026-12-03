@@ -31,6 +31,14 @@ std::vector<Preset> Preset::builtIn() {
     atsc.truePeakWarn = -1.0;
     v.push_back(atsc);
 
+    Preset me;
+    me.name = "M&E (music & effects, no dialogue)";
+    me.channels = 0;                  // stereo or 5.1
+    me.realStereo = false;
+    me.checkSilenceGaps = false;      // an M&E has holes where the dialogue was
+    me.meCheck = true;
+    v.push_back(me);
+
     Preset tv;
     tv.name = "Broadcast short form (-23 LUFS, -3 dBTP)";
     tv.truePeakMax = -3.0;
@@ -109,6 +117,8 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
 
     // ---- loudness ----
     if (r.integratedLufs < -900) add("lufs", "Integrated", "silent", Status::Fail, "The file is silent.");
+    else if (p.meCheck)   // no dialogue: there is no loudness target to measure against
+        add("lufs", "Integrated", fmt("%.1f LUFS", r.integratedLufs), Status::Info, "M&E: measured for reference, no target (the dialogue is missing).");
     else {
         const double d = r.integratedLufs - p.targetLufs;
         const std::string v = fmt("%.1f LUFS", r.integratedLufs);
@@ -189,6 +199,31 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
         if (r.correlation < 0.0) add("phase", "Correlation", v, Status::Fail, "Left and right cancel in mono: check polarity.");
         else if (phase > 0) add("phase", "Correlation", v + " (" + std::to_string(phase) + "x neg.)", Status::Warn, "Out-of-phase passages: check them in mono.");
         else add("phase", "Correlation", v, Status::Pass, "");
+    }
+    // ---- M&E: voices in a mix that must not have dialogue ----
+    if (p.meCheck) {
+        const auto& m = r.me;
+        if (!m.done) {
+            const bool needModels = m.error.find("speech models") != std::string::npos;
+            add("me", "Dialogue (M&E)", m.error.empty() ? std::string("not searched yet") : needModels ? std::string("speech models needed") : std::string("not searched"), Status::Info,
+                m.error.empty() ? std::string("The voice search runs after the analysis.") : m.error);
+        } else {
+            int fails = 0, notes = 0, singing = 0;
+            for (const auto& h : m.hits) {
+                if (h.kind == SpeechHit::Kind::Singing) { ++singing; continue; }
+                const Status s = meStatus(h, p.meSensitivity);
+                if (s == Status::Fail) ++fails; else if (s != Status::Pass) ++notes;
+            }
+            static const char* level[] = { "lenient", "normal", "strict" };
+            std::string hint = std::string("Voice search (") + level[std::max(0, std::min(2, p.meSensitivity))] + "): "
+                             + std::to_string(m.regions) + " voice-like stretches separated and listened to"
+                             + (singing ? ", " + std::to_string(singing) + " with singing (allowed)" : std::string()) + ".";
+            if (fails) add("me", "Dialogue (M&E)", std::to_string(fails) + (fails == 1 ? " place with speech" : " places with speech"), Status::Fail,
+                           "Understandable speech in the M&E: see the markers. " + hint);
+            else if (notes) add("me", "Dialogue (M&E)", std::to_string(notes) + (notes == 1 ? " place with voices" : " places with voices"), Status::Info,
+                                "Voices without understandable words (walla, efforts, breaths): listen to the markers. " + hint);
+            else add("me", "Dialogue (M&E)", "no speech found", Status::Pass, hint);
+        }
     }
     return out;
 }

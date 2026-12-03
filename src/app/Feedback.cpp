@@ -77,6 +77,7 @@ static CheckText checkText(const Check& c, const Item& it, const Preset& p, bool
     else if (id == "surrounds"){ label = "Surrounds: " + value.replace("empty", "leer").replace("used", "genutzt"); hint = "Ls/Rs sind leer: ist das wirklich eine 5.1-Mischung?"_u; }
     else if (id == "front")    { label = "Front: " + value.replace("empty", "leer"); hint = "Ein Frontkanal ist leer."_u; }
     else if (id == "downmix")  { label = "Stereo-Downmix: " + value; hint = "Der Stereo-Downmix (ITU) ist zu laut: Center oder Surrounds absenken."_u; }
+    else if (id == "me")       { label = "Dialog im M&E: " + value; hint = "In einer M&E-Mischung darf kein verständlicher Dialog sein: die markierten Stellen anhören und den Dialog entfernen."_u; }
     else if (id == "phase") { label = "Korrelation: " + value.replace("neg.", "neg."); hint = r.correlation < 0 ? "Links und rechts löschen sich in Mono aus: Polarität prüfen."_u : "Gegenphasige Stellen: in Mono abhören."_u; }
     else { label = u(c.label) + ": " + value; hint = u(c.hint); }
     return { label, hint };

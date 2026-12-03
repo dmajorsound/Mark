@@ -137,7 +137,19 @@ Findings::Findings(Library& l) : lib(l) {
     programme.onChange = [this] { if (onProgramme && programme.getSelectedId() > 0) onProgramme(programme.getSelectedId() - 1); };
     programme.getProperties().set("hint", "Dolby E · the programme MARK decodes, plays and checks"_u);
     addChildComponent(programme);
+    models.getProperties().set("hint", "M&E check: Silero VAD, Demucs and Whisper small (all MIT), downloaded once into the data folder"_u);
+    models.onClick = [this] { lib.downloadSpeechModels(); };
+    addChildComponent(models);
     getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its first marker"_u);
+}
+
+bool Findings::showsModels() const {
+    const int pi = lib.presetIndex();
+    if (pi < 0 || pi >= (int)lib.presets().size() || !lib.presets()[(size_t)pi].meCheck) return false;
+    if (lib.downloadingModels()) return true;
+    // only while the selected file still waits for its voice search
+    auto* it = const_cast<Library&>(lib).current();
+    return it && !it->report.me.done && !Library::speechModelsReady();
 }
 
 bool Findings::showsProgramme() const {
@@ -155,13 +167,21 @@ void Findings::refresh() {
             programme.addItem("Dolby E " + juce::String(d.config) + " · programme "_u + juce::String((int)i + 1) + ": " + juce::String(d.programmes[i]), (int)i + 1);
         programme.setSelectedId(d.programme + 1, juce::dontSendNotification);
     }
-    if (show != programme.isVisible()) { programme.setVisible(show); resized(); }
+    const bool showM = showsModels();
+    if (showM) {
+        models.setButtonText(lib.downloadingModels() ? lib.modelDownloadText
+                             : lib.modelDownloadText.isNotEmpty() && lib.modelDownloadText.contains("fail") ? lib.modelDownloadText + " · try again"_u
+                             : "Download the M&E speech models (" + juce::String((int)std::lround(Library::missingModelMegabytes())) + " MB)");
+        models.setEnabled(!lib.downloadingModels());
+    }
+    if (show != programme.isVisible() || showM != models.isVisible()) { programme.setVisible(show); models.setVisible(showM); resized(); }
     repaint();
 }
 
 void Findings::resized() {
     preset.setBounds(10, (embedded ? 0 : 34) + 8, getWidth() - 20, 28);
     programme.setBounds(10, preset.getBottom() + 8, getWidth() - 20, 28);
+    models.setBounds(10, (programme.isVisible() ? programme.getBottom() : preset.getBottom()) + 8, getWidth() - 20, 28);
 }
 
 int Findings::rowHeight() const {

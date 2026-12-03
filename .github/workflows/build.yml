@@ -14,10 +14,14 @@ on:
         default: ""
 
 env:
-  VERSION: "0.3.0"            # shown in the installers
-  FILEVER: "0.3.0"            # used in the file names
-  PKGVER: "0.3.0"             # numeric version for the macOS package receipts
+  VERSION: "0.4.0"            # shown in the installers
+  FILEVER: "0.4.0"            # used in the file names
+  PKGVER: "0.4.0"             # numeric version for the macOS package receipts
   JUCE_COMMIT: 654bdbc7a9db0dae90849b44abe91f339e9f0768   # JUCE 9.0.6, the version MARK is tested with
+  # the M&E voice search (all MIT): whisper.cpp (Silero VAD + Whisper), demucs.cpp, and Eigen 3.4 for demucs.cpp (MPL2)
+  WHISPER_TAG: v1.9.6
+  DEMUCS_COMMIT: 4edae497a114de1ccb17ac9b4a2b8fc0144714d7
+  EIGEN_TAG: "3.4.0"
   # a released MARK installer for the update self-test (empty until the first release exists)
   UPDATE_TEST_URL: ""
 
@@ -50,6 +54,30 @@ jobs:
           cmake --build media -j 4 --target mark_media_tests
           curl -fsSL -o de.s337 https://fate-suite.ffmpeg.org/dolby_e/16-11 && curl -fsSL -o de.pcm https://fate-suite.ffmpeg.org/dolby_e/16-11.pcm || true
           if [ -s de.s337 ]; then media/mark_media_tests de.s337 de.pcm; else echo "test stream not reachable"; media/mark_media_tests; fi
+      - name: Speech sources (whisper.cpp, demucs.cpp, Eigen)
+        run: |
+          git clone -q --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp.git whisper-src
+          git clone -q https://github.com/sevagh/demucs.cpp.git demucs-src && git -C demucs-src checkout -q "$DEMUCS_COMMIT"
+          git clone -q --depth 1 --branch "$EIGEN_TAG" https://github.com/eigen-mirror/eigen.git eigen-src
+      - name: Speech models (cached)
+        id: models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: speech-models-silero-v6.2.0-htdemucs_ft_vocals-whisper-small
+      - name: Download the speech models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p models && cd models
+          curl -fsSL -o ggml-silero-v6.2.0.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin
+          curl -fsSL -o ggml-model-htdemucs_ft_vocals-4s-f16.bin https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs_ft_vocals-4s-f16.bin
+          curl -fsSL -o ggml-small.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+          ls -la
+      - name: Speech tests (speech hidden under music found, music alone stays quiet)
+        run: |
+          cmake -S . -B speech -DMARK_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release -DWHISPER_SRC="$PWD/whisper-src" -DDEMUCS_SRC="$PWD/demucs-src" -DEIGEN_SRC="$PWD/eigen-src"
+          cmake --build speech -j 4 --target mark_speech_tests
+          speech/mark_speech_tests models/ggml-silero-v6.2.0.bin models/ggml-model-htdemucs_ft_vocals-4s-f16.bin models/ggml-small.bin whisper-src/samples/jfk.wav
       - name: Every character is in the built-in fonts
         run: |
           python3 -m pip install --quiet fonttools
@@ -78,15 +106,22 @@ jobs:
           brew install nasm >/dev/null || true
           git clone -q --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git ffsrc
           sh tools/ffmpeg_mac.sh "$GITHUB_WORKSPACE/ffsrc" "$GITHUB_WORKSPACE/ffmpeg-mac"
+      - name: Speech sources and the VAD model (shipped in the app; Demucs and Whisper are downloaded on first use)
+        run: |
+          git clone -q --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp.git whisper-src
+          git clone -q https://github.com/sevagh/demucs.cpp.git demucs-src && git -C demucs-src checkout -q "$DEMUCS_COMMIT"
+          git clone -q --depth 1 --branch "$EIGEN_TAG" https://github.com/eigen-mirror/eigen.git eigen-src
+          mkdir -p models && curl -fsSL -o models/ggml-silero-v6.2.0.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DFFMPEG_DIR="$GITHUB_WORKSPACE/ffmpeg-mac"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DFFMPEG_DIR="$GITHUB_WORKSPACE/ffmpeg-mac" -DWHISPER_SRC="$GITHUB_WORKSPACE/whisper-src" -DDEMUCS_SRC="$GITHUB_WORKSPACE/demucs-src" -DEIGEN_SRC="$GITHUB_WORKSPACE/eigen-src"
       - name: Build
-        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests mark_media_tests -j 4
+        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests mark_media_tests mark_speech_tests -j 4
       - name: Core and media tests on the Mac
         run: |
           build/mark_core_tests
           curl -fsSL -o de.s337 https://fate-suite.ffmpeg.org/dolby_e/16-11 || true
           if [ -s de.s337 ]; then build/mark_media_tests de.s337; else build/mark_media_tests; fi
+          build/mark_speech_tests
       - name: Check the update download (fetches a released installer like the footer note does)
         if: env.UPDATE_TEST_URL != ''
         run: build/mark_update_test_artefacts/Release/mark_update_test "$UPDATE_TEST_URL" "$RUNNER_TEMP"
@@ -97,6 +132,7 @@ jobs:
           # FFmpeg (LGPL) as separate libraries inside the app, so they can be replaced
           mkdir -p out/MARK.app/Contents/Frameworks
           cp resources/licenses/THIRD_PARTY.txt resources/licenses/FFmpeg_LGPL-2.1.txt out/MARK.app/Contents/Resources/
+          mkdir -p out/MARK.app/Contents/Resources/Models && cp models/ggml-silero-v6.2.0.bin out/MARK.app/Contents/Resources/Models/
           for l in avformat avcodec swscale swresample avutil; do cp -L ffmpeg-mac/lib/lib$l.*.*.*.dylib out/MARK.app/Contents/Frameworks/ 2>/dev/null || cp -L $(ls ffmpeg-mac/lib/lib$l.[0-9]*.dylib | head -1) out/MARK.app/Contents/Frameworks/; done
           ( cd out/MARK.app/Contents/Frameworks && for f in lib*.dylib; do base=$(echo $f | sed -E 's/^(lib[a-z]+\.[0-9]+)\..*/\1/'); [ "$f" != "$base.dylib" ] && mv "$f" "$base.dylib"; done; ls -la )
           install_name_tool -delete_rpath "$GITHUB_WORKSPACE/ffmpeg-mac/lib" out/MARK.app/Contents/MacOS/MARK 2>/dev/null || true
@@ -129,8 +165,21 @@ jobs:
           mkdir -p dmg/.background
           cp "MARK_${FILEVER}_installer_mac.pkg" "dmg/Install MARK.pkg"
           cp "MARK_${FILEVER}_uninstaller_mac.pkg" "dmg/Uninstall MARK.pkg"
-          test -d /System/Library/PreferencePanes/Security.prefPane
-          ln -s /System/Library/PreferencePanes/Security.prefPane "dmg/Blocked? Open Privacy & Security"
+          # a web location that opens System Settings › Privacy & Security directly (where "Open Anyway" is),
+          # like OLAAF. A link to Security.prefPane only opens System Settings on macOS 13 and later.
+          WL="dmg/Blocked? Open Privacy & Security.webloc"
+          cat > "$WL" <<'WEBLOC'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>URL</key>
+            <string>x-apple.systempreferences:com.apple.preference.security?General</string>
+          </dict>
+          </plist>
+          WEBLOC
+          plutil -lint "$WL"
+          SetFile -a E "$WL" || true   # hide ".webloc" in the Finder window
           tiffutil -cathidpicheck installer/mac_dmg/background.png installer/mac_dmg/background@2x.png -out dmg/.background/background.tiff
           hdiutil create -volname "MARK $FILEVER" -srcfolder dmg -ov -format UDRW -fs HFS+ rw.dmg
           DEV=$(hdiutil attach -readwrite -noverify -noautoopen rw.dmg | grep -E '^/dev/' | head -1 | awk '{print $1}')
@@ -149,7 +198,7 @@ jobs:
               set text size of vo to 12
               set background picture of vo to file ".background:background.tiff"
               set position of item "Install MARK.pkg" of container window to {150, 160}
-              set position of item "Blocked? Open Privacy & Security" of container window to {330, 160}
+              set position of item "Blocked? Open Privacy & Security.webloc" of container window to {330, 160}
               set position of item "Uninstall MARK.pkg" of container window to {530, 160}
               update without registering applications
               delay 2

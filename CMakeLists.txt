@@ -2,13 +2,13 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: must be set before project(); ignored on other systems. Universal (Apple Silicon + Intel).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-project(MARK VERSION 0.3.0 LANGUAGES C CXX)
+project(MARK VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ---- the core: plain C++, no JUCE (the same code on macOS and Windows) ----
-add_library(mark_core STATIC src/core/Analysis.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp)
+add_library(mark_core STATIC src/core/Analysis.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp)
 target_include_directories(mark_core PUBLIC src/core)
 set_target_properties(mark_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -44,6 +44,58 @@ if(FFMPEG_DIR)
 else()
   message(STATUS "MARK: no FFMPEG_DIR - Dolby E decoding and video are off")
 endif()
+
+# ---- speech: the M&E voice search (Silero VAD + Whisper via whisper.cpp, Demucs via demucs.cpp; all MIT) ----
+# -DWHISPER_SRC=<whisper.cpp v1.9.6> -DDEMUCS_SRC=<demucs.cpp> -DEIGEN_SRC=<Eigen 3.4> (source folders, see the
+# GitHub build). Without them MARK builds, the M&E check then says that it cannot search.
+set(WHISPER_SRC "" CACHE PATH "whisper.cpp source (optional)")
+set(DEMUCS_SRC "" CACHE PATH "demucs.cpp source (optional)")
+set(EIGEN_SRC "" CACHE PATH "Eigen source (optional, for demucs.cpp)")
+add_library(mark_speech STATIC src/speech/Speech.cpp)
+target_include_directories(mark_speech PUBLIC src/speech)
+target_link_libraries(mark_speech PUBLIC mark_core)
+set_target_properties(mark_speech PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(WHISPER_SRC AND DEMUCS_SRC AND EIGEN_SRC)
+  # whisper.cpp / ggml: static, no examples; generic CPU code so one build serves Apple Silicon and Intel
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+  set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+  foreach(f AVX AVX2 AVX512 FMA F16C BMI2)
+    set(GGML_${f} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+  if(APPLE)
+    set(GGML_METAL ON CACHE BOOL "" FORCE)
+    set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE)
+    set(GGML_BLAS ON CACHE BOOL "" FORCE)          # Accelerate
+  endif()
+  add_subdirectory("${WHISPER_SRC}" whisper EXCLUDE_FROM_ALL)
+  # demucs.cpp: the inference sources only (no CLI, no libnyquist)
+  file(GLOB DEMUCS_SOURCES "${DEMUCS_SRC}/src/*.cpp")
+  add_library(mark_demucs STATIC ${DEMUCS_SOURCES})
+  target_include_directories(mark_demucs SYSTEM PUBLIC "${DEMUCS_SRC}/src" "${EIGEN_SRC}")
+  target_compile_definitions(mark_demucs PUBLIC EIGEN_MPL2_ONLY)   # Eigen without its LGPL parts
+  set_target_properties(mark_demucs PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17)
+  if(MSVC)
+    target_compile_options(mark_demucs PRIVATE /w /FImemory)
+  else()
+    target_compile_options(mark_demucs PRIVATE -w -O3 -include memory)   # demucs.cpp leaves out <memory>
+  endif()
+  find_package(OpenMP QUIET)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(mark_demucs PUBLIC OpenMP::OpenMP_CXX)
+  endif()
+  target_link_libraries(mark_speech PRIVATE whisper mark_demucs)
+  target_compile_definitions(mark_speech PRIVATE MARK_HAS_SPEECH=1)
+  message(STATUS "MARK: voice search with whisper.cpp ${WHISPER_SRC}, demucs.cpp ${DEMUCS_SRC}")
+else()
+  message(STATUS "MARK: no WHISPER_SRC/DEMUCS_SRC/EIGEN_SRC - the M&E voice search is off")
+endif()
+
+add_executable(mark_speech_tests tests/speech_tests.cpp)
+target_link_libraries(mark_speech_tests PRIVATE mark_speech)
 
 add_executable(mark_media_tests tests/media_tests.cpp)
 target_link_libraries(mark_media_tests PRIVATE mark_media)
@@ -98,7 +150,7 @@ juce_add_gui_app(MARK
   HARDENED_RUNTIME_ENABLED FALSE)
 target_sources(MARK PRIVATE src/app/Main.cpp ${MARK_APP_SOURCES})
 target_compile_definitions(MARK PRIVATE ${MARK_DEFS})
-target_link_libraries(MARK PRIVATE mark_core mark_media MarkData ${MARK_MODULES}
+target_link_libraries(MARK PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 if(APPLE AND FFMPEG_DIR)
   # FFmpeg's libraries travel inside the app (Contents/Frameworks), see .github/workflows/build.yml
@@ -109,7 +161,7 @@ endif()
 juce_add_console_app(mark_snapshot PRODUCT_NAME "mark_snapshot")
 target_sources(mark_snapshot PRIVATE tests/snapshot.cpp ${MARK_APP_SOURCES})
 target_compile_definitions(mark_snapshot PRIVATE ${MARK_DEFS} JUCE_MODAL_LOOPS_PERMITTED=1)
-target_link_libraries(mark_snapshot PRIVATE mark_core mark_media MarkData ${MARK_MODULES} PUBLIC juce::juce_recommended_config_flags)
+target_link_libraries(mark_snapshot PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES} PUBLIC juce::juce_recommended_config_flags)
 
 # the build's self-test of the update download (tests/update_download.cpp): the same code as in the app
 juce_add_console_app(mark_update_test PRODUCT_NAME "mark_update_test")

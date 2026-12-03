@@ -17,6 +17,7 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("truePeakMax", p.truePeakMax); o->setProperty("truePeakWarn", p.truePeakWarn);
     o->setProperty("realStereo", p.realStereo); o->setProperty("checkSilenceGaps", p.checkSilenceGaps);
     o->setProperty("surroundOrder", p.surroundOrder);
+    o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
     const Grading& g = p.grading;
     auto* go = new juce::DynamicObject();
     go->setProperty("mode", g.mode == Grading::Mode::Grade ? "grade" : "points");
@@ -50,6 +51,8 @@ Preset presetFromVar(const juce::var& v) {
     if (v.hasProperty("realStereo")) p.realStereo = (bool)v["realStereo"];
     if (v.hasProperty("checkSilenceGaps")) p.checkSilenceGaps = (bool)v["checkSilenceGaps"];
     p.surroundOrder = (int)num(v, "surroundOrder", 1);
+    if (v.hasProperty("meCheck")) p.meCheck = (bool)v["meCheck"];
+    p.meSensitivity = juce::jlimit(0, 2, (int)num(v, "meSensitivity", 1));
     const juce::var g = v["grading"];
     if (g.isObject()) {
         Grading& G = p.grading;
@@ -401,6 +404,11 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->row("True peak warn up to (dBTP)", numberField(*form, P->truePeakWarn, [P, ch](double v) { P->truePeakWarn = v; ch(); }), 110, "beyond: fail");
         form->row("Mono as stereo", toggle(*form, "Flag it", P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
         form->row("Dropouts (digital silence)", toggle(*form, "Flag them", P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
+        form->section("M&E (music & effects)");
+        form->row("Dialogue search", toggle(*form, "Search for voices", P->meCheck, [P, ch](bool b) { P->meCheck = b; ch(); }), 160,
+                  "Silero VAD, Demucs, Whisper");
+        form->row("Strictness", choice(*form, { "Lenient: only clear sentences", "Normal: understandable words", "Strict: any voice, walla too" }, P->meSensitivity,
+                                        [P, ch](int i) { P->meSensitivity = i; ch(); }), 300, "singing is always allowed");
         if (!h.getStudio()) {   // Studio QC: no grading
         Grading* G = &P->grading;
         form->section("Grading");

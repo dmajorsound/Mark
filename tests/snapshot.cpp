@@ -238,6 +238,28 @@ int main(int argc, char** argv) {
             mc.refreshAllForTests();
             mc.viewer().setMode(Viewer::Mode::Wave);
             shot(mc, out, "15_review_51_split");
+            // Dolby E 5.1+2, programme 1 (5.1), in the X-ray view. No Dolby E encoder here: the test 5.1 audio stands in
+            // for the decoded programme (the decoding itself is tested in mark_media_tests with FFmpeg's test stream)
+            decodeHookForTests = [](Audio& a, juce::String& format, const juce::File& f) {
+                if (!f.getFileName().startsWith("TV_Ep104")) return;
+                auto& d = a.dolbyE;
+                d.decoded = true; d.config = "5.1+2"; d.programmes = { "5.1", "Stereo" }; d.programme = 0;
+                d.pair = 0; d.bits = 20; d.frameRate = 25.0; d.frames = (int)(a.length() / 1920);
+                a.detectedOrder = 1;
+                format = "WAV · PCM 48 kHz 24 bit · 2 ch · Dolby E 5.1+2 · programme 5.1"_u;
+            };
+            write51(s51, "TV_Ep104_DolbyE_MASTER", false, false, false);
+            mc.addFiles({ s51.getChildFile("TV_Ep104_DolbyE_MASTER.wav") });
+            mc.library().waitForAll(60000);
+            for (int i = 0; i < mc.library().size(); ++i)
+                if (mc.library().at(i).file.getFileName().startsWith("TV_Ep104")) mc.library().select(i);
+            mc.library().waitForAll(20000);
+            mc.refreshAllForTests();
+            mc.viewer().setMode(Viewer::Mode::Xray);
+            mc.refreshAllForTests();
+            mc.seekTo(9.0);
+            shot(mc, out, "22_dolbyE_51_xray");
+            decodeHookForTests = nullptr;
             for (int i = 0; i < mc.library().size(); ++i) {
                 auto& it = mc.library().at(i);
                 if (it.report.channels != 6) continue;
@@ -319,8 +341,65 @@ int main(int argc, char** argv) {
                     if (auto* it = mc.library().current(); it && it->reel)
                         for (auto& c : it->reel->clips) std::printf("clip %s at %.2f s, %.2f s long, tc %s%s\n", c.file.getFileName().toRawUTF8(), c.at, c.info.duration, c.info.tcString.c_str(), c.byTimecode ? " (by timecode)" : "");
                 }
+                // studio QC with picture and the engineer's own notes, for the overview picture
+                if (auto* it = mc.library().current()) {
+                    struct N { double t; const char* text; Status st; };
+                    for (const N& n : { N { 3.4, "Dialog pop on \"Hallo\", fix in the DX stem", Status::Fail },
+                                        N { 8.2, "Ambience gap after the cut, fill the room tone", Status::Warn },
+                                        N { 13.0, "Door slam 2 frames late against picture", Status::Warn },
+                                        N { 24.5, "Music too loud under the line, -3 dB", Status::Info } }) {
+                        Marker m; m.id = it->nextMarkerId++; m.time = n.t; m.text = n.text; m.status = n.st;
+                        it->markers.push_back(m);
+                    }
+                    std::stable_sort(it->markers.begin(), it->markers.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
+                    mc.library().reviewChanged(*it);
+                    mc.refreshAllForTests();
+                    mc.showPage(MainComponent::Page::Review);
+                    mc.seekTo(13.0);
+                    shot(mc, out, "21_studio_audio");
+                    if (auto* w = mc.pictureWindowForTests()) {
+                        w->view().renderNowForTests(13.0);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil(150);
+                        auto* c = w->getContentComponent();
+                        const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                        juce::PNGImageFormat png;
+                        const juce::File f = out.getChildFile("21_studio_picture.png");
+                        f.deleteFile();
+                        if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                    }
+                }
                 mc.showPicture(false);
             } else std::printf("no ffmpeg command: picture snapshots skipped\n");
+        }
+        // M&E: first the model download, then a result (no models here: the result is set by hand,
+        // the search itself is tested in mark_speech_tests with the real models)
+        {
+            writeMaster(st.getChildFile("Feature_R3_ME_ST.wav"));
+            mc.addFiles({ st.getChildFile("Feature_R3_ME_ST.wav") });
+            mc.library().waitForAll(60000);
+            int mePreset = -1;
+            for (int i = 0; i < (int)mc.library().presets().size(); ++i) if (mc.library().presets()[(size_t)i].meCheck) mePreset = i;
+            for (int i = 0; i < mc.library().size(); ++i) if (mc.library().at(i).file.getFileName().startsWith("Feature_R3_ME")) mc.library().select(i);
+            mc.library().waitForAll(20000);
+            mc.library().setPreset(mePreset);
+            mc.refreshAllForTests();
+            mc.showPage(MainComponent::Page::Review);
+            mc.viewer().setMode(Viewer::Mode::Wave);
+            mc.refreshAllForTests();
+            shot(mc, out, "23_me_models");
+            if (auto* it = mc.library().current()) {
+                MeResult r; r.done = true; r.regions = 9; r.voiceSeconds = 14.2;
+                SpeechHit a; a.kind = SpeechHit::Kind::Words; a.t0 = 12.4; a.t1 = 14.1; a.text = "Komm schon, mach die T\xc3\xbcr auf!"; a.words = 6; a.confidence = 0.86; a.language = "de";
+                SpeechHit b; b.kind = SpeechHit::Kind::Walla; b.t0 = 20.0; b.t1 = 24.0;
+                SpeechHit c; c.kind = SpeechHit::Kind::Singing; c.t0 = 30.0; c.t1 = 36.0;
+                SpeechHit d; d.kind = SpeechHit::Kind::Words; d.t0 = 37.2; d.t1 = 38.0; d.text = "Hey, wait!"; d.words = 2; d.confidence = 0.71; d.language = "en";
+                r.hits = { a, b, c, d };
+                it->report.me = r;
+                mc.library().setPreset(mePreset);
+                mc.refreshAllForTests();
+                mc.seekTo(12.4);
+                shot(mc, out, "23_me_results");
+            }
         }
         for (int pg : { 0, 3 }) {
             mc.openSettings(pg);

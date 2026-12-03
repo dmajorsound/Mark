@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "SpeechCheck.h"
 
 namespace mark {
 
@@ -81,6 +82,7 @@ struct Report {
     // SMPTE 337 data in a channel pair (Dolby E, AC-3 ...): pair index (0 = ch 1/2), word length, data type (28 = Dolby E)
     int dataPair = -1, dataBits = 0, dataType = -1;
     DolbyEInfo dolbyE;              // the audio is a decoded Dolby E programme
+    MeResult me;                    // M&E check: voices found (filled later by the speech search, src/speech)
 
     // problems found at a place
     int clippedRuns = 0;

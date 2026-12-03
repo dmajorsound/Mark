@@ -52,14 +52,16 @@ public:
     std::function<void(int)> onPreset;
     std::function<void(int)> onProgramme;   // Dolby E programme
     juce::ComboBox preset, programme;
+    juce::TextButton models;                // M&E: download the speech models
 private:
     bool showsProgramme() const;
+    bool showsModels() const;
     int rowAt(juce::Point<int>) const;
     const Marker* firstMarker(const std::string& check) const;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     int rowHeight() const;      // two lines (44) when all rows fit, else one line (34) and the list scrolls
     int listHeight() const { return getHeight() - 52 - kTop(); }
-    int kTop() const { return (embedded ? 0 : 34) + 46 + (showsProgramme() ? 36 : 0); }
+    int kTop() const { return (embedded ? 0 : 34) + 46 + (showsProgramme() ? 36 : 0) + (showsModels() ? 36 : 0); }
     Library& lib;
     int hover = -1, scroll = 0;
 public:

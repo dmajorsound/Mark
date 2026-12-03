@@ -369,10 +369,19 @@ void Viewer::paint(juce::Graphics& g) {
         const auto& rp = item->report;
         g.drawFittedText(item->file.getFileName() + "\n" + (item->state == Item::State::Ready ? verdictLabel(item->qc(), studio) : juce::String("Analysing ...")),
                          top.withWidth(halfW).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
-        juce::String fmt = item->format;
-        if (rp.channels > 0) fmt << " · "_u << (rp.channels == 1 ? "mono" : rp.channels == 2 ? "stereo" : rp.channels == 6 ? "5.1" : juce::String(rp.channels) + " ch");
-        g.drawFittedText(fmt + "\n" + juce::String(fps, 0) + " fps · "_u + juce::String(formatTimecode(rp.durationSec, fps)),
-                         top.withTrimmedLeft(halfW + 12.0f).toNearestInt(), juce::Justification::topRight, 2, 1.0f);
+        // right corner: two single lines, each cut with "..." when narrow (never wrapped into the ruler)
+        juce::String fmt = item->format, line2 = juce::String(fps, 0) + " fps · "_u + juce::String(formatTimecode(rp.durationSec, fps));
+        if (rp.dolbyE.decoded) {
+            // the carrier on the first line, the decoded programme on the second
+            const auto& d = rp.dolbyE;
+            fmt = fmt.upToFirstOccurrenceOf(" · Dolby E"_u, false, false) + " · Dolby E "_u + juce::String(d.config);
+            const juce::String prog = d.programme < (int)d.programmes.size() ? juce::String(d.programmes[(size_t)d.programme]) : juce::String();
+            line2 = "programme " + juce::String(d.programme + 1) + " (" + prog + ") · "_u + line2;
+        } else if (rp.channels > 0)
+            fmt << " · "_u << (rp.channels == 1 ? "mono" : rp.channels == 2 ? "stereo" : rp.channels == 6 ? "5.1" : juce::String(rp.channels) + " ch");
+        const auto right = top.withTrimmedLeft(halfW + 12.0f);
+        g.drawText(fmt, right.withHeight(17.0f), juce::Justification::topRight, true);
+        g.drawText(line2, right.withTrimmedTop(17.0f).withHeight(17.0f), juce::Justification::topRight, true);
         const double zoom = duration() / vlen;
         g.drawText("TC " + juce::String(formatTimecode(item->tcStart + play, fps)) + " · zoom "_u + (zoom < 1.05 ? juce::String("1:1") : juce::String(zoom, 1) + "x"),
                    bottom.withWidth(halfW), juce::Justification::centredLeft, false);

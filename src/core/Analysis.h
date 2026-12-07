@@ -64,6 +64,8 @@ struct Report {
     double truePeakDbtp = -1e9, samplePeakDbfs = -1e9;
     std::vector<float> shortTerm;   // LUFS every 100 ms (3 s window), for the loudness curve
     std::vector<float> truePeak10ms;// dBTP of each 10 ms frame (all channels), for the over markers
+    double headSilenceSec = 0.0;    // time before the first sample above -60 dBFS (any channel)
+    double tailSilenceSec = 0.0;    // time after the last one
 
     // stereo
     bool identicalChannels = false; // "mono as stereo": L and R are the same samples

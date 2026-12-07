@@ -2,6 +2,24 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5:
+- Rename files (Start page, or right-click in the file list): rules in order - cut at the front / end, find and replace (wildcards), Moodle's name and ID off, text at the front / end, numbering, a name from blocks ({last} {first} {id} {name} {n} {date} {folder}) - with a live preview, counters for equal names, templates and Undo. The files on disk are renamed; the student from Moodle stays known.
+- Remove files from the list: Delete / Backspace in the file list, or right-click.
+- Peak meters left of the viewer (per channel, peak hold, clip lights).
+- Stereo downmix switch (S) for 5.1, 7.1 and Dolby E on headphones.
+- The verdict under the file name in its colour: red for a fail, orange with notes, green for a pass.
+- Moving progress bars while files are analysed (file list and viewer) and during the M&E voice search.
+- Finish: choose single or several files in the list for markers, QC list and report (or Select all).
+- Feedback: "Fix typos" corrects the text with the system's spelling (Cmd+Z takes it back).
+- Markers: Option-click deletes one (automatic ones are ignored); Tab while writing goes on to the next marker.
+- W: to the start of the file.
+- Picture reference: lock clips; start a clip at a timecode you type; one video for all files.
+- X-ray: drag the line between waveform and spectrum to change their heights (double-click resets).
+- Hint markers (grey, for orientation, no effect on the result): loudest moment, highest true peak, loud and quiet passages, silence at the start / end, loudness jumps. Can be switched off in the preset.
+- Moodle export folder: "<exercise>_feedback"; no MARK name in the feedback files.
+- Moodle feedback ZIP: the sheet is called "<file>_feedback.html"; its footer shows only date and time.
+- Dolby E: if it cannot be decoded, the finding says why.
+
 New in 0.4.1:
 - Disk image like the other dmajorsound installers: "Blocked? Open Privacy & Security" opens System Settings › Privacy & Security again (0.4.0 opened a web address), and the window has the shared design.
 

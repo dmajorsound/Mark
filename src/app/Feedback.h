@@ -13,7 +13,8 @@ struct FeedbackInfo {
 };
 
 juce::String feedbackHtml(const Item& it, const Preset& preset, const FeedbackInfo& info);
-juce::String feedbackFileName(const Item& it, const juce::String& lang);   // Feedback_Huber_Lena.html
+// "<file>_feedback.html"; oneFolder (all sheets together): "<Last>_<First>_<file>_feedback.html" if the name lacks the student
+juce::String feedbackFileName(const Item& it, const juce::String& lang, bool oneFolder = false);
 // the short text for Moodle's "Feedback comments" column
 juce::String moodleComment(const Item& it, const Preset& preset, const FeedbackInfo& info);
 // the value for Moodle's "Grade" column ("" = no grade, e.g. "needs correction")
@@ -26,7 +27,7 @@ struct MoodleExportResult {
     juce::String warning;
 };
 
-// writes "MARK Export <name> <date>" into the parent folder
+// writes "<exercise>_feedback" into the parent folder (exercise: from the worksheet name, else the preset)
 MoodleExportResult exportForMoodle(Library& lib, const FeedbackInfo& info, const juce::File& parent);
 
 } // namespace mark

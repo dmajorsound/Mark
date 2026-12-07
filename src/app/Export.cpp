@@ -87,14 +87,14 @@ juce::String qcListCsv(const Item& it, double fps) {
 }
 
 juce::File qcListFileFor(const Item& it, const juce::File& folder) {
-    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_MARK_QC.csv");
+    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_QC.csv");
 }
 
 juce::File markersFileFor(const Item& it, const juce::File& folder) {
-    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_MARK_markers.csv");
+    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_markers.csv");
 }
 juce::File reportFileFor(const Item& it, const juce::File& folder) {
-    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_MARK_report.html");
+    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_report.html");
 }
 
 int exportItems(const std::vector<Item*>& items, const Preset& preset, double fps, ExportWhat what, const juce::File& folder, juce::String& error) {

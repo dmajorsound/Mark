@@ -10,6 +10,12 @@ bool available();
 juce::Array<juce::Range<int>> check(const juce::String& text, const juce::String& lang);
 juce::StringArray suggestions(const juce::String& word, const juce::String& lang);
 void learn(const juce::String& word);
+// "Fix typos": every misspelled word replaced by the system's autocorrection (as macOS autocorrects while typing),
+// or its first suggestion; then the small things: double spaces, a space before , . ! ? : ;, a capital letter at
+// the start of a sentence. `fixes` counts the changes.
+juce::String autocorrect(const juce::String& text, const juce::String& lang, int& fixes);
+// the tidy-up part alone (both systems)
+juce::String tidy(const juce::String& text, int& fixes);
 // (tests: words that count as misspelled where the system has no checker)
 void setTestWords(const juce::StringArray& words);
 

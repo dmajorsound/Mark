@@ -18,6 +18,7 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("realStereo", p.realStereo); o->setProperty("checkSilenceGaps", p.checkSilenceGaps);
     o->setProperty("surroundOrder", p.surroundOrder);
     o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
+    o->setProperty("hintMarkers", p.hintMarkers);
     const Grading& g = p.grading;
     auto* go = new juce::DynamicObject();
     go->setProperty("mode", g.mode == Grading::Mode::Grade ? "grade" : "points");
@@ -52,6 +53,7 @@ Preset presetFromVar(const juce::var& v) {
     if (v.hasProperty("checkSilenceGaps")) p.checkSilenceGaps = (bool)v["checkSilenceGaps"];
     p.surroundOrder = (int)num(v, "surroundOrder", 1);
     if (v.hasProperty("meCheck")) p.meCheck = (bool)v["meCheck"];
+    if (v.hasProperty("hintMarkers")) p.hintMarkers = (bool)v["hintMarkers"];
     p.meSensitivity = juce::jlimit(0, 2, (int)num(v, "meSensitivity", 1));
     const juce::var g = v["grading"];
     if (g.isObject()) {
@@ -404,6 +406,8 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->row("True peak warn up to (dBTP)", numberField(*form, P->truePeakWarn, [P, ch](double v) { P->truePeakWarn = v; ch(); }), 110, "beyond: fail");
         form->row("Mono as stereo", toggle(*form, "Flag it", P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
         form->row("Dropouts (digital silence)", toggle(*form, "Flag them", P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
+        form->row("Hint markers", toggle(*form, "Set them", P->hintMarkers, [P, ch](bool b) { P->hintMarkers = b; ch(); }), 110,
+                  "loudest moment, loud / quiet passages, silence at start / end, jumps");
         form->section("M&E (music & effects)");
         form->row("Dialogue search", toggle(*form, "Search for voices", P->meCheck, [P, ch](bool b) { P->meCheck = b; ch(); }), 160,
                   "Silero VAD, Demucs, Whisper");
@@ -449,7 +453,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             name->onTextChange = [G, i, name, ch] { G->criteria[i].name = s8(name->getText()); ch(); };
             pts->onTextChange = [G, i, pts, ch] { G->criteria[i].maxPoints = std::max(0.0, pts->getText().replaceCharacter(',', '.').getDoubleValue()); ch(); };
             checks->onClick = [G, i, checks, ch] {
-                if (checks->getToggleState()) G->criteria[i].checks = { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix" };
+                if (checks->getToggleState()) G->criteria[i].checks = { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" };
                 else G->criteria[i].checks.clear();
                 ch(); };
             rm->onClick = [this, G, i] { G->criteria.erase(G->criteria.begin() + (long)i); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };

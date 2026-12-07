@@ -17,7 +17,7 @@ void drawPanelOutline(juce::Graphics& g, juce::Rectangle<int> r);
 // panel title bar: 34 px, title left, a note right
 void drawPanelTitle(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title, const juce::String& note);
 
-class WorkList : public juce::Component, private juce::ListBoxModel {
+class WorkList : public juce::Component, private juce::ListBoxModel, private juce::Timer {
 public:
     explicit WorkList(Library& l);
     void refresh();
@@ -27,14 +27,17 @@ public:
     std::function<void(int)> onSelect;
     std::function<void(int row)> onContextMenu;      // right-click on a row (the selection already includes it)
     std::vector<int> selectedRows() const;           // several with Cmd / Shift click
+    void selectRows(const std::vector<int>& rows);   // (the Finish page selects here too)
 private:
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged(int row) override;
     void listBoxItemClicked(int row, const juce::MouseEvent&) override;
+    void timerCallback() override;   // moves the progress bars while files are analysed / searched
     Library& lib;
     juce::ListBox list;
     bool updating = false;
+    float phase = 0.0f;
 };
 
 class Findings : public juce::Component {
@@ -68,7 +71,7 @@ public:
     bool embedded = false;   // inside the right column with tabs: no own panel and title
 };
 
-class MarkerList : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener {
+class MarkerList : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener, private juce::KeyListener {
 public:
     explicit MarkerList(Library& l);
     void refresh();
@@ -81,15 +84,19 @@ public:
     void resized() override;
     std::function<void(int)> onSelect;     // marker id
     std::function<void()> onChanged;       // text edited
+    std::function<void(int)> onDelete;     // Alt+click on a row: marker id
     double fps = 25.0;
 private:
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged(int row) override;
     void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
     void textEditorReturnKeyPressed(juce::TextEditor&) override;
     void textEditorEscapeKeyPressed(juce::TextEditor&) override;
     void textEditorFocusLost(juce::TextEditor&) override;
+    // Tab / Shift+Tab while writing: keep the text, go on writing in the next / previous marker
+    bool keyPressed(const juce::KeyPress&, juce::Component*) override;
     void commit(bool keep);
     Library& lib;
     juce::ListBox list;

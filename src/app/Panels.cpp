@@ -49,7 +49,8 @@ WorkList::WorkList(Library& l) : lib(l) {
     list.setOutlineThickness(0);
     list.setMultipleSelectionEnabled(true);
     addAndMakeVisible(list);
-    getProperties().set("hint", "Files · click to review, Cmd / Shift click selects several, right-click exports markers and reports"_u);
+    startTimerHz(30);
+    getProperties().set("hint", "Files · click to review, Cmd / Shift click selects several, right-click exports, renames or removes · Delete takes the selected files off the list"_u);
 }
 
 void WorkList::refresh() {
@@ -69,11 +70,29 @@ void WorkList::paint(juce::Graphics& g) {
     g.saveState(); clipPanel(g, getLocalBounds());
     int ready = 0; for (int i = 0; i < lib.size(); ++i) if (lib.at(i).state == Item::State::Ready) ++ready;
     drawPanelTitle(g, getLocalBounds().removeFromTop(34), lib.studioMode ? "Masters" : "Files", lib.size() == 0 ? juce::String() : juce::String(ready) + " of " + juce::String(lib.size()) + " analysed");
+    // still working: a bar under the title (how many are done, and a moving part so it is clear MARK works)
+    if (ready < lib.size()) {
+        auto bar = juce::Rectangle<float>(10.0f, 31.0f, (float)getWidth() - 20.0f, 3.0f);
+        g.setColour(p.ln); g.fillRoundedRectangle(bar, 1.5f);
+        g.setColour(p.accent); g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * (float)ready / (float)lib.size()), 1.5f);
+        const float w = bar.getWidth() * 0.18f, x = bar.getX() + (bar.getWidth() + w) * phase - w;
+        g.setColour(p.accent.withAlpha(0.55f));
+        g.fillRoundedRectangle(juce::Rectangle<float>(x, bar.getY(), w, bar.getHeight()).getIntersection(bar), 1.5f);
+    }
     g.restoreState();
     if (lib.size() == 0) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
         g.drawFittedText("Drop audio files anywhere\nin the window.", getLocalBounds().withTrimmedTop(44).reduced(12, 0).removeFromTop(40), juce::Justification::centredTop, 2);
     }
+}
+
+void WorkList::timerCallback() {
+    bool busy = false;
+    for (int i = 0; i < lib.size(); ++i) busy = busy || lib.at(i).state == Item::State::Analysing || lib.at(i).state == Item::State::Queued || lib.at(i).meRunning;
+    if (!busy) return;
+    phase = std::fmod(phase + 0.025f, 1.0f);
+    repaint(0, 28, getWidth(), 8);
+    list.repaint();
 }
 
 void WorkList::resized() { list.setBounds(getLocalBounds().withTrimmedTop(34).reduced(1, 0).withTrimmedBottom(8)); }
@@ -91,9 +110,20 @@ void WorkList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool s
         static const char* shortText[] = { "OK", "Notes", "Fix" };
         static const char* shortStudio[] = { "OK", "Check", "Fail" };
         drawChip(g, pill, (lib.studioMode ? shortStudio : shortText)[(int)it.qc()], verdictColour(it.qc()));
-    } else {
+    } else if (it.state == Item::State::Failed) {
         g.setFont(uiFont(11.0f)); g.setColour(selected ? p.selInk : p.mu);
-        g.drawText(it.state == Item::State::Failed ? "Error" : "...", pill, juce::Justification::centred, false);
+        g.drawText("Error", pill, juce::Justification::centred, false);
+    } else {   // being analysed (or waiting): a moving bar instead of the result
+        auto bar = pill.withSizeKeepingCentre(pill.getWidth() - 6.0f, 6.0f);
+        g.setColour(p.ln); g.fillRoundedRectangle(bar, 3.0f);
+        const float w = bar.getWidth() * 0.4f, x = bar.getX() + (bar.getWidth() + w) * phase - w;
+        g.setColour(it.state == Item::State::Analysing ? p.accent : p.mu);
+        g.fillRoundedRectangle(juce::Rectangle<float>(x, bar.getY(), w, bar.getHeight()).getIntersection(bar), 3.0f);
+    }
+    // M&E voice search running: its progress as a thin line along the bottom of the row
+    if (it.meRunning) {
+        g.setColour(p.ln); g.fillRect(10, h - 3, w - 20, 2);
+        g.setColour(p.accent); g.fillRect(10, h - 3, (int)((w - 20) * it.meProgress), 2);
     }
     r.removeFromRight(6);
     // the grade or points once Bernd has reviewed it
@@ -125,6 +155,15 @@ std::vector<int> WorkList::selectedRows() const {
     const auto sel = list.getSelectedRows();
     for (int i = 0; i < sel.size(); ++i) v.push_back(sel[i]);
     return v;
+}
+
+void WorkList::selectRows(const std::vector<int>& rows) {
+    juce::SparseSet<int> set;
+    for (int r : rows) if (r >= 0 && r < lib.size()) set.addRange({ r, r + 1 });
+    updating = true;
+    list.setSelectedRows(set, juce::dontSendNotification);
+    updating = false;
+    list.repaint();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -308,6 +347,8 @@ MarkerList::MarkerList(Library& l) : lib(l) {
     addAndMakeVisible(list);
     editor.setFont(uiFont(12.5f));
     editor.addListener(this);
+    editor.addKeyListener(this);
+    editor.setTabKeyUsedAsCharacter(false);
     editor.setIndents(6, 4);
     addChildComponent(editor);
     getProperties().set("hint", "Markers · M sets one at the playhead, E edits the text, I ignores, Delete removes a hand-set marker"_u);
@@ -358,7 +399,7 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     g.fillAll(selected ? p.sel : (row % 2 ? p.zeb : p.pn));
     auto r = juce::Rectangle<int>(0, 0, w, h).reduced(10, 0);
     const juce::Colour ink = selected ? p.selInk : p.ink;
-    const juce::Colour num = m.ignored ? p.mu : (m.status == Status::Fail ? p.failMark : p.coral);
+    const juce::Colour num = m.ignored ? p.mu : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
     g.setFont(monoFont(12.0f, true)); g.setColour(selected ? p.selInk : num);
     g.drawText(juce::String(row + 1), r.removeFromLeft(28), juce::Justification::centredLeft, false);
     g.setFont(monoFont(11.5f, false)); g.setColour(selected ? p.selInk : p.mu);
@@ -377,6 +418,11 @@ void MarkerList::selectedRowsChanged(int row) {
     if (editId >= 0) commit(true);
     auto* it = lib.current();
     if (it && row >= 0 && row < (int)it->markers.size() && onSelect) onSelect(it->markers[(size_t)row].id);
+}
+
+void MarkerList::listBoxItemClicked(int row, const juce::MouseEvent& e) {
+    auto* it = lib.current();
+    if (e.mods.isAltDown() && it && row >= 0 && row < (int)it->markers.size() && onDelete) onDelete(it->markers[(size_t)row].id);
 }
 
 void MarkerList::listBoxItemDoubleClicked(int row, const juce::MouseEvent&) {
@@ -413,6 +459,21 @@ void MarkerList::commit(bool keep) {
         if (onChanged) onChanged();
     }
     refresh();
+}
+
+bool MarkerList::keyPressed(const juce::KeyPress& k, juce::Component*) {
+    if (k.getKeyCode() != juce::KeyPress::tabKey || editId < 0) return false;
+    auto* it = lib.current();
+    if (!it || it->markers.empty()) return false;
+    int row = 0;
+    for (int r = 0; r < (int)it->markers.size(); ++r) if (it->markers[(size_t)r].id == editId) row = r;
+    const int n = (int)it->markers.size();
+    const int next = (row + (k.getModifiers().isShiftDown() ? n - 1 : 1)) % n;
+    const int nextId = it->markers[(size_t)next].id;
+    commit(true);
+    // after the commit has settled (it refreshes the list and gives the focus back): straight into the next text
+    juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MarkerList>(this), nextId] { if (sp) sp->edit(nextId); });
+    return true;
 }
 
 void MarkerList::textEditorReturnKeyPressed(juce::TextEditor&) { commit(true); }

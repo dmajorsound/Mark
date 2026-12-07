@@ -258,6 +258,8 @@ int main(int argc, char** argv) {
             mc.viewer().setMode(Viewer::Mode::Xray);
             mc.refreshAllForTests();
             mc.seekTo(9.0);
+            mc.metersForTests().setForTests({ -12.0f, -11.0f, -9.0f, -21.0f, -24.0f, -23.0f });
+            mc.resized();
             shot(mc, out, "22_dolbyE_51_xray");
             decodeHookForTests = nullptr;
             for (int i = 0; i < mc.library().size(); ++i) {
@@ -265,6 +267,25 @@ int main(int argc, char** argv) {
                 if (it.report.channels != 6) continue;
                 std::printf("%s: %s\n", it.displayName().toRawUTF8(), it.format.toRawUTF8());
                 for (auto& c : it.checks) std::printf("   %-16s %-40s %d\n", c.label.c_str(), c.value.c_str(), (int)c.status);
+            }
+        }
+        // batch renaming: the preview with a few rules (nothing is renamed here)
+        {
+            mc.showRename({});
+            if (auto* w = mc.renameWindowForTests()) {
+                using RT = RenameRule::Type;
+                RenameRule cut; cut.type = RT::TrimEnd; cut.count = 4;
+                RenameRule sch; sch.type = RT::Schema; sch.text = "{last}_{first}_Exercise3_{date}";
+                RenameRule num; num.type = RT::Number; num.count = 1; num.digits = 2; num.text = "_";
+                w->view().setRulesForTests({ cut, sch, num });
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+                auto* c = w->getContentComponent();
+                const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                juce::PNGImageFormat png;
+                const juce::File f = out.getChildFile("24_rename.png");
+                f.deleteFile();
+                if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                w->setVisible(false);
             }
         }
         mc.openSettings(0);
@@ -327,6 +348,7 @@ int main(int argc, char** argv) {
                 if (auto* w = mc.pictureWindowForTests()) {
                     auto& pv = w->view();
                     pv.addFiles({ v.getChildFile("R3_reel_A.mov").getFullPathName(), v.getChildFile("R3_reel_B.mov").getFullPathName(), v.getChildFile("R3_insert_no_tc.mp4").getFullPathName() });
+                    if (auto* it = mc.library().current(); it && it->reel && !it->reel->clips.empty()) it->reel->clips[0].locked = true;
                     for (double t : { 3.0, 9.0, 14.0 }) {
                         mc.seekTo(t);
                         pv.renderNowForTests(t);
@@ -398,6 +420,8 @@ int main(int argc, char** argv) {
                 mc.library().setPreset(mePreset);
                 mc.refreshAllForTests();
                 mc.seekTo(12.4);
+                mc.metersForTests().setForTests({ -9.5f, -7.0f });
+                mc.resized();
                 shot(mc, out, "23_me_results");
             }
         }

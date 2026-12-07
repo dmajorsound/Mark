@@ -151,6 +151,18 @@ Report analyze(const Audio& a) {
         double s = 0; for (int i = 0; i < 30; ++i) s += subE[(size_t)(k + i)];
         stZ.push_back(s / (30.0 * (double)sub));
     }
+    // silence at the start and at the end: before the first / after the last sample above -60 dBFS
+    {
+        const float thr = 0.001f;
+        const int64_t n = a.length();
+        int64_t first = n, last = -1;
+        for (const auto& c : a.ch) {
+            for (int64_t i = 0; i < std::min(first, n); ++i) if (std::abs(c[(size_t)i]) > thr) { first = i; break; }
+            for (int64_t i = n - 1; i > last; --i) if (std::abs(c[(size_t)i]) > thr) { last = i; break; }
+        }
+        if (last >= first && a.sampleRate > 0) { r.headSilenceSec = (double)first / a.sampleRate; r.tailSilenceSec = (double)(n - 1 - last) / a.sampleRate; }
+        else if (a.sampleRate > 0) r.headSilenceSec = r.tailSilenceSec = (double)n / a.sampleRate;
+    }
     r.shortTerm.reserve(stZ.size());
     for (double z : stZ) { const double l = energyToLufs(z); r.shortTerm.push_back((float)std::max(l, -200.0)); r.maxShortTermLufs = std::max(r.maxShortTermLufs, l); }
     {

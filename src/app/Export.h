@@ -1,6 +1,6 @@
 #pragma once
 // Export of one or several submissions: the REAPER marker CSV and the QC report (HTML, opens in every browser and
-// prints to PDF). File names: <submission>_MARK_markers.csv, <submission>_MARK_report.html.
+// prints to PDF). File names: <submission>_markers.csv, <submission>_report.html, <submission>_QC.csv.
 #include "Library.h"
 
 namespace mark {

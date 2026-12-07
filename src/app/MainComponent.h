@@ -7,6 +7,8 @@
 #include "GradePanel.h"
 #include "Panels.h"
 #include "Picture.h"
+#include "RenameWindow.h"
+#include "Meters.h"
 #include "Player.h"
 #include "Theme.h"
 #include "UpdateCheck.h"
@@ -58,6 +60,7 @@ private:
     void addMarkerAtPlayhead();
     void toggleIgnore();
     void deleteMarker();
+    void deleteMarker(int id);
     void jumpFinding(int dir);
     void chooseFiles();
     void exportMarkers() { exportSelection(ExportWhat::Markers); }
@@ -99,6 +102,7 @@ private:
     Player player;
     Lnf lnf;
     Viewer view;
+    Meters meters;   // peak meters left of the viewer
     WorkList work { lib };
     Findings findings { lib };
     GradePanel grade { lib };
@@ -133,11 +137,20 @@ public:
 private:
     std::unique_ptr<SettingsWindow> settingsWin;
     std::unique_ptr<PictureWindow> pictureWin;
+    std::unique_ptr<RenameWindow> renameWin;
+    juce::TextButton renameBtn { "Rename files ..." };
+    juce::TextButton selectAllBtn { "Select all" };   // Finish: every file for the exports
+    std::vector<juce::Rectangle<int>> finishRows;    // Finish: where each file's row is (click selects)
+    int finishAnchor = -1;
     void updatePicture();
     std::shared_ptr<Reel> shownReel; double shownLen = -1, shownTc = -1, shownFps = -1;
     juce::PopupMenu appleExtras;
 public:
     void showPicture(bool show);   // the picture reference window (V)
+    void showRename(std::vector<int> items);   // batch renaming (empty: every file of the session)
+    void removeFiles(std::vector<int> rows);   // off the list (Delete / Backspace in the file list, or the right-click menu)
+    RenameWindow* renameWindowForTests() { return renameWin.get(); }
+    Meters& metersForTests() { return meters; }
     PictureWindow* pictureWindowForTests() { return pictureWin.get(); }
     void openSettings(int page = 0);
     SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
@@ -151,7 +164,7 @@ private:
     void checkSpellingThen(const std::vector<Item*>& items, std::function<void()> go);
     MarkerList markers { lib };
     juce::TextButton tabStart { "Start" }, tabReview { "Review" }, tabFinish { "Finish" };
-    juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" }, pictureBtn { "Picture" };
+    juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" }, pictureBtn { "Picture" }, stereoBtn { "Stereo" };
     juce::TextButton help { "?" };
     juce::TextButton prevFile, prev { "Prev" }, playBtn { "Play" }, next { "Next" }, nextFile;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, addMarker { "Marker" }, ignore { "Ignore" };

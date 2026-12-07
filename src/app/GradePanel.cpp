@@ -111,6 +111,26 @@ GradePanel::GradePanel(Library& l) : lib(l) {
     content.comment.language = [this] { return feedbackLanguage ? feedbackLanguage() : juce::String("en"); };
     content.comment.onEdited = [this] { if (Item* it = lib.current(); it && !loading) { it->comment = content.comment.getText().toStdString(); changed(); } };
     content.addAndMakeVisible(content.comment);
+    content.fixTypos.getProperties().set("hint", "Corrects the typos in the feedback with the system's spelling (the autocorrection macOS uses), "
+                                                 "plus double spaces and capitals at sentence starts · Cmd+Z takes it back"_u);
+    content.fixTypos.setWantsKeyboardFocus(false);
+    content.fixTypos.onClick = [this] {
+        auto& ed = content.comment;
+        const juce::String lang = ed.language ? ed.language() : juce::String("en");
+        int fixes = 0;
+        const juce::String fixed = spell::autocorrect(ed.getText(), lang, fixes);
+        if (fixes > 0 && fixed != ed.getText()) {
+            // replaced as one typing step, so Cmd+Z brings the old text back
+            ed.selectAll();
+            ed.insertTextAtCaret(fixed);
+            ed.recheck();
+            if (ed.onEdited) ed.onEdited();
+        }
+        content.fixNote = fixes == 0 ? juce::String("nothing to fix") : juce::String(fixes) + (fixes == 1 ? " correction" : " corrections");
+        content.repaint();
+        juce::Timer::callAfterDelay(4000, [sp = juce::Component::SafePointer<GradePanel>(this)] { if (sp) { sp->content.fixNote.clear(); sp->content.repaint(); } });
+    };
+    content.addAndMakeVisible(content.fixTypos);
     getProperties().set("hint", "Grade · QC, points per criterion (empty = MARK's suggestion), late days, feedback text"_u);
 }
 
@@ -164,6 +184,7 @@ void GradePanel::refresh() {
     const juce::String text = ready ? juce::String::fromUTF8(it->comment.c_str()) : juce::String();
     if (content.comment.getText() != text) content.comment.setText(text, false);
     content.comment.setEnabled(ready);
+    content.fixTypos.setEnabled(ready && spell::available());
     content.comment.recheck();
     loading = false;
     for (auto* c : { (juce::TextEditor*)&content.late, (juce::TextEditor*)&content.comment }) c->applyFontToAllText(c == &content.late ? monoFont(12.5f) : uiFont(12.5f));
@@ -231,7 +252,9 @@ void GradePanel::Content::resized() {
     r.removeFromTop(14);
     resultBox = r.removeFromTop(76);
     r.removeFromTop(14);
-    commentLabel = r.removeFromTop(24);
+    commentLabel = r.removeFromTop(30);
+    fixTypos.setBounds(commentLabel.removeFromRight(96).withSizeKeepingCentre(96, 24));
+    commentLabel.removeFromRight(8);
     comment.setBounds(r.withTrimmedBottom(12).withHeight(std::max(150, r.getHeight() - 12)));
 }
 
@@ -295,9 +318,9 @@ void GradePanel::Content::paint(juce::Graphics& g) {
     }
     {
         auto cl = commentLabel;
-        if (ready && comment.misses() > 0) {
-            const juce::String t = juce::String(comment.misses()) + (comment.misses() == 1 ? " typo?" : " typos?");
-            g.setFont(uiFont(11.0f)); g.setColour(p.failMark);
+        if (ready && (fixNote.isNotEmpty() || comment.misses() > 0)) {
+            const juce::String t = fixNote.isNotEmpty() ? fixNote : juce::String(comment.misses()) + (comment.misses() == 1 ? " typo?" : " typos?");
+            g.setFont(uiFont(11.0f)); g.setColour(fixNote.isNotEmpty() ? p.mu : p.failMark);
             g.drawText(t, cl.removeFromRight(juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), t) + 4), juce::Justification::centredRight, false);
             cl.removeFromRight(8);
         }

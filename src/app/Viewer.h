@@ -6,10 +6,13 @@
 
 namespace mark {
 
-class Viewer : public juce::Component {
+class Viewer : public juce::Component, private juce::Timer {
 public:
     Viewer();
     ~Viewer() override;
+private:
+    void timerCallback() override { repaint(); }   // the moving bar while the file is analysed
+public:
     enum class Mode { Wave, Xray };
     static juce::StringArray colormapNames();
 
@@ -32,6 +35,10 @@ public:
 
     std::function<void(double)> onSeek;
     std::function<void(int)> onSelectMarker;          // marker id
+    std::function<void(int)> onDeleteMarker;          // Alt+click on a marker
+    std::function<void(float)> onSplitChanged;        // X-ray: the waveform's share of the height (-1 = normal)
+    void setWaveShare(float s) { waveShare = s; repaint(); }
+    float getWaveShare() const { return waveShare; }
     std::function<void(int, double)> onMoveMarker;    // id, new time (hand-set markers)
     std::function<void(int)> onEditMarker;
 
@@ -45,6 +52,9 @@ public:
     void mouseMove(const juce::MouseEvent&) override;
 
 private:
+    float waveShare = -1.0f;   // X-ray: waveform height / (spectrum + waveform); -1 = by the channel count
+    bool splitting = false;
+    bool onSplit(juce::Point<float> p) const;
     struct Layout { juce::Rectangle<float> panel, inner, gutter, ruler, lane, spec, wave, loud; };   // gutter: the scale labels, left of everything
     Layout layout() const;
     double duration() const;

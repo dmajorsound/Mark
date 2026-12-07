@@ -52,6 +52,70 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
                                                       : std::string("Voices (walla, no clear words)");
             out.push_back(m);
         }
+    // ---- hints (Info): the places worth a listen, not faults ----
+    if (p.hintMarkers && r.integratedLufs > -900) {
+        // check "hint": they belong to no finding (a finding's timecode jumps to its own faults only)
+        auto hint = [&](double t, double end, const std::string& text, const char* check) {
+            Marker m; m.automatic = true; m.time = std::max(0.0, t); m.end = end; m.status = Status::Info; m.check = check; (void)check; m.text = text;
+            out.push_back(m);
+        };
+        const auto& st = r.shortTerm;   // st[k]: the 3 s from k * 0.1 s
+        auto centre = [](size_t k) { return (double)k * 0.1 + 1.5; };
+        // the loudest moment and the highest true peak (when that is not already marked as too high)
+        if (!st.empty()) {
+            const size_t k = (size_t)(std::max_element(st.begin(), st.end()) - st.begin());
+            hint(centre(k), -1.0, fmt1("Loudest moment %.1f LUFS short-term", st[k]), "hint");
+        }
+        if (!r.truePeak10ms.empty() && r.truePeakDbtp <= p.truePeakMax) {
+            const size_t f = (size_t)(std::max_element(r.truePeak10ms.begin(), r.truePeak10ms.end()) - r.truePeak10ms.begin());
+            hint((double)f * 0.01, -1.0, fmt1("Highest true peak %+.1f dBTP", std::ceil(r.truePeak10ms[f] * 10.0 - 1e-9) / 10.0), "hint");
+        }
+        // loud and quiet passages: short-term 8 LU over the target for 2 s or more, or 12 LU under it for 5 s or more
+        // (not for an M&E: it has no target). Quiet means sound, not silence (above -60 LUFS).
+        if (!p.meCheck && !st.empty()) {
+            auto passages = [&](bool loud) {
+                int count = 0;
+                size_t k = 0;
+                while (k < st.size() && count < 20) {
+                    auto in = [&](size_t i) { return loud ? st[i] > p.targetLufs + 8.0 : (st[i] < p.targetLufs - 12.0 && st[i] > -60.0); };
+                    if (!in(k)) { ++k; continue; }
+                    size_t e = k; float ext = st[k];
+                    while (e < st.size() && in(e)) { ext = loud ? std::max(ext, st[e]) : std::min(ext, st[e]); ++e; }
+                    const double len = (double)(e - k) * 0.1;
+                    if (len >= (loud ? 2.0 : 5.0)) {
+                        hint(centre(k), centre(e - 1), loud ? fmt1("Loud passage, %+.0f LU over the target", ext - p.targetLufs)
+                                                         : fmt1("Quiet passage, %.0f LU under the target", p.targetLufs - ext), "hint");
+                        ++count;
+                    }
+                    k = e;
+                }
+            };
+            passages(true);
+            passages(false);
+        }
+        // silence at the start / end
+        if (r.headSilenceSec >= 0.5 && r.headSilenceSec < r.durationSec) hint(0.0, r.headSilenceSec, fmt1("Silence at the start: %.1f s", r.headSilenceSec), "hint");
+        else if (r.headSilenceSec < 0.01) hint(0.0, -1.0, "Sound from the first sample (no silence before)", "hint");
+        if (r.tailSilenceSec >= 0.5 && r.tailSilenceSec < r.durationSec) hint(r.durationSec - r.tailSilenceSec, r.durationSec, fmt1("Silence at the end: %.1f s", r.tailSilenceSec), "hint");
+        else if (r.tailSilenceSec < 0.01) hint(std::max(0.0, r.durationSec - 0.5), -1.0, "Sound up to the last sample (cut off?)", "hint");
+        // loudness jumps: the short-term level 10 LU higher or lower than 3 s before (a hard cut between scenes),
+        // at most one per 3 s. The moment itself: the 100 ms step with the biggest change - for a rise the window's
+        // end has just reached the louder sound, for a drop its start has just left the loud part.
+        if (st.size() > 30) {
+            double lastJump = -10.0; int count = 0;
+            for (size_t k = 30; k < st.size() && count < 20; ++k) {
+                const float d = st[k] - st[k - 30];
+                if (std::abs(d) < 10.0f || st[k] <= -50.0f || st[k - 30] <= -50.0f) continue;
+                size_t best = k; float step = 0.0f;
+                for (size_t j = k - 29; j <= k; ++j) { const float sj = (st[j] - st[j - 1]) * (d > 0 ? 1.0f : -1.0f); if (sj > step) { step = sj; best = j; } }
+                const double t = d > 0 ? (double)best * 0.1 + 3.0 : (double)(best - 1) * 0.1;
+                if (t - lastJump < 3.0) continue;
+                hint(t, -1.0, fmt1(d > 0 ? "Loudness jump +%.0f LU" : "Loudness drop %.0f LU", d), "hint");
+                lastJump = t; ++count;
+                k += 30;   // past this jump
+            }
+        }
+    }
     for (double t : r.dolbyE.badTimes) {
         Marker m; m.automatic = true; m.time = t; m.status = Status::Fail; m.check = "data";
         m.text = "Dolby E frame not decoded";

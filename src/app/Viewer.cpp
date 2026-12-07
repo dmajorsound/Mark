@@ -82,7 +82,11 @@ Viewer::Layout Viewer::layout() const {
         l.loud = in.removeFromBottom(46.0f); in.removeFromBottom(6.0f);
         // 5.1 needs more room for its six lanes
         const int nch = item && item->peaks ? (int)item->peaks->mn.size() : 2;
-        l.wave = in.removeFromBottom(nch > 2 ? std::min(150.0f, in.getHeight() * 0.42f) : std::min(70.0f, in.getHeight() * 0.3f)); in.removeFromBottom(6.0f);
+        // the split between spectrum and waveform: dragged by Bernd (waveShare), else by the channel count
+        const float h = in.getHeight() - 6.0f;
+        const float waveH = waveShare > 0 ? juce::jlimit(36.0f, h - 60.0f, h * waveShare)
+                                          : (nch > 2 ? std::min(150.0f, in.getHeight() * 0.42f) : std::min(70.0f, in.getHeight() * 0.3f));
+        l.wave = in.removeFromBottom(waveH); in.removeFromBottom(6.0f);
         l.spec = in;
     } else {
         l.loud = in.removeFromBottom(58.0f); in.removeFromBottom(6.0f);
@@ -367,8 +371,19 @@ void Viewer::paint(juce::Graphics& g) {
     const float halfW = top.getWidth() * 0.5f - 6.0f;
     if (item) {
         const auto& rp = item->report;
-        g.drawFittedText(item->file.getFileName() + "\n" + (item->state == Item::State::Ready ? verdictLabel(item->qc(), studio) : juce::String("Analysing ...")),
-                         top.withWidth(halfW).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
+        const auto left = top.withWidth(halfW);
+        g.drawText(item->file.getFileName(), left.withHeight(17.0f), juce::Justification::topLeft, true);
+        // the verdict in its own colour: red for a fail, orange with notes, green only for a pass
+        const auto line2r = left.withTrimmedTop(17.0f).withHeight(17.0f);
+        if (item->state == Item::State::Ready) {
+            const Verdict v = item->qc();
+            g.setColour(v == Verdict::NeedsCorrection ? p.fail : v == Verdict::ApprovedWithNotes ? p.warn : p.pass);
+            g.drawText(verdictLabel(v, studio), line2r, juce::Justification::topLeft, true);
+        } else {
+            g.setColour(p.viewerText);
+            g.drawText(item->state == Item::State::Failed ? juce::String("Cannot read the file") : juce::String("Analysing ..."), line2r, juce::Justification::topLeft, true);
+        }
+        g.setColour(p.mint);
         // right corner: two single lines, each cut with "..." when narrow (never wrapped into the ruler)
         juce::String fmt = item->format, line2 = juce::String(fps, 0) + " fps · "_u + juce::String(formatTimecode(rp.durationSec, fps));
         if (rp.dolbyE.decoded) {
@@ -403,7 +418,7 @@ void Viewer::paint(juce::Graphics& g) {
         g.saveState();
         g.reduceClipRegion(content.toNearestInt());
         for (const auto& m : item->markers) {
-            const juce::Colour c = m.ignored ? p.viewerText.withAlpha(0.5f) : (m.status == Status::Fail ? p.failMark : p.coral);
+            const juce::Colour c = m.ignored ? p.viewerText.withAlpha(0.5f) : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
             const float x = xOf(m.time, content);
             if (m.end > m.time) {
                 const float x1 = xOf(m.end, content);
@@ -423,7 +438,7 @@ void Viewer::paint(juce::Graphics& g) {
             const Marker* m = nullptr;
             for (const auto& mm : item->markers) if (mm.id == pm.id) m = &mm;
             if (!m) continue;
-            const juce::Colour c = m->ignored ? p.viewerText.withAlpha(0.6f) : (m->status == Status::Fail ? p.failMark : p.coral);
+            const juce::Colour c = m->ignored ? p.viewerText.withAlpha(0.6f) : (m->status == Status::Fail ? p.failMark : m->status == Status::Info && m->automatic ? p.info : p.coral);
             if (pm.row < 0) { g.setColour(c); g.fillRect(pm.x - 0.5f, l.lane.getBottom() - 5.0f, 1.0f, 5.0f); continue; }
             const float cy = l.lane.getY() + 11.0f + (float)pm.row * 22.0f;
             const auto circle = juce::Rectangle<float>(19.0f, 19.0f).withCentre({ pm.x, cy });
@@ -452,12 +467,41 @@ void Viewer::paint(juce::Graphics& g) {
             g.fillPath(tri);
         }
     }
+    // ---- X-ray: a small grip between spectrum and waveform (drag to share the height) ----
+    if (mode == Mode::Xray && item && item->state == Item::State::Ready) {
+        const float y = (l.spec.getBottom() + l.wave.getY()) * 0.5f, cx = l.inner.getRight() - 24.0f;
+        g.setColour(p.viewerText.withAlpha(0.7f));
+        for (int k = -1; k <= 1; ++k) g.fillRoundedRectangle(cx + k * 6.0f - 1.5f, y - 1.0f, 3.0f, 2.0f, 1.0f);
+    }
+    // ---- still analysing: say so, with a moving bar (the analysis has no percentage; it is a few seconds per file) ----
+    if (item && (item->state == Item::State::Analysing || item->state == Item::State::Queued)) {
+        const auto c = l.panel.getCentre();
+        g.setFont(uiFont(14.0f, true)); g.setColour(p.viewerText);
+        g.drawText("Analysing " + item->file.getFileName() + " ...", juce::Rectangle<float>(l.panel.getWidth() - 40.0f, 22.0f).withCentre({ c.x, c.y - 18.0f }),
+                   juce::Justification::centred, true);
+        auto bar = juce::Rectangle<float>(std::min(320.0f, l.panel.getWidth() - 80.0f), 6.0f).withCentre({ c.x, c.y + 10.0f });
+        g.setColour(p.viewerLine); g.fillRoundedRectangle(bar, 3.0f);
+        const float ph = (float)(juce::Time::getMillisecondCounter() % 1400) / 1400.0f;
+        const float w = bar.getWidth() * 0.3f, x = bar.getX() + (bar.getWidth() + w) * ph - w;
+        g.setColour(p.accent);
+        g.fillRoundedRectangle(juce::Rectangle<float>(x, bar.getY(), w, bar.getHeight()).getIntersection(bar), 3.0f);
+        if (!isTimerRunning()) startTimerHz(30);
+    } else if (isTimerRunning()) stopTimer();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// X-ray: the 6 px between spectrum and waveform is a handle (drag: their heights; double-click: back to normal)
+bool Viewer::onSplit(juce::Point<float> p) const {
+    if (mode != Mode::Xray || !item) return false;
+    const auto l = layout();
+    return p.x >= l.inner.getX() && p.x <= l.inner.getRight() && p.y >= l.spec.getBottom() - 2.0f && p.y <= l.wave.getY() + 2.0f;
+}
+
 void Viewer::mouseDown(const juce::MouseEvent& e) {
     if (!item) return;
+    if (onSplit(e.position)) { splitting = true; return; }
     const int id = markerAt(e.position);
+    if (id >= 0 && e.mods.isAltDown()) { if (onDeleteMarker) onDeleteMarker(id); return; }   // Alt+click: away with it
     if (id >= 0) {
         selId = id;
         if (onSelectMarker) onSelectMarker(id);
@@ -474,14 +518,24 @@ void Viewer::mouseDown(const juce::MouseEvent& e) {
 
 void Viewer::mouseDrag(const juce::MouseEvent& e) {
     const auto l = layout();
+    if (splitting) {
+        const float top = l.spec.getY(), bottom = l.wave.getBottom();
+        waveShare = juce::jlimit(0.08f, 0.9f, (bottom - e.position.y) / std::max(1.0f, bottom - top - 6.0f));
+        repaint();
+        return;
+    }
     const double t = juce::jlimit(0.0, duration(), tOf(e.position.x, l.inner));
     if (dragId >= 0 && e.getDistanceFromDragStart() > 3) { if (onMoveMarker) onMoveMarker(dragId, t); return; }
     if (scrubbing && onSeek) onSeek(t);
 }
 
-void Viewer::mouseUp(const juce::MouseEvent&) { dragId = -1; scrubbing = false; }
+void Viewer::mouseUp(const juce::MouseEvent&) {
+    if (splitting && onSplitChanged) onSplitChanged(waveShare);
+    dragId = -1; scrubbing = false; splitting = false;
+}
 
 void Viewer::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (onSplit(e.position)) { waveShare = -1.0f; if (onSplitChanged) onSplitChanged(waveShare); repaint(); return; }
     const int id = markerAt(e.position);
     if (id >= 0 && onEditMarker) onEditMarker(id);
 }
@@ -502,7 +556,8 @@ void Viewer::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDet
 }
 
 void Viewer::mouseMove(const juce::MouseEvent& e) {
-    setMouseCursor(markerAt(e.position) >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    setMouseCursor(onSplit(e.position) ? juce::MouseCursor::UpDownResizeCursor
+                   : markerAt(e.position) >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
 } // namespace mark

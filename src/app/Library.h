@@ -7,6 +7,7 @@
 #include "../core/Moodle.h"
 #include "../core/Markers.h"
 #include "../core/Preset.h"
+#include "../core/Rename.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
@@ -69,6 +70,7 @@ struct Item {
     double tcStart = 0.0;             // the timecode of the file's first sample (BWF, or the default start)
     int dolbyProgramme = 0;           // Dolby E: the programme shown (the last entry can be the file's PCM channels)
     // M&E voice search (runs after the analysis, one file at a time; slow: separation + recognition)
+    bool removed = false;             // taken off the list (kept in memory until MARK quits: jobs may still hold it)
     bool meRunning = false;
     double meProgress = 0.0;
     juce::String meStage;
@@ -98,6 +100,8 @@ public:
     Item& at(int i) { return *items[(size_t)i]; }
     int selected() const { return sel; }
     void select(int i);                               // loads the audio of that file (for the player)
+    void remove(std::vector<int> items);              // off the list (the files and their reviews stay on disk)
+    std::shared_ptr<Reel> sharedReel;                 // "Same picture for all files": one reel for every file
     void setDolbyProgramme(int item, int programme);  // Dolby E: decode and check another programme
     Item* current() { return sel >= 0 && sel < size() ? items[(size_t)sel].get() : nullptr; }
 
@@ -132,6 +136,13 @@ public:
     double modelDownloadProgress = 0.0;
     void startSpeechSearch();                         // every file of an M&E preset that has not been searched
 
+    // ---- batch renaming (before the analysis): the files on disk get the new names ----
+    std::vector<RenamePlan> planRename(const std::vector<int>& items, const std::vector<RenameRule>& rules) const;
+    int renameItems(const std::vector<int>& items, const std::vector<RenameRule>& rules, juce::StringArray& errors);   // files moved
+    bool canUndoRename() const { return !lastRename.empty(); }
+    int undoRename(juce::StringArray& errors);
+    static juce::String originalName(const juce::File& f);   // from the folder's rename log, "" if not renamed
+
     std::function<void()> onChange;                   // message thread: something was analysed / loaded
     void waitForAll(int timeoutMs);                   // (tests)
 
@@ -140,6 +151,8 @@ private:
     struct SpeechJob;
     struct ModelDownload;
     std::unique_ptr<ModelDownload> modelDownload;
+    std::vector<RenameInput> renameInputs(const std::vector<int>& items) const;
+    std::vector<std::pair<juce::File, juce::File>> lastRename;   // the last batch (from, to), for Undo
     bool downloading = false;
     void startSpeech(Item& it);
     void handleAsyncUpdate() override;
@@ -163,6 +176,7 @@ public:
     static int channelOfName(const juce::String& nameWithoutExtension, juce::String& setName);
 private:
     std::vector<std::unique_ptr<Item>> items;
+    std::vector<std::unique_ptr<Item>> removedItems;   // still alive for jobs that are running
     std::vector<Preset> presetList;
     int preset = 0, sel = -1;
     juce::ThreadPool pool { 2 };

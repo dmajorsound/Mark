@@ -52,6 +52,7 @@ struct Preset {
     int surroundOrder = 1;            // 1 ITU/SMPTE (L R C LFE Ls Rs), 2 film / Pro Tools (L C R Ls Rs LFE)
     // M&E: a mix without dialogue. MARK searches for voices (Silero VAD, Demucs, Whisper) and has no loudness target.
     bool meCheck = false;
+    bool hintMarkers = true;          // Info markers: loudest moment, loud / quiet passages, silence at start / end, loudness jumps
     int meSensitivity = 1;            // 0 lenient, 1 normal, 2 strict (see meStatus in SpeechCheck.h)
     // grading: criteria, grade or points, pass rules, late penalty
     Grading grading = Grading::standard();

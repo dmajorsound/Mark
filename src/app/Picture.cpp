@@ -15,6 +15,7 @@ juce::var Reel::toVar() const {
         co->setProperty("file", c.file.getFullPathName());
         co->setProperty("at", c.at);
         co->setProperty("byTimecode", c.byTimecode);
+        co->setProperty("locked", c.locked);
         cs.add(juce::var(co));
     }
     o->setProperty("clips", cs);
@@ -31,6 +32,7 @@ std::shared_ptr<Reel> Reel::fromVar(const juce::var& v) {
             rc.file = juce::File(c["file"].toString());
             rc.at = (double)c["at"];
             rc.byTimecode = (bool)c["byTimecode"];
+            rc.locked = (bool)c["locked"];
             VideoReader rd; std::string err;
             if (rd.open(rc.file.getFullPathName().toStdString(), err)) rc.info = rd.info();
             else rc.error = rc.file.existsAsFile() ? juce::String(err) : juce::String("missing");
@@ -129,7 +131,10 @@ PictureView::PictureView() : server(std::make_unique<Server>()) {
     addBtn.onClick = [this] { chooseFiles(); };
     minus.onClick = [this] { if (reel) { --reel->offsetFrames; changed(); } };
     plus.onClick = [this] { if (reel) { ++reel->offsetFrames; changed(); } };
-    for (auto* b : { &addBtn, &minus, &plus }) addAndMakeVisible(*b);
+    shareBtn.setClickingTogglesState(true);
+    shareBtn.getProperties().set("hint", "One picture for every file of the session: each file plays against this reel (switch off: every file has its own)");
+    shareBtn.onClick = [this] { if (onShareChanged) onShareChanged(shareBtn.getToggleState()); };
+    for (auto* b : { &addBtn, &minus, &plus, &shareBtn }) addAndMakeVisible(*b);
     minus.setConnectedEdges(juce::Button::ConnectedOnRight);
     plus.setConnectedEdges(juce::Button::ConnectedOnLeft);
     startTimerHz(50);
@@ -231,6 +236,8 @@ void PictureView::timerCallback() {
 void PictureView::resized() {
     auto row = getLocalBounds().removeFromBottom(46).reduced(10, 7);
     addBtn.setBounds(row.removeFromLeft(130));
+    row.removeFromLeft(8);
+    shareBtn.setBounds(row.removeFromLeft(220));
     plus.setBounds(row.removeFromRight(64));
     minus.setBounds(row.removeFromRight(64));
     lastShown = -1.0;
@@ -288,9 +295,18 @@ void PictureView::paint(juce::Graphics& g) {
             const juce::Colour fill = !c.error.isEmpty() ? p.fail.withAlpha(0.35f) : (c.byTimecode ? p.accent.withAlpha(p.dark ? 0.55f : 0.45f) : p.btnHi);
             g.setColour(fill); g.fillRoundedRectangle(cr.toFloat(), 4.0f);
             g.setColour(c.byTimecode ? p.accent : p.ln); g.drawRoundedRectangle(cr.toFloat().reduced(0.5f), 4.0f, 1.0f);
+            auto textArea = cr.reduced(6, 0);
+            if (c.locked && cr.getWidth() > 22) {   // a small padlock at the right end
+                auto lk = textArea.removeFromRight(12).withSizeKeepingCentre(10, 12).toFloat();
+                g.setColour(p.ink);
+                g.drawRoundedRectangle(lk.withTrimmedTop(5.0f), 1.5f, 1.2f);
+                juce::Path shackle; shackle.addCentredArc(lk.getCentreX(), lk.getY() + 5.0f, 3.0f, 3.5f, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+                g.strokePath(shackle, juce::PathStrokeType(1.2f));
+                textArea.removeFromRight(4);
+            }
             if (cr.getWidth() > 36) {
                 g.setColour(p.ink); g.setFont(uiFont(11.0f));
-                g.drawText(c.file.getFileNameWithoutExtension(), cr.reduced(6, 0), juce::Justification::centredLeft, true);
+                g.drawText(c.file.getFileNameWithoutExtension(), textArea, juce::Justification::centredLeft, true);
             }
         }
         const double tt = getTime ? getTime() : 0.0;
@@ -303,7 +319,7 @@ void PictureView::paint(juce::Graphics& g) {
     // the sync offset between the two buttons' row
     {
         auto row = getLocalBounds().removeFromBottom(46).reduced(10, 7);
-        row.removeFromLeft(140); row.removeFromRight(128 + 10);
+        row.removeFromLeft(130 + 8 + 220 + 10); row.removeFromRight(128 + 10);
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
         const juce::String off = reel ? "Picture sync " + juce::String(reel->offsetFrames > 0 ? "+" : "") + juce::String(reel->offsetFrames) + " fr" : juce::String();
         g.drawText(off, row, juce::Justification::centredRight, true);
@@ -319,22 +335,26 @@ void PictureView::mouseDown(const juce::MouseEvent& e) {
         juce::PopupMenu m;
         const auto& c = reel->clips[(size_t)ci];
         m.addItem(1, "Place by its timecode" + (c.info.tcStart >= 0 ? " (" + juce::String(c.info.tcString) + ")" : juce::String()), c.info.tcStart >= 0);
-        m.addItem(2, "Move to the playhead");
+        m.addItem(4, "Start at timecode ...", !c.locked);
+        m.addItem(2, "Move to the playhead", !c.locked);
+        m.addItem(5, c.locked ? "Unlock (can be moved again)" : "Lock (cannot be moved)");
         m.addSeparator();
-        m.addItem(3, "Remove from the reel");
+        m.addItem(3, "Remove from the reel", !c.locked);
         juce::Component::SafePointer<PictureView> self(this);
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(), [self, ci](int cmd) {
             if (!self || !self->reel || ci >= (int)self->reel->clips.size()) return;
             auto& c = self->reel->clips[(size_t)ci];
-            if (cmd == 1) { c.at = c.info.tcStart - self->tc0; c.byTimecode = true; }
+            if (cmd == 1 && !c.locked) { c.at = c.info.tcStart - self->tc0; c.byTimecode = true; }
             else if (cmd == 2 && self->getTime) { c.at = self->getTime(); c.byTimecode = false; }
             else if (cmd == 3) self->reel->clips.erase(self->reel->clips.begin() + ci);
+            else if (cmd == 5) c.locked = !c.locked;
+            else if (cmd == 4) { self->askTimecode(ci); return; }
             else return;
             self->changed();
         });
         return;
     }
-    if (ci >= 0 && e.mods.isShiftDown() == false && stripArea().contains(pt)) {
+    if (ci >= 0 && !reel->clips[(size_t)ci].locked && e.mods.isShiftDown() == false && stripArea().contains(pt)) {
         dragClip = ci; dragFrom = xToTime(pt.x); dragAt0 = reel->clips[(size_t)ci].at;
         return;
     }
@@ -365,6 +385,32 @@ void PictureView::mouseUp(const juce::MouseEvent& e) {
         else changed();
     }
     dragClip = -1; scrubbing = false;
+}
+
+// "Start at timecode": the clip's first frame at a timecode Bernd types (in the file's timecode)
+void PictureView::askTimecode(int ci) {
+    if (!reel || ci < 0 || ci >= (int)reel->clips.size()) return;
+    const auto& c = reel->clips[(size_t)ci];
+    auto* w = new juce::AlertWindow("Start at timecode", c.file.getFileName() + ": the timecode of its first frame (hh:mm:ss:ff)", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor("tc", juce::String(formatTimecode(tc0 + c.at, fps)));
+    w->addButton("Place", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<PictureView> self(this);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([self, w, ci](int r) {
+        if (!self || r != 1 || !self->reel || ci >= (int)self->reel->clips.size()) return;
+        // hh:mm:ss:ff (also ; or . before the frames); fewer fields count from the right (ss:ff, mm:ss:ff)
+        juce::StringArray f;
+        f.addTokens(w->getTextEditorContents("tc").trim(), ":;.", "");
+        f.removeEmptyStrings();
+        if (f.isEmpty() || f.size() > 4) return;
+        while (f.size() < 4) f.insert(0, "0");
+        const double fr = std::max(1.0, std::round(self->fps));
+        const double sec = f[0].getIntValue() * 3600.0 + f[1].getIntValue() * 60.0 + f[2].getIntValue() + f[3].getIntValue() / fr;
+        auto& cl = self->reel->clips[(size_t)ci];
+        cl.at = std::round((sec - self->tc0) * self->fps) / self->fps;   // whole frames
+        cl.byTimecode = false;
+        self->changed();
+    }), true);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

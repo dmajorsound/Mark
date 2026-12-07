@@ -5,6 +5,7 @@
 #include "../src/core/Moodle.h"
 #include "../src/core/Markers.h"
 #include "../src/core/Preset.h"
+#include "../src/core/Rename.h"
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -101,6 +102,15 @@ int main() {
         auto checks = evaluate(r, p);
         check(verdictOf(checks) == Verdict::NeedsCorrection, std::string("verdict: ") + verdictText(verdictOf(checks)));
         int id = 1;
+        // the hint markers on: loudest moment, a hard start / end etc. come with the faults
+        {
+            int hid = 1;
+            const auto hm = autoMarkers(r, p, hid);
+            int hints = 0; bool loudest = false;
+            for (auto& m : hm) if (m.status == Status::Info) { ++hints; loudest = loudest || m.text.rfind("Loudest moment", 0) == 0; }
+            check(hints > 0 && loudest, "hint markers: the loudest moment is marked");
+        }
+        p.hintMarkers = false;   // below: the fault markers alone
         auto ms = autoMarkers(r, p, id);
         std::string csv = reaperCsv(ms);
         std::printf("%s", csv.c_str());
@@ -234,6 +244,57 @@ int main() {
               "worksheet written back: grade and comment changed, the rest the same");
     }
     check(csvSafe("a,b\"c") == "a;b'c", "csv-safe text");
+
+    // ---- hint markers: silence at the start, a jump into a loud passage, silence at the end ----
+    {
+        const double fs = 48000;
+        Audio a; a.sampleRate = fs; a.ch.assign(2, std::vector<float>());
+        auto add = [&](double sec, double dbfs) {
+            const Audio t = sine(fs, sec, dbfs);
+            for (int c = 0; c < 2; ++c) a.ch[(size_t)c].insert(a.ch[(size_t)c].end(), t.ch[(size_t)c].begin(), t.ch[(size_t)c].end());
+        };
+        add(2.0, -200);   // silence (a tone at -200 dBFS is zero)
+        add(10.0, -23.7); // about -23 LUFS
+        add(6.0, -10.0);  // 13 LU louder
+        add(1.0, -200);
+        Report r = analyze(a);
+        Preset p = Preset::builtIn()[0];
+        int id = 1;
+        auto ms = autoMarkers(r, p, id);
+        bool head = false, tail = false, jump = false, loud = false;
+        for (auto& m : ms) {
+            if (m.text.rfind("Silence at the start: 2.0", 0) == 0) head = true;
+            if (m.text.rfind("Silence at the end: 1.0", 0) == 0) tail = true;
+            if (m.text.rfind("Loudness jump +1", 0) == 0 && m.time > 10.5 && m.time < 13.0) jump = true;
+            if (m.text.rfind("Loud passage", 0) == 0 && m.time > 11.0 && m.time < 14.0) loud = true;
+        }
+        std::printf("   head %.2f s, tail %.2f s\n", r.headSilenceSec, r.tailSilenceSec);
+        check(head && tail, "hint markers: silence at the start and at the end");
+        check(jump && loud, "hint markers: the jump into the loud passage, and the passage");
+    }
+
+    // ---- batch renaming ----
+    {
+        using T = RenameRule::Type;
+        auto rule = [](T t, int n = 0, std::string a = "", std::string b = "") { RenameRule r; r.type = t; r.count = n; r.text = a; r.with = b; return r; };
+        RenameInput a { "Lena Huber_106181_assignsubmission_file_Mix_final_v3", ".wav", "Huber", "Lena", "106181", "2026-12-07", "Abgabe 3" };
+        check(applyRules({ rule(T::RemoveMoodle) }, a, 0) == "Mix_final_v3", "rename: Moodle's name and ID removed");
+        check(applyRules({ rule(T::RemoveMoodle), rule(T::TrimEnd, 9) }, a, 0) == "Mix", "rename: cut at the end");
+        RenameInput u { "\xc3\x9c" "bung_M\xc3\xbc" "ller", ".wav" };
+        check(applyRules({ rule(T::TrimStart, 6) }, u, 0) == "M\xc3\xbc" "ller", "rename: umlauts count as one character");
+        check(applyRules({ rule(T::Replace, 0, "_FINAL", "") }, { "Mix_final_FINAL", ".wav" }, 0) == "Mix", "rename: replace ignores case");
+        RenameRule w = rule(T::Replace, 0, "v*", "");
+        w.wildcards = true;
+        check(applyRules({ w }, { "Mixv12", ".wav" }, 0) == "Mix", "rename: wildcard");
+        RenameRule n = rule(T::Number, 1); n.text = "_"; n.digits = 2;
+        check(applyRules({ n }, { "Mix", ".wav" }, 4) == "05_Mix", "rename: numbering from 1 in list order");
+        check(applyRules({ rule(T::RemoveMoodle), rule(T::Schema, 0, "{last}_{first}_{name}") }, a, 0) == "Huber_Lena_Mix_final_v3", "rename: schema from building blocks");
+        check(applyRules({ rule(T::Schema, 0, "{last}_{first}_{name}") }, { "Mix", ".wav" }, 0) == "Mix", "rename: empty blocks leave no doubled separators");
+        check(applyRules({ rule(T::Suffix, 0, ": final?") }, { "Mix", ".wav" }, 0) == "Mix_ final_", "rename: characters a file name cannot have");
+        auto plan = planRenames({ rule(T::TrimEnd, 3) }, { { "MixA_v1", ".wav" }, { "MixA_v2", ".wav" }, { "Ab", ".wav" } }, { "mixa.aif" });
+        check(plan[0].to == "MixA.wav" && plan[1].to == "MixA_2.wav" && plan[1].collision && plan[2].to == "Ab.wav" && plan[2].empty,
+              "rename: same names get a counter, an empty result keeps the old name");
+    }
 
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);
     return failures ? 1 : 0;

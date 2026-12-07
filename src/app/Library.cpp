@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 #include <thread>
+#include <set>
 
 namespace mark {
 
@@ -411,6 +412,9 @@ void Library::add(const juce::Array<juce::File>& dropped) {
         // the student from Moodle's folder or file name
         std::vector<std::string> pathParts;
         for (juce::File p = f; p.getParentDirectory() != p; p = p.getParentDirectory()) pathParts.insert(pathParts.begin(), p.getFileName().toStdString());
+        // renamed by MARK earlier? The folder's rename log knows the name Moodle gave it (the student is in there)
+        const juce::String was = originalName(f);
+        if (was.isNotEmpty()) pathParts.back() = was.toStdString();
         it->moodle = parseMoodlePath(pathParts);
         if (it->moodle.ok) splitName(it->moodle.fullName, it->firstName, it->lastName);
         Item& ref = *it;
@@ -581,6 +585,7 @@ struct Library::SpeechJob final : juce::ThreadPoolJob {
 };
 
 void Library::startSpeech(Item& it) {
+    if (it.removed) return;
     if (preset < 0 || !presetList[(size_t)preset].meCheck) return;
     if (it.state != Item::State::Ready || it.report.me.done || it.meRunning) return;
     if (!speechAvailable()) { it.report.me.error = "This build of MARK has no voice search."; apply(it); return; }
@@ -600,6 +605,192 @@ void Library::startSpeechSearch() {
     // the selected file first
     if (auto* c = current()) startSpeech(*c);
     for (auto& it : items) startSpeech(*it);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// batch renaming (before the analysis). The files themselves are renamed; every folder keeps a small log
+// (.MARK_renamed.json: original name -> current name), so the student from Moodle's original name stays known
+// and the last batch can be undone.
+
+static juce::File renameLogOf(const juce::File& folder) { return folder.getChildFile(".MARK_renamed.json"); }
+
+juce::String Library::originalName(const juce::File& f) {
+    const auto log = juce::JSON::parse(renameLogOf(f.getParentDirectory()));
+    if (auto* a = log["files"].getArray())
+        for (auto& e : *a) if (e["now"].toString() == f.getFileName()) return e["original"].toString();
+    return {};
+}
+
+static void logRename(const juce::File& from, const juce::File& to) {
+    const auto logFile = renameLogOf(to.getParentDirectory());
+    auto log = juce::JSON::parse(logFile);
+    if (!log.isObject()) log = juce::var(new juce::DynamicObject());
+    juce::Array<juce::var> files;
+    if (auto* a = log["files"].getArray()) files = *a;
+    // a file renamed again keeps its very first name
+    juce::String original = from.getFileName();
+    for (int i = files.size(); --i >= 0;)
+        if (files[i]["now"].toString() == from.getFileName()) { original = files[i]["original"].toString(); files.remove(i); }
+    if (original != to.getFileName()) {
+        auto* e = new juce::DynamicObject();
+        e->setProperty("original", original);
+        e->setProperty("now", to.getFileName());
+        files.add(juce::var(e));
+    }
+    log.getDynamicObject()->setProperty("files", files);
+    logFile.replaceWithText(juce::JSON::toString(log));
+}
+
+std::vector<RenameInput> Library::renameInputs(const std::vector<int>& idx) const {
+    std::vector<RenameInput> out;
+    for (int i : idx) {
+        const Item& it = *items[(size_t)i];
+        RenameInput in;
+        juce::String setName;
+        if (!it.parts.isEmpty() && channelOfName(it.file.getFileNameWithoutExtension(), setName) >= 0) in.name = setName.toStdString();
+        else { in.name = it.file.getFileNameWithoutExtension().toStdString(); in.ext = it.file.getFileExtension().toStdString(); }
+        in.last = it.lastName; in.first = it.firstName; in.id = it.moodle.id;
+        in.date = it.file.getLastModificationTime().formatted("%Y-%m-%d").toStdString();
+        in.folder = it.file.getParentDirectory().getFileName().toStdString();
+        out.push_back(in);
+    }
+    return out;
+}
+
+// the plan for these files, unique in each folder (other files there keep their names and count as taken)
+std::vector<RenamePlan> Library::planRename(const std::vector<int>& idxIn, const std::vector<RenameRule>& rules) const {
+    std::vector<int> idx;   // (indices that are no longer in the list are left out)
+    for (int i : idxIn) if (i >= 0 && i < size()) idx.push_back(i);
+    std::vector<RenamePlan> out(idx.size());
+    std::map<juce::String, std::vector<size_t>> byFolder;
+    for (size_t k = 0; k < idx.size(); ++k) byFolder[items[(size_t)idx[k]]->file.getParentDirectory().getFullPathName()].push_back(k);
+    const auto ins = renameInputs(idx);
+    for (auto& [folder, ks] : byFolder) {
+        std::vector<RenameInput> in;
+        std::vector<int> order;   // numbering runs over the whole list, not per folder
+        std::set<juce::String> mine;
+        for (size_t k : ks) {
+            in.push_back(ins[k]);
+            order.push_back((int)k);
+            const Item& it = *items[(size_t)idx[k]];
+            mine.insert(it.file.getFileName().toLowerCase());
+            for (auto& p : it.parts) if (p != juce::File()) mine.insert(p.getFileName().toLowerCase());
+        }
+        std::vector<std::string> taken;
+        for (auto& f : juce::File(folder).findChildFiles(juce::File::findFiles, false))
+            if (!mine.count(f.getFileName().toLowerCase())) taken.push_back(f.getFileName().toLowerCase().toStdString());
+        const auto plans = planRenames(rules, in, taken, order);
+        for (size_t j = 0; j < ks.size(); ++j) {
+            out[ks[j]] = plans[j];
+            const Item& it = *items[(size_t)idx[ks[j]]];
+            for (auto& p : it.parts) if (p != juce::File()) ++out[ks[j]].parts;
+        }
+    }
+    return out;
+}
+
+// moves files in two steps (to a temporary name, then to the new one), so that A->B and B->C in one batch work;
+// on any error everything done so far goes back
+static bool moveAll(const std::vector<std::pair<juce::File, juce::File>>& moves, juce::StringArray& errors) {
+    std::vector<std::pair<juce::File, juce::File>> done;
+    std::vector<juce::File> tmp;
+    for (auto& [from, to] : moves) {
+        const auto t = from.getSiblingFile(from.getFileName() + ".markrename");
+        if (!from.moveFileTo(t)) { errors.add("Cannot rename " + from.getFileName() + " (open elsewhere, or no permission)"); break; }
+        tmp.push_back(t); done.push_back({ from, to });
+    }
+    if (done.size() == moves.size()) {
+        for (size_t i = 0; i < moves.size(); ++i)
+            if (!tmp[i].moveFileTo(moves[i].second)) { errors.add("Cannot name " + moves[i].second.getFileName()); break; }
+            else tmp[i] = moves[i].second;
+    }
+    if (errors.isEmpty()) return true;
+    for (size_t i = 0; i < tmp.size(); ++i) tmp[i].moveFileTo(done[i].first);   // back to the old names
+    return false;
+}
+
+int Library::renameItems(const std::vector<int>& idxIn, const std::vector<RenameRule>& rules, juce::StringArray& errors) {
+    std::vector<int> idx;
+    for (int i : idxIn) if (i >= 0 && i < size()) idx.push_back(i);
+    const auto plans = planRename(idx, rules);
+    std::vector<std::pair<juce::File, juce::File>> moves;
+    struct Change { Item* it; juce::File file; juce::Array<juce::File> parts; juce::File oldReview; };
+    std::vector<Change> changes;
+    for (size_t k = 0; k < idx.size(); ++k) {
+        if (!plans[k].changed) continue;
+        Item& it = *items[(size_t)idx[k]];
+        Change c { &it, it.file, it.parts, reviewFileFor(it) };
+        const juce::String to = juce::String::fromUTF8(plans[k].to.c_str());
+        if (it.parts.isEmpty()) {
+            c.file = it.file.getSiblingFile(to);
+            moves.push_back({ it.file, c.file });
+        } else {   // split mono: every part keeps its channel ending (".L.wav" ...)
+            juce::String setName;
+            channelOfName(it.file.getFileNameWithoutExtension(), setName);
+            for (int p = 0; p < it.parts.size(); ++p) {
+                const juce::File part = it.parts[p];
+                if (part == juce::File()) continue;
+                const juce::File np = part.getSiblingFile(to + part.getFileName().substring(setName.length()));
+                moves.push_back({ part, np });
+                c.parts.set(p, np);
+                if (part == it.file) c.file = np;
+            }
+        }
+        changes.push_back(c);
+    }
+    if (moves.empty() || !moveAll(moves, errors)) return 0;
+    for (auto& [from, to] : moves) logRename(from, to);
+    lastRename = moves;
+    for (auto& c : changes) {
+        c.it->file = c.file; c.it->parts = c.parts;
+        const auto nr = reviewFileFor(*c.it);   // the saved review follows the file
+        if (c.oldReview.existsAsFile() && c.oldReview != nr) c.oldReview.moveFileTo(nr);
+        // still being read under the old name: read it again under the new one
+        if (c.it->state != Item::State::Ready) { c.it->state = Item::State::Analysing; pool.addJob(new Job(*this, *c.it, true, c.it == current()), true); }
+    }
+    if (onChange) onChange();
+    return (int)moves.size();
+}
+
+int Library::undoRename(juce::StringArray& errors) {
+    if (lastRename.empty()) return 0;
+    std::vector<std::pair<juce::File, juce::File>> back;
+    for (auto& [from, to] : lastRename) back.push_back({ to, from });
+    std::vector<std::pair<Item*, juce::File>> oldReviews;
+    for (auto& it : items) oldReviews.push_back({ it.get(), reviewFileFor(*it) });
+    if (!moveAll(back, errors)) return 0;
+    for (auto& [from, to] : back) logRename(from, to);
+    for (auto& it : items) {
+        for (auto& [now, was] : back) {
+            if (it->file == now) it->file = was;
+            for (int p = 0; p < it->parts.size(); ++p) if (it->parts[p] == now) it->parts.set(p, was);
+        }
+    }
+    for (auto& [it, rf] : oldReviews) { const auto nr = reviewFileFor(*it); if (rf.existsAsFile() && rf != nr) rf.moveFileTo(nr); }
+    const int n = (int)back.size();
+    lastRename.clear();
+    if (onChange) onChange();
+    return n;
+}
+
+void Library::remove(std::vector<int> idx) {
+    std::sort(idx.begin(), idx.end());
+    idx.erase(std::unique(idx.begin(), idx.end()), idx.end());
+    Item* cur = current();
+    saveDirtyReviews();
+    for (int k = (int)idx.size(); --k >= 0;) {
+        const int i = idx[(size_t)k];
+        if (i < 0 || i >= size()) continue;
+        items[(size_t)i]->removed = true;
+        items[(size_t)i]->audio.reset();
+        removedItems.push_back(std::move(items[(size_t)i]));
+        items.erase(items.begin() + i);
+    }
+    // the selection: the same file if it is still there, else the one now in the place of the first removed
+    sel = -1;
+    for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
+    if (sel < 0 && size() > 0) select(juce::jlimit(0, size() - 1, idx.empty() ? 0 : idx.front()));
+    if (onChange) onChange();
 }
 
 void Library::setDolbyProgramme(int i, int programme) {

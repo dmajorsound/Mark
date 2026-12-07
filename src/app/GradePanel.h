@@ -47,6 +47,8 @@ private:
         juce::TextEditor late;
         juce::TextButton waive { "Waive" };
         SpellEditor comment;
+        juce::TextButton fixTypos { "Fix typos" };   // autocorrect the feedback text (Cmd+Z takes it back)
+        juce::String fixNote;                        // "4 corrections" for a moment
         juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel;
         std::vector<juce::Rectangle<int>> critRows;
     };

@@ -24,25 +24,48 @@ void Player::setAudio(std::shared_ptr<const Audio> a) {
     audio = std::move(a);
     manualPos = keep;
     if (!audio || audio->length() == 0) { audio.reset(); buffer.setSize(0, 0); return; }
-    // a mono file plays on both sides; 5.1 plays on six outputs (L R C LFE Ls Rs) when the device has them,
-    // else as the ITU stereo downmix (centre and surrounds -3 dB, LFE left out)
+    build();
+}
+
+void Player::setStereoDownmix(bool on) {
+    if (on == forceStereo) return;
+    forceStereo = on;
+    if (!audio) return;
+    const double pos = transport.getCurrentPosition();
+    const bool was = transport.isPlaying();
+    transport.stop();
+    transport.setSource(nullptr);
+    source.reset();
+    build();
+    transport.setPosition(pos);
+    if (was) transport.start();
+}
+
+// a mono file plays on both sides; 5.1 plays on six outputs (L R C LFE Ls Rs) when the device has them and the
+// stereo downmix is not wanted, else as the ITU stereo downmix (centre and surrounds -3 dB, LFE left out).
+// 7.1 (L R C LFE Lss Rss Lrs Rrs) and 4.0 (L R C S) fold the same way; other layouts play their first two channels.
+void Player::build() {
     const int nc = audio->channels(), n = (int)audio->length();
     int deviceOuts = 2;
     if (device) if (auto* d = dm.getCurrentAudioDevice()) deviceOuts = d->getActiveOutputChannels().countNumberOfSetBits();
-    if (nc == 6 && deviceOuts < 6) {
+    const bool fold = nc > 2 && (forceStereo || deviceOuts < nc);
+    const auto& a = audio->ch;
+    if (fold) {
         buffer.setSize(2, n, false, false, false);
         const float k = 0.70710678f;
-        const auto& a = audio->ch;
         float* L = buffer.getWritePointer(0); float* R = buffer.getWritePointer(1);
         for (int i = 0; i < n; ++i) {
-            L[i] = a[0][(size_t)i] + k * a[2][(size_t)i] + k * a[4][(size_t)i];
-            R[i] = a[1][(size_t)i] + k * a[2][(size_t)i] + k * a[5][(size_t)i];
+            const size_t j = (size_t)i;
+            if (nc == 6) { L[i] = a[0][j] + k * a[2][j] + k * a[4][j]; R[i] = a[1][j] + k * a[2][j] + k * a[5][j]; }
+            else if (nc == 8) { L[i] = a[0][j] + k * (a[2][j] + a[4][j] + a[6][j]); R[i] = a[1][j] + k * (a[2][j] + a[5][j] + a[7][j]); }
+            else if (nc == 4) { L[i] = a[0][j] + k * a[2][j] + 0.5f * a[3][j]; R[i] = a[1][j] + k * a[2][j] + 0.5f * a[3][j]; }
+            else { L[i] = a[0][j]; R[i] = a[1][j]; }
         }
         downmixing = true;
     } else {
         const int outCh = nc == 1 ? 2 : nc;
         buffer.setSize(outCh, n, false, false, false);
-        for (int c = 0; c < outCh; ++c) buffer.copyFrom(c, 0, audio->ch[(size_t)(nc == 1 ? 0 : c)].data(), n);
+        for (int c = 0; c < outCh; ++c) buffer.copyFrom(c, 0, a[(size_t)(nc == 1 ? 0 : c)].data(), n);
         downmixing = false;
     }
     const int outCh = buffer.getNumChannels();

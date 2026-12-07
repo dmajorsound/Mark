@@ -15,6 +15,7 @@ struct ReelClip {
     VideoInfo info;
     double at = 0.0;          // where the clip starts on the file's time line (seconds from the first sample)
     bool byTimecode = false;  // placed by its source timecode (else by hand / one after the other)
+    bool locked = false;      // cannot be dragged (right-click: Lock / Unlock)
     juce::String error;
 };
 
@@ -45,6 +46,8 @@ public:
     std::function<double()> getTime;            // the playhead (file seconds)
     std::function<void(double)> onSeek;
     std::function<void()> onReelChanged;        // clips added, moved or removed: save the review
+    std::function<void(bool)> onShareChanged;   // "Same picture for all files" switched
+    void setShared(bool on) { shareBtn.setToggleState(on, juce::dontSendNotification); }
     void addFiles(const juce::StringArray& paths);
     void chooseFiles();
     // for the snapshot test: render the frame at t now (blocking)
@@ -66,12 +69,13 @@ private:
     int clipUnder(juce::Point<int>) const;
     void changed();
     void request(double t);
+    void askTimecode(int clip);   // "Start at timecode ..."
 
     struct Server;
     std::unique_ptr<Server> server;
     std::shared_ptr<Reel> reel;
     double length = 0.0, tc0 = 0.0, fps = 25.0;
-    juce::TextButton addBtn { "Add clips ..." }, minus { "-1 fr" }, plus { "+1 fr" };
+    juce::TextButton addBtn { "Add clips ..." }, minus { "-1 fr" }, plus { "+1 fr" }, shareBtn { "Same picture for all files" };
     juce::Image frame; juce::String frameClip; double frameTime = -1.0;
     int dragClip = -1; double dragFrom = 0.0, dragAt0 = 0.0; bool scrubbing = false;
     double lastShown = -1.0;

@@ -1,4 +1,5 @@
 #include "Feedback.h"
+#include <cstring>
 #include "Export.h"
 #include "Theme.h"
 #include <cmath>
@@ -108,10 +109,16 @@ static juce::String qcText(Verdict v, bool de) {
     return de ? "Bitte korrigieren" : "Please correct";
 }
 
-juce::String feedbackFileName(const Item& it, const juce::String& lang) {
-    juce::String n = it.moodle.ok && !it.lastName.empty() ? u(it.lastName) + "_" + u(it.firstName) : it.file.getFileNameWithoutExtension();
-    n = n.replaceCharacters(" /\\:", "____");
-    return (lang == "de" ? "Feedback_" : "Feedback_") + n + ".html";
+// "<the submitted file's name>_feedback.html" (Bernd's wish, 2026-12-07); in a Moodle folder the name has
+// Moodle's own prefix already taken off (that is the folder's name)
+juce::String feedbackFileName(const Item& it, const juce::String&, bool oneFolder) {
+    juce::String n = it.file.getFileNameWithoutExtension();
+    // all sheets in one folder: the student in front, so two "Mix.wav" do not land on the same name
+    if (oneFolder && it.moodle.ok && !it.lastName.empty() && !n.containsIgnoreCase(u(it.lastName)))
+        n = (u(it.lastName) + "_" + u(it.firstName)).replaceCharacters(" ", "_") + "_" + n;
+    if (it.moodle.ok && n.startsWith(u(it.moodle.prefix))) n = n.substring(u(it.moodle.prefix).length());
+    n = n.replaceCharacters("/\\:", "___");
+    return n + "_feedback.html";
 }
 
 juce::String feedbackHtml(const Item& it, const Preset& p, const FeedbackInfo& info) {
@@ -200,8 +207,8 @@ juce::String feedbackHtml(const Item& it, const Preset& p, const FeedbackInfo& i
     }
     h << "<p style=\"margin-top:22px\">" << (de ? "Die Marker kannst du in REAPER importieren: View &rsaquo; Region/Marker Manager &rsaquo; Import (die CSV-Datei im selben Ordner)."
                                                : "You can import the markers in REAPER: View &rsaquo; Region/Marker Manager &rsaquo; Import (the CSV file in the same folder).") << "</p>\n";
-    h << "<footer>" << (info.teacher.isNotEmpty() ? esc(info.teacher) + " &middot; " : juce::String()) << juce::Time::getCurrentTime().formatted("%d.%m.%Y")
-      << " &middot; MARK " << MARK_VERSION_STRING << "</footer>\n</body></html>\n";
+    // only when it was written (Bernd's wish: no program name in the student's sheet)
+    h << "<footer>" << juce::Time::getCurrentTime().formatted("%d.%m.%Y, %H:%M") << "</footer>\n</body></html>\n";
     return h;
 }
 
@@ -233,8 +240,16 @@ juce::String moodleComment(const Item& it, const Preset& p, const FeedbackInfo& 
 MoodleExportResult exportForMoodle(Library& lib, const FeedbackInfo& info, const juce::File& parent) {
     MoodleExportResult r;
     const Preset& p = lib.presets()[(size_t)lib.presetIndex()];
-    const juce::String name = lib.hasWorksheet() ? lib.worksheetFile().getFileNameWithoutExtension() : juce::String("Exercise");
-    r.folder = parent.getChildFile("MARK Export " + name + " " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H.%M"));
+    // the exercise's name: from Moodle's worksheet ("Grades-<course>-<assignment>-<id>.csv": the prefix and the id go),
+    // else the preset's. The folder: "<exercise>_feedback" (a second export the same day: "... 2")
+    juce::String name = lib.hasWorksheet() ? lib.worksheetFile().getFileNameWithoutExtension() : u(p.name);
+    for (const char* pre : { "Grades-", "Bewertungen-", "Bewertung-" })
+        if (name.startsWithIgnoreCase(pre)) name = name.substring((int)std::strlen(pre));
+    if (const int d = name.lastIndexOfChar('-'); d > 0 && name.substring(d + 1).containsOnly("0123456789")) name = name.substring(0, d);
+    name = name.replaceCharacters("/\\:*?\"<>|", "_________").trim();
+    if (name.isEmpty()) name = "Exercise";
+    r.folder = parent.getChildFile(name + "_feedback");
+    for (int k = 2; r.folder.exists(); ++k) r.folder = parent.getChildFile(name + "_feedback " + juce::String(k));
     r.folder.createDirectory();
 
     // 1. the feedback files, one folder per student with Moodle's folder name, zipped

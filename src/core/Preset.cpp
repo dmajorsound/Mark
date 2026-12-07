@@ -110,8 +110,13 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
         } else add("data", "Dolby E", v, Status::Info, hint);
     } else if (r.dataPair >= 0) {
         const std::string what = r.dataType == 28 ? "Dolby E" : r.dataType == 1 ? "AC-3" : "SMPTE 337 data (type " + std::to_string(r.dataType) + ")";
-        add("data", "Encoded stream", what + " in ch " + std::to_string(r.dataPair * 2 + 1) + "/" + std::to_string(r.dataPair * 2 + 2) + ", " + std::to_string(r.dataBits) + " bit",
-            Status::Info, "Encoded data, not sound: loudness and peaks of this pair are not meaningful until it is decoded.");
+        // a Dolby E stream that could not be decoded says why (FFmpeg missing, frames unreadable ...)
+        const bool failed = r.dataType == 28 && !r.dolbyE.error.empty();
+        add("data", "Encoded stream", what + " in ch " + std::to_string(r.dataPair * 2 + 1) + "/" + std::to_string(r.dataPair * 2 + 2) + ", " + std::to_string(r.dataBits) + " bit"
+                + (failed ? ", not decoded" : ""),
+            failed ? Status::Warn : Status::Info,
+            failed ? "Dolby E could not be decoded: " + r.dolbyE.error + " Loudness and peaks of this pair are not meaningful."
+                   : "Encoded data, not sound: loudness and peaks of this pair are not meaningful until it is decoded.");
         if (r.channels <= 2) return out;   // the whole file is the stream: no sound to measure
     }
 

@@ -22,6 +22,9 @@ public:
     double length() const;
     juce::AudioDeviceManager& devices() { return dm; }
     bool isDownmixing() const { return downmixing; }   // 5.1 heard as the stereo downmix
+    // always the stereo downmix for more than two channels (headphones), also on a device with 6 or more outputs
+    void setStereoDownmix(bool on);
+    bool stereoDownmix() const { return forceStereo; }
 private:
     juce::AudioDeviceManager dm;
     juce::AudioSourcePlayer out;
@@ -30,7 +33,8 @@ private:
     juce::AudioBuffer<float> buffer;
     std::shared_ptr<const Audio> audio;
     double manualPos = 0.0;   // (no device: the position is kept here)
-    bool device = false, downmixing = false;
+    bool device = false, downmixing = false, forceStereo = false;
+    void build();   // the play buffer from the audio (as is, or downmixed)
 };
 
 } // namespace mark

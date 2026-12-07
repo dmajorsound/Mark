@@ -122,14 +122,16 @@ int main(int argc, char** argv) {
                 for (auto& c : a.ch) c[i + (size_t)(fs * 10)] += 0.5f * sp48[i];
             auto r = runMeCheck(a, m, [](double p, const std::string& w) { std::printf("   %3.0f%% %s\n", p * 100, w.c_str()); });
             std::printf("   done %d, %d regions, %.1f s voice, error '%s'\n", r.done, r.regions, r.voiceSeconds, r.error.c_str());
-            int words = 0;
+            int words = 0, sung = 0;
             for (auto& h : r.hits) {
-                std::printf("   %.2f-%.2f s  %s  %d words  p %.2f  %.1f dB  [%s] %s\n", h.t0, h.t1,
-                            h.kind == SpeechHit::Kind::Words ? "WORDS" : h.kind == SpeechHit::Kind::Walla ? "walla" : "singing",
-                            h.words, h.confidence, h.vocalDb, h.language.c_str(), h.text.c_str());
+                std::printf("   %.2f-%.2f s  %s%s  %d words  p %.2f  %.1f dB  held %.2f  [%s] %s\n", h.t0, h.t1,
+                            h.kind == SpeechHit::Kind::Words ? "WORDS" : h.kind == SpeechHit::Kind::Walla ? "walla" : "singing", h.maybeSung ? " (maybe sung)" : "",
+                            h.words, h.confidence, h.vocalDb, h.heldShare, h.language.c_str(), h.text.c_str());
                 if (h.kind == SpeechHit::Kind::Words && h.t0 > 9.0 && h.t0 < 22.0) ++words;
+                if (h.kind == SpeechHit::Kind::Singing) ++sung;
             }
             check(r.done && words > 0, "speech under music found and understood");
+            check(sung == 0, "speech is never taken for singing");
 
             Audio quiet; quiet.sampleRate = fs; quiet.ch.assign(2, music(n, fs, 2));
             auto q = runMeCheck(quiet, m);

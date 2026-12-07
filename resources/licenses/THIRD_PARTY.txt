@@ -12,7 +12,7 @@ M&E voice search (all offline):
   Whisper small model (MIT, OpenAI) - downloaded on first use into the data folder.
   demucs.cpp (MIT) - https://github.com/sevagh/demucs.cpp; Demucs htdemucs_ft vocals weights (MIT, Meta) -
   downloaded on first use. The separated voice is used only for the analysis.
-  Eigen 3.4 (MPL 2.0) - https://eigen.tuxfamily.org (source: https://github.com/eigen-mirror/eigen, tag 3.4.0).
+  Eigen (MPL 2.0) - https://eigen.tuxfamily.org (source: https://github.com/eigen-mirror/eigen, commit dd8c71e6).
 
 Fonts: Mulish and Red Hat Mono - SIL Open Font License (resources/fonts/OFL-*.txt).
 JUCE - https://juce.com.

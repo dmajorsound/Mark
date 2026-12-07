@@ -46,7 +46,7 @@ else()
 endif()
 
 # ---- speech: the M&E voice search (Silero VAD + Whisper via whisper.cpp, Demucs via demucs.cpp; all MIT) ----
-# -DWHISPER_SRC=<whisper.cpp v1.9.6> -DDEMUCS_SRC=<demucs.cpp> -DEIGEN_SRC=<Eigen 3.4> (source folders, see the
+# -DWHISPER_SRC=<whisper.cpp v1.9.6> -DDEMUCS_SRC=<demucs.cpp> -DEIGEN_SRC=<Eigen, commit dd8c71e6> (source folders, see the
 # GitHub build). Without them MARK builds, the M&E check then says that it cannot search.
 set(WHISPER_SRC "" CACHE PATH "whisper.cpp source (optional)")
 set(DEMUCS_SRC "" CACHE PATH "demucs.cpp source (optional)")

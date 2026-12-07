@@ -242,11 +242,19 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
             if (text.size() > 120) text = text.substr(0, 117) + "...";
             h.words = countWords(text);
             h.confidence = pn ? psum / pn : 0.0;
-            if (sp.singing >= kSingingShare || (notes > 0 && notes * 2 >= nseg)) h.kind = SpeechHit::Kind::Singing;
-            else if (h.words >= 2 && h.confidence >= 0.45) {
+            h.heldShare = sp.singing;
+            // Singing is left alone - but missing dialogue is worse than one song too many. So:
+            //  - Whisper itself heard music notes (it writes "♪" for singing)          -> singing
+            //  - held notes and no clear words                                         -> singing
+            //  - clear words, even with held notes                                     -> words ("maybe sung": listen)
+            const bool wordsClear = h.words >= 2 && h.confidence >= 0.45;
+            if (notes > 0 && notes * 2 >= nseg) h.kind = SpeechHit::Kind::Singing;
+            else if (wordsClear) {
                 h.kind = SpeechHit::Kind::Words; h.text = text;
+                h.maybeSung = sp.singing >= kSingingShare;
                 if (first >= 0) { h.t0 = std::max(r.t0 - 0.3, first); h.t1 = std::max(h.t0 + 0.2, last); }
-            } else h.kind = SpeechHit::Kind::Walla;
+            } else if (sp.singing >= kSingingShare) h.kind = SpeechHit::Kind::Singing;
+            else h.kind = SpeechHit::Kind::Walla;
             res.hits.push_back(h);
         }
     }

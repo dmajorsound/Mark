@@ -19,6 +19,8 @@ struct SpeechHit {
     int words = 0;                 // understood words
     double confidence = 0.0;       // Whisper's mean token probability 0..1
     double vocalDb = -120.0;       // level of the separated voice (RMS dBFS)
+    double heldShare = 0.0;        // sustainedPitchShare of the voice (singing holds notes)
+    bool maybeSung = false;        // understood words, but the voice holds notes like singing: listen
     std::string language;          // "de", "en" ... (Whisper's guess)
 };
 

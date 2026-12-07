@@ -48,7 +48,8 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
             if (st == Status::Pass) continue;
             Marker m; m.automatic = true; m.time = h.t0; m.end = h.t1; m.status = st; m.check = "me";
             m.value = h.confidence;
-            m.text = h.kind == SpeechHit::Kind::Words ? "Speech: \"" + h.text + "\"" : std::string("Voices (walla, no clear words)");
+            m.text = h.kind == SpeechHit::Kind::Words ? std::string(h.maybeSung ? "Speech or singing: \"" : "Speech: \"") + h.text + "\""
+                                                      : std::string("Voices (walla, no clear words)");
             out.push_back(m);
         }
     for (double t : r.dolbyE.badTimes) {

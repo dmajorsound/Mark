@@ -700,6 +700,7 @@ void Library::saveReview(Item& it) {
             ho->setProperty("t0", h.t0); ho->setProperty("t1", h.t1); ho->setProperty("kind", (int)h.kind);
             ho->setProperty("text", juce::String::fromUTF8(h.text.c_str())); ho->setProperty("words", h.words);
             ho->setProperty("confidence", h.confidence); ho->setProperty("vocalDb", h.vocalDb); ho->setProperty("language", juce::String(h.language));
+            ho->setProperty("heldShare", h.heldShare); ho->setProperty("maybeSung", h.maybeSung);
             hs.add(juce::var(ho));
         }
         me->setProperty("hits", hs);
@@ -750,6 +751,7 @@ void Library::loadReview(Item& it) {
                 SpeechHit x; x.t0 = (double)h["t0"]; x.t1 = (double)h["t1"]; x.kind = (SpeechHit::Kind)(int)h["kind"];
                 x.text = h["text"].toString().toStdString(); x.words = (int)h["words"]; x.confidence = (double)h["confidence"];
                 x.vocalDb = (double)h["vocalDb"]; x.language = h["language"].toString().toStdString();
+                x.heldShare = (double)h["heldShare"]; x.maybeSung = (bool)h["maybeSung"];
                 r.hits.push_back(x);
             }
         it.report.me = r;

@@ -1,39 +1,65 @@
 #!/usr/bin/env python3
-# Draws the background of MARK's disk image window (installer/mac_dmg/background.png and @2x), like Ahh's.
+"""Draws the macOS disk image background of MARK in the design of the other dmajorsound installers (Ahh 1.1.1).
+
+    python3 tools/make_dmg_background.py <Ahh background@2x.png>
+
+The base is Ahh's window background (1280 x 840: step badges, dividers, dmajorsound logo top right). The script
+clears Ahh's name, subtitle, step texts and footer and writes MARK's in the same places and sizes, then pastes
+MARK's icon. Writes installer/mac_dmg/background@2x.png and background.png (640 x 420).
+Fonts: IBM Plex Sans Regular (installer/mac_dmg/fonts) and Bold (title), SIL Open Font License.
+Needs Pillow.
+"""
+import os, sys
 from PIL import Image, ImageDraw, ImageFont
-import os
-R = os.path.join(os.path.dirname(__file__), "..")
-F = os.path.join(R, "resources/fonts/")
-icon = Image.open(os.path.join(R, "resources/MARK_icon.png")).convert("RGBA")
-logo = Image.open(os.path.join(R, "resources/dm_logo.png")).convert("RGBA")
-def bg(s):
-    W, H = 640 * s, 420 * s
-    im = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(im)
-    f = lambda n, w=400: ImageFont.truetype(F + f"Mulish-{w}.ttf", n * s)
-    ic = icon.resize((28 * s, 28 * s), Image.LANCZOS)
-    im.paste(ic, (24 * s, 20 * s), ic)
-    d.text((62 * s, 34 * s), "MARK", font=f(20, 600), fill="#1e2124", anchor="lm")
-    tw = d.textlength("MARK", font=f(20, 600))
-    d.text((62 * s + tw + 12 * s, 35 * s), "QC and feedback for student mixes", font=f(12), fill="#4f555b", anchor="lm")
-    lg = logo.copy(); lg.thumbnail((48 * s, 34 * s), Image.LANCZOS)
-    im.paste(lg, (W - 24 * s - lg.width, 18 * s), lg)
-    d.line((24 * s, 62 * s, W - 24 * s, 62 * s), fill="#d0d4d8", width=s)
-    blue = "#3d7fc4"
-    def num(x, y, n):
-        r = 10 * s; d.ellipse((x - r, y - r, x + r, y + r), fill=blue)
-        d.text((x, y), str(n), font=f(11, 600), fill="white", anchor="mm")
-    num(150 * s, 89 * s, 1); num(330 * s, 89 * s, 2)
-    d.line((420 * s, 90 * s, 420 * s, 220 * s), fill="#d0d4d8", width=s)
-    steps = [(1, ["Double-click Install MARK and click through."]),
-             (2, ["macOS says it can't be opened? Click Done, then double-click",
-                  "Blocked? Open Privacy & Security, scroll down and click Open Anyway."]),
-             (3, ["Double-click Install MARK again and choose Open."])]
-    y = 271 * s
-    for n, lines in steps:
-        num(33 * s, y, n)
-        for i, l in enumerate(lines): d.text((52 * s, y + i * 20 * s), l, font=f(12), fill="#1e2124", anchor="lm")
-        y += (len(lines) * 20 + 5) * s
-    d.text((24 * s, 394 * s), "Quit MARK first. The installer is free and not signed by Apple, so macOS asks once.", font=f(10), fill="#4f555b", anchor="lm")
-    return im
-bg(1).save(os.path.join(R, "installer/mac_dmg/background.png"))
-bg(2).save(os.path.join(R, "installer/mac_dmg/background@2x.png"))
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DMG = os.path.join(HERE, "..", "installer", "mac_dmg")
+REG = os.path.join(DMG, "fonts", "IBMPlexSans-Regular.ttf")
+BOLD = os.path.join(DMG, "fonts", "IBMPlexSans-Bold.ttf")
+ICON = os.path.join(HERE, "..", "resources", "MARK_icon.png")
+WHITE = (255, 255, 255)
+INK = (28, 28, 30)          # title and steps
+GRAY = (85, 85, 88)         # subtitle and footer
+
+TITLE, SUBTITLE = "MARK", "QC and feedback for student mixes"
+STEPS = [  # (text, top of the ink at 2x) - the places of Ahh's lines
+    ("Double-click Install MARK and click through.", 533),
+    ("macOS says it can’t be opened? Click Done, then double-click", 573),
+    ("Blocked? Open Privacy & Security, scroll down and click Open Anyway.", 613),
+    ("Double-click Install MARK again and choose Open.", 661),
+]
+FOOTER = "Quit MARK first. The installer is not signed by Apple, so macOS blocks it the first time – step 2 lets it through."
+
+
+def put(draw, xy, text, font, fill):
+    """Draws text so that its ink starts exactly at xy (left, top)."""
+    b = font.getbbox(text)
+    draw.text((xy[0] - b[0], xy[1] - b[1]), text, font=font, fill=fill)
+    return xy[0] + (b[2] - b[0])
+
+
+def main():
+    base, bold = sys.argv[1], BOLD
+    im = Image.open(base).convert("RGB")
+    d = ImageDraw.Draw(im)
+    d.rectangle([40, 20, 1100, 116], fill=WHITE)       # Ahh's icon, name and subtitle (the logo stays)
+    d.rectangle([100, 520, 1270, 705], fill=WHITE)     # the step texts (the badges stay)
+    d.rectangle([0, 740, 1280, 840], fill=WHITE)       # the footer
+    icon = Image.open(ICON).convert("RGBA").resize((56, 56), Image.LANCZOS)
+    im.paste(icon, (48, 40), icon)
+    right = put(d, (125, 37), TITLE, ImageFont.truetype(bold, 40), INK)
+    sub = ImageFont.truetype(REG, 25.6)
+    # the subtitle sits on the title's baseline, 26 px after it
+    put(d, (right + 26, 53), SUBTITLE, sub, GRAY)
+    step = ImageFont.truetype(REG, 25.7)
+    for text, top in STEPS:
+        b = step.getbbox(text)
+        d.text((106 - b[0], top - step.getbbox("D")[1]), text, font=step, fill=INK)   # same baseline for every line
+    put(d, (48, 780), FOOTER, ImageFont.truetype(REG, 23), GRAY)
+    im.save(os.path.join(DMG, "background@2x.png"), optimize=True)
+    im.resize((640, 420), Image.LANCZOS).save(os.path.join(DMG, "background.png"), optimize=True)
+    print("background@2x.png and background.png written")
+
+
+if __name__ == "__main__":
+    main()

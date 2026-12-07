@@ -2,6 +2,9 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.4.1:
+- Disk image like the other dmajorsound installers: "Blocked? Open Privacy & Security" opens System Settings › Privacy & Security again (0.4.0 opened a web address), and the window has the shared design.
+
 New in 0.4:
 - M&E check (preset "M&E (music & effects, no dialogue)"): MARK searches the whole mix for voices (Silero VAD), separates them from music and effects (Demucs) and listens for understandable words (Whisper small). Every place with speech gets a marker with the timecode and the words it understood. Singing is allowed; walla depends on the strictness (lenient, normal, strict) in the preset. All offline; the speech models (about 550 MB) are downloaded once on the first M&E check.
 

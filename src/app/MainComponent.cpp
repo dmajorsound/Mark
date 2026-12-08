@@ -205,6 +205,24 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     workDivider.onDrag = [this](int dx) { if (dragStartW == 0) dragStartW = workW; workW = dragStartW + dx; resized(); };
     findDivider.onDrag = [this](int dx) { if (dragStartW == 0) dragStartW = findW; findW = dragStartW - dx; resized(); };
     workDivider.onEnd = findDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
+    // the marker list: drag the bar above it to make it taller or lower (the viewer takes the rest)
+    markerDivider.getProperties().set("hint", "Drag to make the marker list taller or lower");
+    addAndMakeVisible(markerDivider);
+    markerDivider.onDrag = [this](int dy) { if (dragStartW == 0) dragStartW = markers.getHeight(); markersH = juce::jlimit(90, 800, dragStartW - dy); resized(); };
+    markerDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
+    // the REAPER project under the player: same time axis and playhead as the viewer; the sound stays the file's
+    project.getTime = [this] { return player.position(); };
+    project.getVisibleStart = [this] { return view.visibleStart(); };
+    project.getVisibleLength = [this] { return view.visibleLength(); };
+    project.getTimeAxis = [this] { const auto a = view.timeAxisX(); const float dx = (float)(view.getX() - project.getX()); return juce::Range<float>(a.getStart() + dx, a.getEnd() + dx); };
+    project.onSeek = [this](double t) { seek(t); };
+    project.onChanged = [this] { if (Item* it = cur()) lib.reviewChanged(*it); };
+    project.onClose = [this] { if (Item* it = cur()) { lib.detachRpp(*it); refreshAll(); resized(); } };
+    addChildComponent(project);
+    projectDivider.getProperties().set("hint", "Drag to make the REAPER project taller or lower");
+    addChildComponent(projectDivider);
+    projectDivider.onDrag = [this](int dy) { if (dragStartW == 0) dragStartW = project.getHeight(); projectH = juce::jlimit(90, 600, dragStartW - dy); resized(); };
+    projectDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
     findings.onProgramme = [this](int p) { lib.setDolbyProgramme(lib.selected(), p); };
     findings.onJumpToMarker = [this](int id) {
@@ -267,6 +285,7 @@ void MainComponent::loadSettings() {
     view.setMode(s->getIntValue("view", 1) == 0 ? Viewer::Mode::Wave : Viewer::Mode::Xray);
     stereoBtn.setToggleState(s->getBoolValue("stereoDownmix", false), juce::dontSendNotification);
     view.setWaveShare((float)s->getDoubleValue("waveShare", -1.0));
+    pictureSnap = s->getIntValue("pictureSnap", 1);   // clip snap in the picture window: frames by default
     if (const auto sp = s->getValue("sharedPicture"); sp.isNotEmpty()) lib.sharedReel = Reel::fromVar(juce::JSON::parse(sp));
     player.setStereoDownmix(stereoBtn.getToggleState());
     view.setColormap(s->getIntValue("colormap", 0));
@@ -282,11 +301,21 @@ void MainComponent::loadSettings() {
     fps = s->getDoubleValue("fps", 25.0);
     {
         std::vector<Preset> ps;
-        if (loadPresets(ps)) lib.setPresets(ps, juce::jlimit(0, (int)ps.size() - 1, s->getIntValue("preset", 0)));
+        if (loadPresets(ps)) {
+            // 0.5.2: points are the standard (5 points, passed from 3). Presets saved before switch over once
+            if (!s->getBoolValue("pointsStandard", false)) {
+                for (auto& p : ps) { p.grading.mode = Grading::Mode::Points; p.grading.pointsMax = 5.0; p.grading.passPoints = 3.0; p.grading.pointsRounding = 0.5; }
+                savePresets(ps);
+            }
+            lib.setPresets(ps, juce::jlimit(0, (int)ps.size() - 1, s->getIntValue("preset", 0)));
+        }
+        s->setValue("pointsStandard", true);
         const juce::var sc = juce::JSON::parse(s->getValue("gradeScale"));
         if (sc.isObject()) lib.setScale(scaleFromVar(sc));
     }
     findW = s->getIntValue("findW", 318);
+    markersH = s->getIntValue("markersH", 200);
+    projectH = s->getIntValue("projectH", 170);
 }
 
 void MainComponent::saveSettings() {
@@ -302,12 +331,15 @@ void MainComponent::saveSettings() {
     s->setValue("mode", studio ? "studio" : "teaching");
     s->setValue("stereoDownmix", stereoBtn.getToggleState());
     s->setValue("waveShare", view.getWaveShare());
+    s->setValue("pictureSnap", pictureSnap);
     s->setValue("sharedPicture", lib.sharedReel ? juce::JSON::toString(lib.sharedReel->toVar(), true) : juce::String());
     s->setValue("defaultTc", lib.defaultTcStart());
     s->setValue("course", course);
     s->setValue("fps", fps);
     s->setValue("gradeScale", juce::JSON::toString(scaleToVar(lib.scale()), true));
     s->setValue("findW", findW);
+    s->setValue("markersH", markersH);
+    s->setValue("projectH", projectH);
     s->saveIfNeeded();
 }
 
@@ -335,6 +367,8 @@ void MainComponent::refreshAll() {
         playerAudio = it->audio;
     } else if (!it && playerAudio) { player.setAudio(nullptr); playerAudio.reset(); }
     view.setItem(it);
+    project.setItem(it, fps);
+    if (project.isVisible() != showsProject()) resized();   // the project panel comes or goes with the file
     view.setTarget(lib.presets()[(size_t)lib.presetIndex()].targetLufs);
     work.refresh();
     findings.refresh();
@@ -396,10 +430,12 @@ void MainComponent::showPage(Page p) {
     tabFinish.setToggleState(p == Page::Finish, juce::dontSendNotification);
     const bool review = p == Page::Review;
     for (juce::Component* c : { (juce::Component*)&view, (juce::Component*)&work, (juce::Component*)&right, (juce::Component*)&markers,
-                                (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&workDivider, (juce::Component*)&findDivider, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
+                                (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&workDivider, (juce::Component*)&findDivider, (juce::Component*)&markerDivider, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
                                 (juce::Component*)&zoomIn, (juce::Component*)&addMarker, (juce::Component*)&ignore,
                                 (juce::Component*)&viewWave, (juce::Component*)&viewXray, (juce::Component*)&pictureBtn, (juce::Component*)&stereoBtn, (juce::Component*)&meters })
         c->setVisible(review);
+    project.setVisible(review && showsProject());
+    projectDivider.setVisible(review && showsProject());
     chooseBtn.setVisible(p == Page::Start);
     modeTeach.setVisible(p == Page::Start);
     modeStudio.setVisible(p == Page::Start);
@@ -456,6 +492,8 @@ void MainComponent::showPicture(bool show) {
         auto& pv = pictureWin->view();
         pv.getTime = [this] { return player.position(); };
         pv.onSeek = [this](double t) { seek(t); };
+        pv.setSnap(pictureSnap);
+        pv.onSnapChanged = [this](int m) { pictureSnap = m; saveSettings(); };
         pv.onReelChanged = [this] {
             if (lib.sharedReel) saveSettings();               // the shared picture is kept in the settings
             else if (auto* it = cur()) lib.reviewChanged(*it);
@@ -843,6 +881,9 @@ void MainComponent::openSettings(int pg) {
         h.setUiScale = [this](float f) { setUiScale(f); };
         h.presetsChanged = [this] { saveSettings(); refreshAll(); };
         h.scaleChanged = [this] { saveSettings(); refreshAll(); };
+        h.moveDataFolder = [this](juce::File to) { moveDataFolderTo(to); };
+        h.exportSettings = [this] { exportSettingsFile(); };
+        h.importSettings = [this] { importSettingsFile(); };
         // the sheet preview: the selected file if it is analysed, else an example
         h.sheetHtml = [this](const SheetLayout& l) {
             const Preset& p = lib.presets()[(size_t)lib.presetIndex()];
@@ -857,6 +898,88 @@ void MainComponent::openSettings(int pg) {
         settingsWin = std::make_unique<SettingsWindow>(std::move(h), pg);
         settingsWin->setVisible(true);
     } else settingsWin->showPage(pg);
+}
+
+// ---- the data folder and the settings file ----------------------------------------------------------------------
+
+// asks once, then moves reviews, presets, sessions and layouts into the new folder (MARK uses it from then on)
+void MainComponent::moveDataFolderTo(juce::File to) {
+    const juce::File target = to == juce::File() ? defaultDataFolder() : to;
+    if (target == appDataFolder()) return;
+    juce::Component::SafePointer<MainComponent> self(this);
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle(T("Move the data folder"))
+                    .withMessage(TF("MARK moves all reviews, presets, sessions and sheet layouts to\n{1}\nand uses this folder from now on.", target.getFullPathName()))
+                    .withButton(T("Move"), 1).withButton(T("Cancel"), 0).withAssociatedComponent(this);
+    juce::AlertWindow::showAsync(opts, [self, to](int r) {
+        if (self == nullptr || r != 1) return;
+        self->lib.saveDirtyReviews();   // nothing only in memory
+        juce::String err;
+        if (!moveAppDataFolder(to, err))
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(T("Move the data folder"))
+                                             .withMessage(err).withButton(T("OK"), 0).withAssociatedComponent(self.getComponent()), nullptr);
+        if (self->settingsWin) self->settingsWin->rebuild();
+    });
+}
+
+// the files that hold MARK's own settings besides the settings file (all in the data folder)
+static const char* const kSettingsFiles[] = { "presets.json", "grading_presets.json", "sheet_layouts.json", "rename_templates.json" };   // i18n: no
+
+void MainComponent::exportSettingsFile() {
+    saveSettings();
+    auto fc = std::make_shared<juce::FileChooser>(T("Export settings"), juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile("MARK Settings.marksettings"), "*.marksettings");
+    juce::Component::SafePointer<MainComponent> self(this);
+    fc->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [self, fc](const juce::FileChooser& c) {
+        if (self == nullptr || c.getResult() == juce::File()) return;
+        auto* o = new juce::DynamicObject();
+        o->setProperty("format", "MARK settings 1");   // i18n: no
+        auto* opts = new juce::DynamicObject();
+        const auto& all = self->settings.getUserSettings()->getAllProperties();
+        for (int i = 0; i < all.size(); ++i) {
+            const auto k = all.getAllKeys()[i];
+            if (k == "sharedPicture" || k == "updateFolder") continue;   // tied to this Mac's files
+            opts->setProperty(k, all.getAllValues()[i]);
+        }
+        o->setProperty("options", juce::var(opts));
+        auto* files = new juce::DynamicObject();
+        for (auto* name : kSettingsFiles)
+            if (const auto f = appDataFolder().getChildFile(name); f.existsAsFile()) files->setProperty(name, f.loadFileAsString());
+        o->setProperty("files", juce::var(files));
+        const auto out = c.getResult().withFileExtension("marksettings");
+        if (!out.replaceWithText(juce::JSON::toString(juce::var(o))))
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(T("Export settings"))
+                                             .withMessage(TF("Cannot write {1}", out.getFullPathName())).withButton(T("OK"), 0), nullptr);
+    });
+}
+
+void MainComponent::importSettingsFile() {
+    auto fc = std::make_shared<juce::FileChooser>(T("Import settings"), juce::File::getSpecialLocation(juce::File::userDesktopDirectory), "*.marksettings");
+    juce::Component::SafePointer<MainComponent> self(this);
+    fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self, fc](const juce::FileChooser& c) {
+        if (self == nullptr || c.getResult() == juce::File()) return;
+        const juce::var v = juce::JSON::parse(c.getResult().loadFileAsString());
+        if (!v.isObject() || !v["format"].toString().startsWith("MARK settings")) {
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(T("Import settings"))
+                                             .withMessage(T("This is not a settings file exported by MARK.")).withButton(T("OK"), 0), nullptr);
+            return;
+        }
+        self->lib.saveDirtyReviews();
+        auto* s = self->settings.getUserSettings();
+        if (auto* opts = v["options"].getDynamicObject())
+            for (auto& p : opts->getProperties()) s->setValue(p.name.toString(), p.value);
+        s->saveIfNeeded();
+        if (auto* files = v["files"].getDynamicObject())
+            for (auto& p : files->getProperties())
+                for (auto* name : kSettingsFiles)
+                    if (p.name.toString() == name) appDataFolder().getChildFile(name).replaceWithText(p.value.toString());
+        // everything from the file: options, presets, grading, look, language
+        const Lang lang = s->getValue("language", "de") == "en" ? Lang::En : Lang::De;
+        self->loadSettings();
+        self->applyTheme();
+        self->setUiScale(self->uiScale);
+        if (lang != language()) self->setAppLanguage(lang);
+        else if (self->settingsWin) self->settingsWin->rebuild();
+        self->refreshAll();
+    });
 }
 
 void MainComponent::checkSpellingThen(const std::vector<Item*>& items, std::function<void()> go) {
@@ -1177,13 +1300,26 @@ void MainComponent::resized() {
         right.setBounds(body.removeFromRight(fW));
         findDivider.setBounds(body.removeFromRight(10));
         auto mid = body;
-        markers.setBounds(mid.removeFromBottom(std::min(200, mid.getHeight() / 3)));
-        mid.removeFromBottom(10);
+        // marker list height: dragged by the user; the viewer keeps at least 260 px
+        const int mh = juce::jlimit(90, std::max(90, mid.getHeight() - 42 - 260 - 20), markersH);   // markersH stays as dragged
+        markers.setBounds(mid.removeFromBottom(mh));
+        markerDivider.setBounds(mid.removeFromBottom(10));
         auto tr = mid.removeFromBottom(32);
         mid.removeFromBottom(10);
+        // the REAPER project (if the file has one) between the viewer and the transport, on the viewer's time axis
+        const bool proj = showsProject();
+        project.setVisible(proj); projectDivider.setVisible(proj);
+        juce::Rectangle<int> projR;
+        if (proj) {
+            // the dragged height, fitted to the window (kept as dragged: a small window does not shrink it for good)
+            const int ph = juce::jlimit(90, std::max(90, mid.getHeight() - 240 - 10), projectH);
+            projR = mid.removeFromBottom(ph);
+            projectDivider.setBounds(mid.removeFromBottom(10));
+        }
         meters.setBounds(mid.removeFromLeft(meters.preferredWidth()));
         mid.removeFromLeft(8);
         view.setBounds(mid);
+        if (proj) project.setBounds(projR.withLeft(mid.getX()));
         // transport: time left; previous file, Prev / Play / Next marker, next file in the middle; Marker / Ignore and
         // zoom right. Narrow: the marker buttons show only their icons; Marker and Ignore always stay.
         const bool compact = tr.getWidth() < 700;
@@ -1326,7 +1462,7 @@ void MainComponent::drawStart(juce::Graphics& g) {
     g.drawText(T(studio ? "Drop masters or a folder here" : "Drop student files or a folder here"), drop.withY(drop.getY() + 96).withHeight(26), juce::Justification::centred, false);
     g.setFont(uiFont(12.5f)); g.setColour(p.mu);
     g.drawText(T(studio ? "WAV, AIFF, FLAC · stereo or 5.1 (interleaved or split mono) · BWF timecode is used"
-                        : "WAV, AIFF, FLAC, MP3, M4A, Moodle ZIP and grading worksheet · a folder brings all files in it"),
+                        : "WAV, AIFF, FLAC, MP3, M4A, Moodle ZIP, grading worksheet and REAPER projects · a folder brings all files in it"),
                drop.withY(drop.getY() + 124).withHeight(20), juce::Justification::centred, true);
     auto row = juce::Rectangle<int>(card.getX() + 24, card.getBottom() - 52, 120, 30);
     g.setFont(uiFont(12.5f, true)); g.setColour(p.ink);
@@ -1438,4 +1574,12 @@ void MainComponent::drawFinish(juce::Graphics& g) {
     drawPanelOutline(g, listPanel);
 }
 
+} // namespace mark
+
+namespace mark {
+// the project panel shows when the selected file has a REAPER project (Review page)
+bool MainComponent::showsProject() const {
+    const Item* it = const_cast<Library&>(lib).current();
+    return page == Page::Review && it && it->rpp != nullptr;
+}
 } // namespace mark

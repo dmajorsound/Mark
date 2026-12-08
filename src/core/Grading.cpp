@@ -76,16 +76,31 @@ Result computeResult(const Grading& g, const GradeScale& scale, const std::vecto
             }
 
     // grade or exercise points
+    if (g.mode == Grading::Mode::Points) {
+        // the suggestion from the criteria (late days included), rounded; Bernd's own total wins
+        double sug = g.pointsMax * r.percent / 100.0;
+        if (g.pointsRounding > 0) sug = std::round(sug / g.pointsRounding) * g.pointsRounding;
+        r.suggestedExercisePoints = std::min(g.pointsMax, std::max(0.0, sug));
+        r.pointsGiven = in.exercisePoints >= 0;
+        r.exercisePoints = r.pointsGiven ? std::min(g.pointsMax, in.exercisePoints) : r.suggestedExercisePoints;
+        // what is shown and exported is these points: 5 of 5 is 100 %, whatever the criteria said
+        r.percent = g.pointsMax > 0 ? 100.0 * r.exercisePoints / g.pointsMax : 0.0;
+        // the pass rule of points mode replaces the percent rule
+        r.passed = true;
+        r.notPassedReasons.clear();
+        if (r.exercisePoints + 1e-9 < g.passPoints) {
+            r.passed = false;
+            r.notPassedReasons.push_back(trf("below {1} points", formatNumber(g.passPoints)));
+        }
+        if (g.blockingFailFails && qc == Verdict::NeedsCorrection) { r.passed = false; r.notPassedReasons.push_back(tr("needs correction (QC)")); }
+        return r;
+    }
     if (g.mode == Grading::Mode::Grade) {
         const GradeStep* st = &scale.stepFor(r.percent);
         // a pass limit above the scale's own moves only the limit between passed and not passed
         if (!r.passed && st->passed) for (const auto& s : scale.steps) if (!s.passed) { st = &s; break; }
         r.grade = st->grade; r.gradeLabelDe = st->labelDe; r.gradeLabelEn = st->labelEn;
         if (r.passed && !st->passed) r.passed = false;
-    } else {
-        double p = g.pointsMax * r.percent / 100.0;
-        if (g.pointsRounding > 0) p = std::round(p / g.pointsRounding) * g.pointsRounding;
-        r.exercisePoints = std::min(g.pointsMax, std::max(0.0, p));
     }
     return r;
 }

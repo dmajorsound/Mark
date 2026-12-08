@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "Panels.h"
 #include "Lang.h"
 
@@ -180,7 +181,7 @@ Findings::Findings(Library& l) : lib(l) {
     models.getProperties().set("hint", "M&E check: Silero VAD, Demucs and Whisper small (all MIT), downloaded once into the data folder"_u);
     models.onClick = [this] { lib.downloadSpeechModels(); };
     addChildComponent(models);
-    getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its first marker"_u);
+    getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one"_u);
 }
 
 bool Findings::showsModels() const {
@@ -333,18 +334,29 @@ void Findings::mouseMove(const juce::MouseEvent& e) {
     const int r = rowAt(e.getPosition());
     if (r != hover) { hover = r; repaint(); }
     auto* it = lib.current();
+    // a pointing hand over findings that have a place in time (a click jumps there)
+    setMouseCursor(it && r >= 0 && firstMarker(it->checks[(size_t)r].id) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     if (it && r >= 0) {
         const auto& c = it->checks[(size_t)r];
         getProperties().set("hint", juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " · "_u + juce::String(c.hint)));
     }
-    else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its first marker"_u);
+    else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one"_u);
 }
 
-void Findings::mouseUp(const juce::MouseEvent& e) {
+void Findings::mouseDown(const juce::MouseEvent& e) { jumpRow(rowAt(e.getPosition())); }   // at once, on the press
+
+// a finding with a place in time: the playhead goes there; clicking the same finding again goes to its next place
+bool Findings::jumpRow(int r) {
     auto* it = lib.current();
-    const int r = rowAt(e.getPosition());
-    if (!it || r < 0) return;
-    if (const Marker* m = firstMarker(it->checks[(size_t)r].id)) if (onJumpToMarker) onJumpToMarker(m->id);
+    if (!it || r < 0 || r >= (int)it->checks.size()) return false;
+    std::vector<const Marker*> at;
+    for (const auto& m : it->markers) if (m.check == it->checks[(size_t)r].id && !m.ignored) at.push_back(&m);
+    if (at.empty()) { lastRow = -1; return false; }
+    std::sort(at.begin(), at.end(), [](const Marker* a, const Marker* b) { return a->time < b->time; });
+    nextPlace = r == lastRow ? (nextPlace + 1) % (int)at.size() : 0;
+    lastRow = r;
+    if (onJumpToMarker) onJumpToMarker(at[(size_t)nextPlace]->id);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

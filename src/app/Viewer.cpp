@@ -333,8 +333,7 @@ void Viewer::drawSpectro(juce::Graphics& g, juce::Rectangle<float> r, float gx) 
     const auto& p = pal();
     if (!item || !item->spectro || item->spectro->cols == 0) {
         g.setColour(p.viewerLine); g.drawRect(r, 1.0f);
-        g.setFont(uiFont(12.0f)); g.setColour(p.viewerText);
-        g.drawText(item && item->state == Item::State::Analysing ? T("Analysing ...") : juce::String(), r, juce::Justification::centred, false);
+        // no text here: while a file is analysed the panel shows one line with the file name and a moving bar
         return;
     }
     if (detailFor != item) { detailSpec.reset(); detailImg = {}; }

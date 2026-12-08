@@ -27,7 +27,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
     auto col = [&](Status st) { return sheetStatusColour(l, st == Status::Pass ? 0 : st == Status::Warn ? 1 : st == Status::Fail ? 2 : 3); };
     auto vcol = [&](Verdict v) { return sheetStatusColour(l, v == Verdict::Approved ? 0 : v == Verdict::ApprovedWithNotes ? 1 : 2); };
 
-    c.blocks["title"] = "<h1>" + esc(it.file.getFileName()) + "</h1>\n<div class=\"sub\">" + esc(T(juce::String(preset.name))) + " &middot; " + esc(it.format)   /* i18n: no */
+    c.blocks["title"] = "<div class=\"sub\">" + esc(T(juce::String(preset.name))) + " &middot; " + esc(it.format)   /* i18n: no */
                       + " &middot; " + esc(juce::String(formatTimecode(it.report.durationSec, fps))) + "</div>";   // i18n: no
     c.blocks["status"] = "QC: <span class=\"pill\" style=\"background:" + vcol(it.qc()) + "\">" + juce::String::fromUTF8(verdictText(it.qc())) + "</span>"
                        + (it.tcStart > 0 ? " &middot; " + T("start TC") + " <span class=\"mono\">" + esc(juce::String(formatTimecode(it.tcStart, fps))) + "</span>" : juce::String());   // i18n: no
@@ -36,7 +36,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
         auto db = [](double v, const char* unit) { return v < -900 ? juce::String("&ndash;") : juce::String(v, 1) + " " + unit; };   // i18n: no
         juce::String h;
         auto item = [&](const char* label, const juce::String& v) { h << "<span class=\"muted\">" << T(label) << "</span><span class=\"mono\">" << v << "</span>"; };
-        h << "<h2>" << T("Summary") << "</h2>\n<div class=\"grid\">";
+        h << "<div class=\"grid\">";
         item(N("Integrated"), db(r.integratedLufs, "LUFS"));
         item(N("True peak"), db(r.truePeakDbtp, "dBTP"));
         item(N("Loudness range"), juce::String(r.loudnessRangeLu, 1) + " LU");   // i18n: no
@@ -47,7 +47,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
     }
     {
         juce::String h;
-        h << "<h2>" << T("Findings") << "</h2>\n<table><tr><th></th><th>" << T("Check") << "</th><th>" << T("Value") << "</th><th>" << T("Note") << "</th></tr>\n";
+        h << "<table><tr><th></th><th>" << T("Check") << "</th><th>" << T("Value") << "</th><th>" << T("Note") << "</th></tr>\n";
         for (const auto& ch : it.checks)
             h << "<tr><td><span class=\"pill\" style=\"background:" << col(ch.status) << "\">" << chipText(ch.status) << "</span></td><td>"
               << esc(juce::String(ch.label)) << "</td><td class=\"mono\">" << esc(juce::String(ch.value)) << "</td><td class=\"hint\">" << esc(juce::String(ch.hint)) << "</td></tr>\n";
@@ -56,7 +56,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
     }
     {
         juce::String h;
-        h << "<h2>" << T("Markers") << "</h2>\n<table><tr><th>#</th><th>" << T("Timecode") << "</th><th>" << T("Note") << "</th><th></th></tr>\n";
+        h << "<table><tr><th>#</th><th>" << T("Timecode") << "</th><th>" << T("Note") << "</th><th></th></tr>\n";
         int n = 0, shown = 0;
         for (const auto& m : it.markers) {
             ++n;
@@ -71,7 +71,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
         c.blocks["markers"] = h;
     }
     if (!it.comment.empty())
-        c.blocks["notes"] = "<h2>" + T("Notes") + "</h2>\n<div class=\"comment\">" + esc(juce::String::fromUTF8(it.comment.c_str())) + "</div>";
+        c.blocks["notes"] = "<div class=\"comment\">" + esc(juce::String::fromUTF8(it.comment.c_str())) + "</div>";
     return c;
 }
 

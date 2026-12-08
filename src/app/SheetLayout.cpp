@@ -1,5 +1,6 @@
 #include "SheetLayout.h"
 #include "Lang.h"
+#include "Theme.h"
 #include "Pdf.h"
 #include "Library.h"
 #include "MarkData.h"
@@ -16,9 +17,9 @@ const std::vector<SheetBlockInfo>& sheetBlocks(SheetKind k) {
         { "result",   N("Grade"),             N("Grade or points, passed, percent") },
         { "comment",  N("Your comment"),      N("The feedback text") },
         { "fix",      N("To fix"),            N("Fails and fault markers") },
-        { "listen",   N("Listen again"),      N("Warnings and note markers") },
+        { "listen",   N("Timecodes to check"), N("Warnings and note markers") },
         { "tips",     N("Tips"),              N("Your own markers") },
-        { "fine",     N("Fine"),              N("What passed") },
+        { "fine",     N("Positive file parameters"), N("What passed") },
         { "criteria", N("Criteria"),          N("Points per criterion") },
         { "reaper",   N("REAPER hint"),       N("How to import the markers") },
         { "footer",   N("Footer"),            N("Footer text") },
@@ -41,20 +42,50 @@ juce::String sheetBlockName(SheetKind k, const juce::String& id) {
     return id;
 }
 
+double blockFraction(BlockWidth w) {
+    switch (w) { case BlockWidth::TwoThirds: return 2.0 / 3.0; case BlockWidth::Half: return 0.5; case BlockWidth::Third: return 1.0 / 3.0; case BlockWidth::Full: break; }
+    return 1.0;
+}
+
 SheetLayout defaultSheetLayout(SheetKind k) {
     SheetLayout l;
     l.kind = k;
-    for (auto& b : sheetBlocks(k)) l.blocks.push_back({ b.id, true, false });
+    for (auto& b : sheetBlocks(k)) { SheetBlock x; x.id = b.id; l.blocks.push_back(x); }
     if (k == SheetKind::Feedback) {
         for (auto& b : l.blocks) if (b.id == "header") b.on = false;   // as before: no header until there is a logo
-        l.footerText = "{date}, {time}";
     } else {
-        l.sizeTitle = 20.0; l.sizeBody = 13.0;
         for (auto& b : l.blocks) if (b.id == "header" || b.id == "notes") b.on = false;
-        l.footerText = "{date} {time}";
     }
     return l;
 }
+
+// the sheet's own words (the sheet is in the app's language: German or English)
+juce::String sheetDefaultTitle(SheetKind k, const juce::String& id, bool de) {
+    if (k == SheetKind::Feedback) {
+        if (id == "greeting") return de ? "Hallo {first}," : "Hi {first},";
+        if (id == "comment") return de ? "Kommentar" : "Comment";
+        if (id == "fix") return de ? "Korrigieren" : "To fix";
+        if (id == "listen") return de ? "Timecode-Positionen (prüfen)"_u : juce::String("Timecode positions to check");
+        if (id == "tips") return de ? "Tipps" : "Tips";
+        if (id == "fine") return de ? "Erfüllte Dateiparameter"_u : juce::String("Positive file parameters");
+        if (id == "criteria") return de ? "Kriterien" : "Criteria";
+        return {};
+    }
+    if (id == "title") return "{file}";
+    if (id == "summary") return de ? "Zusammenfassung" : "Summary";
+    if (id == "findings") return de ? "Befunde" : "Findings";
+    if (id == "markers") return de ? "Marker" : "Markers";
+    if (id == "notes") return de ? "Anmerkungen" : "Notes";
+    return {};
+}
+juce::String sheetDefaultText(SheetKind k, const juce::String& id, bool de) {
+    if (k != SheetKind::Feedback) return {};
+    if (id == "greeting") return de ? "hier ist das Feedback zu deiner Abgabe {file}." : "here is the feedback on your submission {file}.";
+    if (id == "reaper") return de ? "Die Marker kannst du in REAPER importieren: View > Region/Marker Manager > Import (die CSV-Datei im selben Ordner)."
+                                  : "You can import the markers in REAPER: View > Region/Marker Manager > Import (the CSV file in the same folder).";
+    return {};
+}
+bool sheetTextReplacesBody(const juce::String& id) { return id == "greeting" || id == "reaper"; }
 
 // ---- JSON ----
 
@@ -65,7 +96,12 @@ juce::var sheetLayoutToVar(const SheetLayout& l) {
     juce::Array<juce::var> bl;
     for (auto& b : l.blocks) {
         auto* x = new juce::DynamicObject();
-        x->setProperty("id", b.id); x->setProperty("on", b.on); x->setProperty("half", b.half);
+        x->setProperty("id", b.id); x->setProperty("on", b.on); x->setProperty("width", (int)b.width);
+        if (b.title.isNotEmpty()) x->setProperty("title", b.title);
+        if (b.text.isNotEmpty()) x->setProperty("text", b.text);
+        if (b.fontSize > 0) x->setProperty("fontSize", b.fontSize);
+        if (b.colText.isNotEmpty()) x->setProperty("colText", b.colText);
+        if (b.colFill.isNotEmpty()) x->setProperty("colFill", b.colFill);
         bl.add(juce::var(x));
     }
     o->setProperty("blocks", bl);
@@ -78,6 +114,7 @@ juce::var sheetLayoutToVar(const SheetLayout& l) {
     o->setProperty("headerText", l.headerText); o->setProperty("footerText", l.footerText);
     o->setProperty("paper", l.paper); o->setProperty("marginMm", l.marginMm);
     o->setProperty("writeHtml", l.writeHtml); o->setProperty("writePdf", l.writePdf);
+    o->setProperty("sizesV2", true);   // the sizes are 0.5.2's (no migration)
     return juce::var(o);
 }
 
@@ -95,12 +132,20 @@ SheetLayout sheetLayoutFromVar(const juce::var& v) {
             const juce::String id = x["id"].toString();
             bool known = false;
             for (auto& b : sheetBlocks(k)) if (id == b.id) known = true;
-            if (known) bl.push_back({ id, (bool)x["on"], (bool)x["half"] });
+            if (!known) continue;
+            SheetBlock sb;
+            sb.id = id; sb.on = (bool)x["on"];
+            // 0.5.1 had "half" (on / off)
+            sb.width = x.hasProperty("width") ? (BlockWidth)juce::jlimit(0, 3, (int)x["width"]) : ((bool)x["half"] ? BlockWidth::Half : BlockWidth::Full);
+            sb.title = x["title"].toString(); sb.text = x["text"].toString();
+            sb.fontSize = x.hasProperty("fontSize") ? juce::jlimit(0.0, 48.0, (double)x["fontSize"]) : 0.0;
+            sb.colText = x["colText"].toString(); sb.colFill = x["colFill"].toString();
+            bl.push_back(sb);
         }
         for (auto& b : sheetBlocks(k)) {
             bool there = false;
             for (auto& x : bl) if (x.id == b.id) there = true;
-            if (!there) bl.push_back({ b.id, false, false });
+            if (!there) { SheetBlock sb; sb.id = b.id; sb.on = false; bl.push_back(sb); }
         }
         l.blocks = bl;
     }
@@ -116,6 +161,11 @@ SheetLayout sheetLayoutFromVar(const juce::var& v) {
     dbl("marginMm", l.marginMm, 5, 40);
     bol("writeHtml", l.writeHtml); bol("writePdf", l.writePdf);
     if (!l.writeHtml && !l.writePdf) l.writeHtml = true;
+    // 0.5.2: smaller standard sizes (14 / 12 / 10 / 8) and the standard footer with Bernd's name. Layouts still at the
+    // old standard values take the new ones; values Bernd set himself stay
+    const bool oldSizes = (l.sizeTitle == 22.0 || l.sizeTitle == 20.0) && l.sizeHeading == 15.0 && (l.sizeBody == 14.0 || l.sizeBody == 13.0) && l.sizeSmall == 12.0;
+    if (oldSizes && !v.hasProperty("sizesV2")) { l.sizeTitle = 14.0; l.sizeHeading = 12.0; l.sizeBody = 10.0; l.sizeSmall = 8.0; }
+    if (l.footerText == "{date}, {time}" || l.footerText == "{date} {time}") l.footerText = SheetLayout().footerText;
     return l;
 }
 
@@ -248,7 +298,8 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
       << "h1{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeTitle) << ";font-weight:600;margin:0 0 4px;line-height:1.25}\n"
       << "h2{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeHeading) << ";font-weight:600;margin:0 0 8px;color:var(--text)}\n"
       << ".blk{margin:0 0 22px;break-inside:avoid}\n"
-      << ".row{display:flex;gap:24px;align-items:flex-start}.row>.blk{flex:1 1 0;min-width:0}\n"
+      << ".row{display:flex;gap:24px;align-items:flex-start;margin:0 0 22px}.row>.blk{min-width:0;margin:0}\n"
+      << ".own{white-space:pre-wrap;margin:0 0 8px}\n"
       << ".sub,.muted,.hint{color:var(--muted)}\n"
       << ".small{font-size:" << sz(l.sizeSmall) << "}\n"
       << ".pill{display:inline-block;color:#fff;border-radius:999px;padding:2px 12px;font-size:" << sz(l.sizeSmall) << ";font-weight:600}\n"
@@ -282,25 +333,53 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
             const juce::String text = fill(l.footerText, c);
             return text.trim().isEmpty() ? juce::String() : "<div class=\"footer\">" + esc(text) + "</div>";
         }
+        // heading (own or standard), own text, then what MARK generated
+        const bool de = c.lang == "de";
         auto it = c.blocks.find(b.id);
-        return it == c.blocks.end() ? juce::String() : it->second;
+        const juce::String body = it == c.blocks.end() ? juce::String() : it->second;
+        if (body.trim().isEmpty() && !sheetTextReplacesBody(b.id)) return {};   // nothing to show (e.g. no tips)
+        const juce::String title = fill(b.title.isNotEmpty() ? b.title : sheetDefaultTitle(l.kind, b.id, de), c)
+                                       .replace(" ,", ",").trim();   // "Hallo ," without a first name: "Hallo,"
+        const bool h1 = b.id == "greeting" || b.id == "title";
+        juce::String out;
+        if (title.isNotEmpty()) out << (h1 ? "<h1>" : "<h2>") << esc(title) << (h1 ? "</h1>\n" : "</h2>\n");
+        const juce::String own = fill(b.text, c).trim();
+        if (sheetTextReplacesBody(b.id)) {
+            if (own.isNotEmpty()) out << "<div class=\"" << (b.id == "reaper" ? "small muted" : "sub") << " own\">" << esc(own) << "</div>";
+            else out << body;
+        } else {
+            if (own.isNotEmpty()) out << "<div class=\"own\">" << esc(own) << "</div>\n";
+            out << body;
+        }
+        return out;
     };
-    // consecutive half blocks share a row (two at a time)
-    std::vector<std::pair<juce::String, bool>> parts;
+    // each block's own size and colours
+    auto blockStyle = [&](const SheetBlock& b) {
+        juce::String st;
+        if (b.fontSize > 0) st << "font-size:" << sz(b.fontSize) << ";";
+        if (const auto tc = colour(b.colText, ""); tc.isNotEmpty()) st << "--text:" << tc << ";--muted:" << tc << ";color:" << tc << ";";
+        if (const auto fc = colour(b.colFill, ""); fc.isNotEmpty()) st << "background:" << fc << ";padding:10px 14px;border-radius:8px;";
+        return st.isEmpty() ? juce::String() : " style=\"" + st + "\"";
+    };
+    // blocks side by side while they fit in one row (2/3 + 1/3, 1/2 + 1/2, 1/3 x 3); a full-width block stands alone
+    struct Part { juce::String html, style; double frac; };
+    std::vector<Part> parts;
     for (auto& b : l.blocks) {
         if (!b.on) continue;
         const juce::String x = block(b);
-        if (x.trim().isNotEmpty()) parts.push_back({ x, b.half });
+        if (x.trim().isNotEmpty()) parts.push_back({ x, blockStyle(b), blockFraction(b.width) });
     }
-    for (size_t i = 0; i < parts.size(); ++i) {
-        if (parts[i].second && i + 1 < parts.size() && parts[i + 1].second) {
-            h << "<div class=\"row\"><div class=\"blk\">" << parts[i].first << "</div><div class=\"blk\">" << parts[i + 1].first << "</div></div>\n";
-            ++i;
-        } else if (parts[i].second) {
-            h << "<div class=\"row\"><div class=\"blk\">" << parts[i].first << "</div><div class=\"blk\"></div></div>\n";
-        } else {
-            h << "<div class=\"blk\">" << parts[i].first << "</div>\n";
+    for (size_t i = 0; i < parts.size();) {
+        if (parts[i].frac >= 0.999) { h << "<div class=\"blk\"" << parts[i].style << ">" << parts[i].html << "</div>\n"; ++i; continue; }
+        double used = 0.0;
+        h << "<div class=\"row\">";
+        while (i < parts.size() && parts[i].frac < 0.999 && used + parts[i].frac <= 1.0001) {
+            h << "<div class=\"blk\" style=\"flex:" << juce::String(parts[i].frac, 4) << " 1 0" << (parts[i].style.isNotEmpty() ? ";" + parts[i].style.fromFirstOccurrenceOf("style=\"", false, false).upToLastOccurrenceOf("\"", false, false) : juce::String())
+              << "\">" << parts[i].html << "</div>";
+            used += parts[i].frac; ++i;
         }
+        if (used < 0.999) h << "<div style=\"flex:" << juce::String(1.0 - used, 4) << " 1 0\"></div>";   // the rest of the row stays empty
+        h << "</div>\n";
     }
     h << "</body></html>\n";
     return h;

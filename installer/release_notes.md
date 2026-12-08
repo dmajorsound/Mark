@@ -2,6 +2,17 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.2:
+- REAPER project under the player: drop the student's .rpp (it goes to the file with the same name or in the same folder, else to the selected file). Its tracks and items run on the viewer's time line with one playhead; the items playing now are lit and named. The offset comes from the project's render range and can be corrected with -1 fr / +1 fr / -1 s / +1 s (Auto resets). The sound is always the rendered file.
+- Grading in points by default: one total per submission (e.g. 4 of 5), MARK suggests it from the checks, you overwrite it per submission. Passed from 3 of 5 (more than half). 5 of 5 now reads 100 %. Grading presets: save a grading and load it into any exercise.
+- Sheets: each block has its own title, text, width (full, 2/3, 1/2, 1/3), text size, text and field colour; click a block to edit it. Font sizes next to the fonts; standard sizes 14 / 12 / 10 / 8 pt; footer "{date}, {time} / Bernd Dormayer". "Listen again" is now "Timecode positions to check", "Fine" is "Positive file parameters". New placeholder {first}.
+- Picture: several video tracks (the top one is seen, gaps show the track below); drop a clip on the empty lane on top for a new track. Clips snap to frames or seconds of the timecode, to clip edges and the playhead. The ruler and empty track areas move the playhead, only grabbing a clip moves it. Timeline zoom (- + Fit, Cmd + scroll, pinch).
+- Findings: a click jumps to the finding's timecode, another click to its next place.
+- The marker list and the REAPER project can be made taller by dragging.
+- Settings › General: choose the data folder (MARK moves reviews, presets, sessions and layouts there); export and import all settings as one file.
+- Dolby E on two mono files (Mix.L / Mix.R) is decoded.
+- German texts reworded; no more overlapping "Analysing" text in X-ray.
+
 New in 0.5.1:
 - MARK in German and English: Settings › General › Language (German is the start language). Everything switches at once: windows, menus, hints, findings, automatic markers, feedback sheets, QC reports and lists, spell check. The installer follows the Mac's language.
 - Settings › Sheets: lay out the feedback sheet and the QC report (blocks, order, half width, fonts, sizes, colours, logo, header and footer, paper), save templates, write HTML and/or PDF.

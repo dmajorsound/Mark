@@ -16,11 +16,14 @@ struct Criterion {
 };
 
 struct Grading {
-    enum class Mode { Grade, Points } mode = Mode::Grade;
+    // Points (the standard): one total per submission, e.g. 4 of 5. MARK suggests it from the criteria and the checks,
+    // Bernd types the points he gives. Grade: the percent of the criteria points looked up in the grade scale.
+    enum class Mode { Grade, Points } mode = Mode::Points;
     std::vector<Criterion> criteria;
-    double pointsMax = 10.0;           // Points mode: the criteria are scaled to this
-    double pointsRounding = 0.5;       // Points mode: rounded to this
-    double passPercent = 50.0;         // pass limit in percent of all criteria points
+    double pointsMax = 5.0;            // Points mode: the maximum
+    double pointsRounding = 0.5;       // Points mode: the suggestion is rounded to this
+    double passPoints = 3.0;           // Points mode: passed from this many points (3 of 5 = more than half)
+    double passPercent = 50.0;         // Grade mode: pass limit in percent of all criteria points
     bool blockingFailFails = true;     // "Needs correction" (QC) means not passed, whatever the points
     double minPercentPerCriterion = 0; // 0 = off; else every criterion needs at least this much
     double warnDeduct = 2.0, failDeduct = 5.0;   // automatic suggestion per WARN / FAIL check in a criterion

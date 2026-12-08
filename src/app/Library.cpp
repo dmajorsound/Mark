@@ -17,15 +17,16 @@ static juce::StringArray extensions() { return { "wav", "wave", "bwf", "aif", "a
 bool Library::canOpen(const juce::File& f) {
     return f.existsAsFile() && extensions().contains(f.getFileExtension().trimCharactersAtStart(".").toLowerCase());
 }
-bool Library::canOpenOrFolder(const juce::File& f) { return f.isDirectory() || canOpen(f) || isMoodleZip(f) || isWorksheet(f); }
+bool Library::canOpenOrFolder(const juce::File& f) { return f.isDirectory() || canOpen(f) || isMoodleZip(f) || isWorksheet(f) || f.hasFileExtension("rpp"); }
 
 juce::String Library::wildcard() {
     juce::StringArray w; for (auto& e : extensions()) w.add("*." + e);
-    w.add("*.zip"); w.add("*.csv");
+    w.add("*.zip"); w.add("*.csv"); w.add("*.rpp");
     return w.joinIntoString(";");
 }
 
-juce::File appDataFolder() {
+// The standard place; it also keeps a small note (data_folder.txt) with the folder Bernd chose, if he chose one
+juce::File defaultDataFolder() {
     auto f = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
    #if JUCE_MAC
     f = f.getChildFile("Application Support");
@@ -33,6 +34,53 @@ juce::File appDataFolder() {
     f = f.getChildFile("dmajorsound").getChildFile("MARK");
     f.createDirectory();
     return f;
+}
+static juce::File dataFolderNote() { return defaultDataFolder().getChildFile("data_folder.txt"); }
+
+static juce::CriticalSection dataFolderLock;
+static juce::File dataFolderCached;   // read once; set again after a move
+static void appDataFolderReset() { const juce::ScopedLock sl(dataFolderLock); dataFolderCached = juce::File(); }
+
+juce::File appDataFolder() {
+    const juce::ScopedLock sl(dataFolderLock);
+    auto& cached = dataFolderCached;
+    if (cached == juce::File()) {
+        cached = defaultDataFolder();
+        const auto chosen = dataFolderNote().loadFileAsString().trim();
+        if (chosen.isNotEmpty() && juce::File::isAbsolutePath(chosen)) {
+            const juce::File c(chosen);
+            if (c.isDirectory() || c.createDirectory()) cached = c;   // not reachable (unplugged drive): the standard place
+        }
+    }
+    return cached;
+}
+
+// Moves everything MARK keeps (reviews, presets, sessions, layouts, models) into the new folder and uses it from now
+// on. Copies first and only deletes the old files when every copy worked. to == {} : back to the standard place.
+bool moveAppDataFolder(juce::File to, juce::String& error) {
+    const juce::File from = appDataFolder(), standard = defaultDataFolder();
+    if (to == juce::File()) to = standard;
+    if (to == from) return true;
+    if (to.isAChildOf(from)) { error = T("The new folder cannot be inside the current data folder."); return false; }
+    if (!to.createDirectory()) { error = TF("Cannot create {1}", to.getFullPathName()); return false; }
+    juce::Array<juce::File> moved;
+    for (const auto& f : from.findChildFiles(juce::File::findFilesAndDirectories, false)) {
+        if (f == dataFolderNote()) continue;                  // the note stays where MARK looks for it
+        if (f.getFileName().startsWithChar('.')) continue;    // .DS_Store and the like
+        const juce::File dst = to.getChildFile(f.getFileName());
+        if (dst.exists()) { error = TF("{1} already exists in the new folder. Choose an empty folder.", f.getFileName()); return false; }
+        const bool ok = f.isDirectory() ? f.copyDirectoryTo(dst) : f.copyFileTo(dst);
+        if (!ok) { error = TF("Cannot copy {1}", f.getFileName()); for (auto& m : moved) m.deleteRecursively(); return false; }
+        moved.add(dst);
+    }
+    for (const auto& f : from.findChildFiles(juce::File::findFilesAndDirectories, false))
+        if (f != dataFolderNote() && !f.getFileName().startsWithChar('.')) f.deleteRecursively();
+    if (to == standard) dataFolderNote().deleteFile();
+    else dataFolderNote().replaceWithText(to.getFullPathName());
+    if (from != standard && from.findChildFiles(juce::File::findFilesAndDirectories, false).isEmpty()) from.deleteFile();   // the empty old folder
+    // from now on: the new place
+    appDataFolderReset();
+    return true;
 }
 
 juce::String Item::displayName() const {
@@ -138,6 +186,9 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
     const juce::String kind = fmt0.upToFirstOccurrenceOf(" ", false, false);
     const juce::String rest = fmt0.fromFirstOccurrenceOf("· "_u, false, false).replace("PCM ", "");   // i18n: no
     format = kind + " · "_u + TF("split mono, {1} files", out.splitFiles) + " · "_u + rest;
+    // Dolby E on two mono files (Mix.L.wav + Mix.R.wav): decoded the same way as from an interleaved pair
+    decodeDolbyEIn(out, dolbyProgramme, format);
+    if (decodeHookForTests) decodeHookForTests(out, format, f);
     return true;
 }
 
@@ -358,11 +409,29 @@ juce::Array<juce::File> Library::unpackZip(const juce::File& zip) {
     return out;
 }
 
+bool Library::attachRpp(Item& it, const juce::File& f, juce::String& error) {
+    auto pr = std::make_shared<RppProject>();
+    std::string err;
+    if (!parseRpp(f.loadFileAsString().toStdString(), *pr, err)) { error = TF("{1} is not a REAPER project", f.getFileName()); return false; }
+    if (it.rppFile != f) it.rppFrames = 0;   // another project: its own offset
+    it.rppFile = f;
+    it.rpp = pr;
+    if (it.reviewLoaded) reviewChanged(it);   // else: saved with the review once it is loaded (it must not overwrite it)
+    return true;
+}
+
+void Library::detachRpp(Item& it) {
+    it.rppFile = juce::File(); it.rpp.reset(); it.rppFrames = 0;
+    reviewChanged(it);
+}
+
 void Library::add(const juce::Array<juce::File>& dropped) {
     lastAddMessage.clear();
     // a Moodle ZIP is unpacked, a CSV is the grading worksheet, folders bring every audio file in them
     juce::Array<juce::File> files, folders;
+    juce::Array<juce::File> rpps, droppedRpps;   // REAPER projects: to the submission they belong to (see the end)
     for (const auto& f : dropped) {
+        if (f.hasFileExtension("rpp")) { rpps.add(f); droppedRpps.add(f); continue; }
         if (f.isDirectory()) folders.add(f);
         else if (isMoodleZip(f)) folders.addArray(unpackZip(f));
         else if (isWorksheet(f)) {
@@ -377,6 +446,7 @@ void Library::add(const juce::Array<juce::File>& dropped) {
     for (const auto& d : folders)
         for (const auto& e : juce::RangedDirectoryIterator(d, true, "*", juce::File::findFiles))
             if (!e.isHidden() && canOpen(e.getFile())) files.add(e.getFile());
+            else if (!e.isHidden() && e.getFile().hasFileExtension("rpp")) rpps.add(e.getFile());
             else if (!e.isHidden() && isWorksheet(e.getFile()) && !worksheetLoaded) add({ e.getFile() });
     // split mono sets (Pro Tools "Mix.L.wav", "Mix.C.wav" ... or "_L", "_C" ...): one entry per set.
     // The key of a set: its folder and its name without the channel tag.
@@ -488,6 +558,23 @@ void Library::add(const juce::Array<juce::File>& dropped) {
         const int c = a->displayName().compareNatural(b->displayName());
         return c != 0 ? c < 0 : a->file.getFileName().compareNatural(b->file.getFileName()) < 0; });
     for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
+    // REAPER projects: to the file with the same name, else to the file in the same folder (a Moodle submission's
+    // folder), else (dropped on its own) to the selected file. In a folder with several projects: the newest.
+    for (const auto& r : rpps) {
+        Item* to = nullptr;
+        const juce::String base = r.getFileNameWithoutExtension().toLowerCase();
+        for (auto& it : items) if (it->file.getFileNameWithoutExtension().toLowerCase() == base) to = it.get();
+        if (!to) for (auto& it : items) if (it->file.getParentDirectory() == r.getParentDirectory()) {
+            const bool newer = it->rppFile == juce::File() || it->rppFile.getParentDirectory() != r.getParentDirectory()
+                             || r.getLastModificationTime() > it->rppFile.getLastModificationTime();
+            if (newer) to = it.get();
+        }
+        if (!to && droppedRpps.contains(r)) to = current();
+        if (!to) continue;
+        juce::String err;
+        if (!attachRpp(*to, r, err)) lastAddMessage = err;
+        else if (lastAddMessage.isEmpty()) lastAddMessage = TF("REAPER project {1} added to {2}", r.getFileName(), to->displayName());
+    }
     if (onChange) onChange();
 }
 
@@ -940,9 +1027,11 @@ void Library::saveReview(Item& it) {
     o->setProperty("comment", juce::String::fromUTF8(it.comment.c_str()));
     o->setProperty("qc", it.qcChoice);
     o->setProperty("lateDays", it.input.lateDays);
+    o->setProperty("exercisePoints", it.input.exercisePoints);
     o->setProperty("waiveLate", it.input.waiveLate);
     o->setProperty("reviewed", it.reviewed);
     o->setProperty("dolbyProgramme", it.dolbyProgramme);
+    if (it.rppFile != juce::File()) { o->setProperty("rpp", it.rppFile.getFullPathName()); o->setProperty("rppFrames", it.rppFrames); }
     if (it.report.me.done) {   // the voice search takes minutes: keep its result
         auto* me = new juce::DynamicObject();
         me->setProperty("regions", it.report.me.regions);
@@ -987,8 +1076,15 @@ void Library::loadReview(Item& it) {
     it.comment = v["comment"].toString().toStdString();
     it.qcChoice = (int)v["qc"];
     it.input.lateDays = (int)v["lateDays"];
+    it.input.exercisePoints = v.hasProperty("exercisePoints") ? (double)v["exercisePoints"] : -1.0;
     it.input.waiveLate = (bool)v["waiveLate"];
     it.reviewed = (bool)v["reviewed"];
+    // the REAPER project of an earlier session (a project dropped just now wins)
+    if (it.rppFile == juce::File() && v.hasProperty("rpp")) {
+        const juce::File r(v["rpp"].toString());
+        juce::String err;
+        if (r.existsAsFile() && attachRpp(it, r, err)) it.rppFrames = (int)v["rppFrames"];
+    } else if (it.rppFile != juce::File()) reviewChanged(it);
     if (v.hasProperty("dolbyProgramme") && it.report.dolbyE.decoded) {
         const int p = (int)v["dolbyProgramme"];
         if (p != it.dolbyProgramme) {   // the programme Bernd chose last time: decode that one

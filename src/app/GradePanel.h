@@ -1,6 +1,7 @@
 #pragma once
-// The Grade tab of the right column: QC verdict, criteria points (MARK's suggestion until Bernd types a value),
-// late days, the result (grade or points, passed or not) and the feedback text with the spell check.
+// The Grade tab of the right column: QC verdict, the points (Points mode: one total, e.g. 4 of 5; Grade mode: points
+// per criterion; MARK's suggestion until Bernd types a value), late days, the result (points or grade, passed or not)
+// and the feedback text with the spell check.
 #include "Library.h"
 #include "Lang.h"
 #include "SpellCheck.h"
@@ -44,13 +45,15 @@ private:
         int preferredHeight(int width) const;
         GradePanel& owner;
         juce::TextButton qcButtons[3];
-        juce::OwnedArray<juce::TextEditor> points;
+        juce::OwnedArray<juce::TextEditor> points;    // Grade mode: points per criterion
+        juce::TextEditor total;                       // Points mode: the points given (empty = MARK's suggestion)
+        bool pointsMode() const;
         juce::TextEditor late;
         juce::TextButton waive { T("Waive") };
         SpellEditor comment;
         juce::TextButton fixTypos { T("Fix typos") };   // autocorrect the feedback text (Cmd+Z takes it back)
         juce::String fixNote;                        // "4 corrections" for a moment
-        juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel;
+        juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel, totalRow;
         std::vector<juce::Rectangle<int>> critRows;
     };
     void rebuildCriteria();

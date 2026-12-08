@@ -8,6 +8,7 @@
 #include "../core/Markers.h"
 #include "../core/Preset.h"
 #include "../core/Rename.h"
+#include "../core/Rpp.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
@@ -75,10 +76,17 @@ struct Item {
     double meProgress = 0.0;
     juce::String meStage;
     std::shared_ptr<Reel> reel;       // the picture reference (video clips), nullptr until Bernd opens it
+    // the student's REAPER project, shown as an arrangement under the player (the sound stays the file's)
+    juce::File rppFile;
+    std::shared_ptr<const RppProject> rpp;
+    int rppFrames = 0;                // Bernd's correction of the offset (frames), on top of the render range's start
 };
 
 // where MARK keeps its data: macOS ~/Library/Application Support/dmajorsound/MARK, Windows %APPDATA%/dmajorsound/MARK
+// Bernd can choose another folder (Settings › General › Data): then it is that one
 juce::File appDataFolder();
+juce::File defaultDataFolder();
+bool moveAppDataFolder(juce::File to, juce::String& error);   // moves the data along; {} = back to the standard place
 
 class Library : private juce::AsyncUpdater {
 public:
@@ -94,6 +102,9 @@ public:
     // audio files, folders, a Moodle ZIP (unpacked into the data folder) and the grading worksheet (CSV);
     // already listed files are not added twice
     void add(const juce::Array<juce::File>& files);
+    // a REAPER project to an item: read now; false (and error) when it cannot be read
+    bool attachRpp(Item& it, const juce::File& rpp, juce::String& error);
+    void detachRpp(Item& it);
     juce::String lastAddMessage;                      // e.g. Grading worksheet: 24 students
     bool studioMode = false;                          // Studio QC: masters, no grading
     int size() const { return (int)items.size(); }

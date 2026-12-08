@@ -19,6 +19,8 @@ struct SettingsHost {
     std::function<double()> getDefaultTc;          std::function<void(double)> setDefaultTc;   // seconds
     std::function<void()> presetsChanged;          // saved to disk, the app updates
     std::function<void()> scaleChanged;
+    std::function<void(juce::File)> moveDataFolder;   // {} = back to the standard place
+    std::function<void()> exportSettings, importSettings;
     std::function<juce::String(const SheetLayout&)> sheetHtml;   // the preview: the current file (or an example) in a layout
     juce::AudioDeviceManager* devices = nullptr;
     Library* lib = nullptr;

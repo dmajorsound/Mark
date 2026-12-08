@@ -10,21 +10,11 @@ static std::string s8(const juce::String& s) { return s.toStdString(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // JSON
-juce::var presetToVar(const Preset& p) {
-    auto* o = new juce::DynamicObject();
-    o->setProperty("name", u(p.name));
-    o->setProperty("sampleRate", p.sampleRate); o->setProperty("minBits", p.minBits); o->setProperty("channels", p.channels);
-    o->setProperty("expectedLengthSec", p.expectedLengthSec); o->setProperty("lengthToleranceSec", p.lengthToleranceSec);
-    o->setProperty("targetLufs", p.targetLufs); o->setProperty("passTolLu", p.passTolLu); o->setProperty("warnTolLu", p.warnTolLu);
-    o->setProperty("truePeakMax", p.truePeakMax); o->setProperty("truePeakWarn", p.truePeakWarn);
-    o->setProperty("realStereo", p.realStereo); o->setProperty("checkSilenceGaps", p.checkSilenceGaps);
-    o->setProperty("surroundOrder", p.surroundOrder);
-    o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
-    o->setProperty("hintMarkers", p.hintMarkers);
-    const Grading& g = p.grading;
+juce::var gradingToVar(const Grading& g) {
     auto* go = new juce::DynamicObject();
     go->setProperty("mode", g.mode == Grading::Mode::Grade ? "grade" : "points");
     go->setProperty("pointsMax", g.pointsMax); go->setProperty("pointsRounding", g.pointsRounding);
+    go->setProperty("passPoints", g.passPoints);
     go->setProperty("passPercent", g.passPercent); go->setProperty("blockingFailFails", g.blockingFailFails);
     go->setProperty("minPercentPerCriterion", g.minPercentPerCriterion);
     go->setProperty("warnDeduct", g.warnDeduct); go->setProperty("failDeduct", g.failDeduct);
@@ -39,7 +29,65 @@ juce::var presetToVar(const Preset& p) {
         cs.add(juce::var(co));
     }
     go->setProperty("criteria", cs);
-    o->setProperty("grading", juce::var(go));
+    return juce::var(go);
+}
+
+Grading gradingFromVar(const juce::var& g) {
+    Grading G;
+    auto num = [&](const juce::var& o, const char* k, double d) { return o.hasProperty(k) ? (double)o[k] : d; };
+    G.mode = g["mode"].toString() == "points" ? Grading::Mode::Points : Grading::Mode::Grade;
+    G.pointsMax = num(g, "pointsMax", G.pointsMax); G.pointsRounding = num(g, "pointsRounding", G.pointsRounding);
+    G.passPercent = num(g, "passPercent", G.passPercent);
+    G.passPoints = num(g, "passPoints", std::floor(G.pointsMax / 2.0) + 1.0);   // older presets: more than half
+    if (g.hasProperty("blockingFailFails")) G.blockingFailFails = (bool)g["blockingFailFails"];
+    G.minPercentPerCriterion = num(g, "minPercentPerCriterion", 0);
+    G.warnDeduct = num(g, "warnDeduct", G.warnDeduct); G.failDeduct = num(g, "failDeduct", G.failDeduct);
+    G.moodleGradeAs = (int)num(g, "moodleGradeAs", 0);
+    G.latePercentPerDay = num(g, "latePercentPerDay", G.latePercentPerDay); G.lateMaxPercent = num(g, "lateMaxPercent", G.lateMaxPercent);
+    if (auto* a = g["criteria"].getArray()) {
+        G.criteria.clear();
+        for (auto& c : *a) {
+            Criterion cr; cr.name = s8(c["name"].toString()); cr.maxPoints = num(c, "maxPoints", 10);
+            if (auto* ch = c["checks"].getArray()) for (auto& k : *ch) cr.checks.push_back(s8(k.toString()));
+            G.criteria.push_back(cr);
+        }
+    }
+    return G;
+}
+
+// ---- grading presets: saved gradings (mode, points, pass rule, deductions, criteria) to put into any exercise ----
+static juce::File gradingPresetsFile() { return appDataFolder().getChildFile("grading_presets.json"); }
+std::vector<std::pair<juce::String, Grading>> loadGradingPresets() {
+    std::vector<std::pair<juce::String, Grading>> out;
+    const juce::var v = juce::JSON::parse(gradingPresetsFile().loadFileAsString());
+    if (auto* a = v.getArray())
+        for (auto& e : *a) if (e["name"].toString().isNotEmpty()) out.push_back({ e["name"].toString(), gradingFromVar(e["grading"]) });
+    if (out.empty()) out.push_back({ T("Standard: 5 points, passed from 3"), Grading::standard() });
+    return out;
+}
+void saveGradingPresets(const std::vector<std::pair<juce::String, Grading>>& list) {
+    juce::Array<juce::var> a;
+    for (auto& [name, g] : list) {
+        auto* o = new juce::DynamicObject();
+        o->setProperty("name", name);
+        o->setProperty("grading", gradingToVar(g));
+        a.add(juce::var(o));
+    }
+    gradingPresetsFile().replaceWithText(juce::JSON::toString(juce::var(a)));
+}
+
+juce::var presetToVar(const Preset& p) {
+    auto* o = new juce::DynamicObject();
+    o->setProperty("name", u(p.name));
+    o->setProperty("sampleRate", p.sampleRate); o->setProperty("minBits", p.minBits); o->setProperty("channels", p.channels);
+    o->setProperty("expectedLengthSec", p.expectedLengthSec); o->setProperty("lengthToleranceSec", p.lengthToleranceSec);
+    o->setProperty("targetLufs", p.targetLufs); o->setProperty("passTolLu", p.passTolLu); o->setProperty("warnTolLu", p.warnTolLu);
+    o->setProperty("truePeakMax", p.truePeakMax); o->setProperty("truePeakWarn", p.truePeakWarn);
+    o->setProperty("realStereo", p.realStereo); o->setProperty("checkSilenceGaps", p.checkSilenceGaps);
+    o->setProperty("surroundOrder", p.surroundOrder);
+    o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
+    o->setProperty("hintMarkers", p.hintMarkers);
+    o->setProperty("grading", gradingToVar(p.grading));
     return juce::var(o);
 }
 
@@ -57,26 +105,7 @@ Preset presetFromVar(const juce::var& v) {
     if (v.hasProperty("meCheck")) p.meCheck = (bool)v["meCheck"];
     if (v.hasProperty("hintMarkers")) p.hintMarkers = (bool)v["hintMarkers"];
     p.meSensitivity = juce::jlimit(0, 2, (int)num(v, "meSensitivity", 1));
-    const juce::var g = v["grading"];
-    if (g.isObject()) {
-        Grading& G = p.grading;
-        G.mode = g["mode"].toString() == "points" ? Grading::Mode::Points : Grading::Mode::Grade;
-        G.pointsMax = num(g, "pointsMax", G.pointsMax); G.pointsRounding = num(g, "pointsRounding", G.pointsRounding);
-        G.passPercent = num(g, "passPercent", G.passPercent);
-        if (g.hasProperty("blockingFailFails")) G.blockingFailFails = (bool)g["blockingFailFails"];
-        G.minPercentPerCriterion = num(g, "minPercentPerCriterion", 0);
-        G.warnDeduct = num(g, "warnDeduct", G.warnDeduct); G.failDeduct = num(g, "failDeduct", G.failDeduct);
-        G.moodleGradeAs = (int)num(g, "moodleGradeAs", 0);
-        G.latePercentPerDay = num(g, "latePercentPerDay", G.latePercentPerDay); G.lateMaxPercent = num(g, "lateMaxPercent", G.lateMaxPercent);
-        if (auto* a = g["criteria"].getArray()) {
-            G.criteria.clear();
-            for (auto& c : *a) {
-                Criterion cr; cr.name = s8(c["name"].toString()); cr.maxPoints = num(c, "maxPoints", 10);
-                if (auto* ch = c["checks"].getArray()) for (auto& k : *ch) cr.checks.push_back(s8(k.toString()));
-                G.criteria.push_back(cr);
-            }
-        }
-    }
+    if (v["grading"].isObject()) p.grading = gradingFromVar(v["grading"]);
     return p;
 }
 
@@ -200,6 +229,23 @@ juce::TextButton* toggle(Form& f, const juce::String& text, bool on, std::functi
     return b;
 }
 
+// several buttons in one row, each as wide as its text
+struct ButtonRow : juce::Component {
+    juce::OwnedArray<juce::TextButton> buttons;
+    juce::TextButton* add(const juce::String& text, const juce::String& hint, std::function<void()> click) {
+        auto* b = buttons.add(new juce::TextButton(text));
+        b->getProperties().set("hint", hint);
+        b->onClick = std::move(click);
+        addAndMakeVisible(b);
+        return b;
+    }
+    int widthNeeded() const { int w = 0; for (auto* b : buttons) w += juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), b->getButtonText()) + 30 + 8; return w; }
+    void resized() override {
+        int x = 0;
+        for (auto* b : buttons) { const int w = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), b->getButtonText()) + 30; b->setBounds(x, 0, w, getHeight()); x += w + 8; }
+    }
+};
+
 // ---- General ----
 struct GeneralPage : juce::Component {
     Form form; juce::Viewport vp;
@@ -240,9 +286,26 @@ struct GeneralPage : juce::Component {
         form.row(T("Interface size"), choice(form, { "100 %", "125 %", "150 %", "175 %", "200 %" }, juce::jlimit(0, 4, juce::roundToInt((sc - 1.0f) * 4.0f)),
                                           [&h](int i) { h.setUiScale(1.0f + 0.25f * (float)i); }), 200, T("Cmd + / Cmd -"));
         form.section(T("Data"));
-        auto* show = form.own(new juce::TextButton(T("Show the data folder")));
-        show->onClick = [] { appDataFolder().revealToUser(); };
-        form.row(T("Reviews, presets, sessions"), show, 220, appDataFolder().getFullPathName());
+        // the data folder: reviews, presets, sessions, sheet layouts. Changing it moves everything there
+        auto* data = form.own(new ButtonRow());
+        data->add(T("Change ..."), T("Choose another folder (e.g. in your cloud or on a course drive). MARK moves all its data there and uses it from then on"), [&h] {
+            auto fc = std::make_shared<juce::FileChooser>(T("Folder for reviews, presets and sessions"), appDataFolder().getParentDirectory());
+            fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                            [&h, fc](const juce::FileChooser& c) {
+                                const auto to = c.getResult();
+                                if (to == juce::File()) return;
+                                if (h.moveDataFolder) h.moveDataFolder(to);
+                            });
+        });
+        data->add(T("Show"), T("Show the data folder in the Finder"), [] { appDataFolder().revealToUser(); });
+        if (appDataFolder() != defaultDataFolder())
+            data->add(T("Standard place"), T("Move the data back to the standard place (Application Support)"), [&h] { if (h.moveDataFolder) h.moveDataFolder(juce::File()); });
+        form.row(T("Data folder"), data, data->widthNeeded(), appDataFolder().getFullPathName());
+        // all settings in one file: to take them to another Mac, or to give colleagues the same presets and sheets
+        auto* io = form.own(new ButtonRow());
+        io->add(T("Export ..."), T("Save all settings, presets, grading presets and sheet layouts in one file"), [&h] { if (h.exportSettings) h.exportSettings(); });
+        io->add(T("Import ..."), T("Load settings from a file exported by MARK (replaces the current settings)"), [&h] { if (h.importSettings) h.importSettings(); });
+        form.row(T("Settings"), io, io->widthNeeded(), T("presets, grading, sheets, all options"));
         vp.setViewedComponent(&form, false); vp.setScrollBarsShown(true, false);
         addAndMakeVisible(vp);
     }
@@ -362,6 +425,17 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         buildForm();
         list.updateContent(); list.selectRow(current);
     }
+    // saved now, the form built again a moment later (the control that asked is still running its callback)
+    void laterRebuild() {
+        changed(false);
+        juce::Component::SafePointer<PresetsPage> sp(this);
+        juce::MessageManager::callAsync([sp] {
+            if (!sp) return;
+            const auto pos = sp->vp.getViewPosition();
+            sp->buildForm();
+            sp->vp.setViewPosition(pos);
+        });
+    }
     void changed(bool rebuild) {
         savePresets(work);
         h.lib->setPresets(work, current);
@@ -419,13 +493,61 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         if (!h.getStudio()) {   // Studio QC: no grading
         Grading* G = &P->grading;
         form->section(T("Grading"));
-        form->row(T("Result"), choice(*form, { T("Grade (grade scale)"), T("Exercise points") }, G->mode == Grading::Mode::Grade ? 0 : 1,
-                                    [G, ch](int i) { G->mode = i == 0 ? Grading::Mode::Grade : Grading::Mode::Points; ch(); }), 220);
-        form->row(T("Grade in Moodle as"), choice(*form, { T("Grade name, German (Moodle scale)"), T("Grade name, English (Moodle scale)"), T("Grade number 1-5"), T("Percent") }, G->moodleGradeAs,
-                                               [G, ch](int i) { G->moodleGradeAs = i; ch(); }), 300, T("grade mode"));
-        form->row(T("Exercise points (maximum)"), numberField(*form, G->pointsMax, [G, ch](double v) { G->pointsMax = std::max(0.5, v); ch(); }), 110, T("points mode"));
-        form->row(T("Round points to"), numberField(*form, G->pointsRounding, [G, ch](double v) { G->pointsRounding = std::max(0.0, v); ch(); }), 110, "e.g. 0.5");
-        form->row(T("Pass from (%)"), numberField(*form, G->passPercent, [G, ch](double v) { G->passPercent = juce::jlimit(0.0, 100.0, v); ch(); }), 110, T("grades: only the limit 4 / 5 moves"));
+        // a saved grading into this exercise, or this exercise's grading saved under a name
+        {
+            auto gp = loadGradingPresets();
+            juce::StringArray names; names.add(T("Load a grading preset ...")); for (auto& e : gp) names.add(e.first);
+            auto* pick = choice(*form, names, 0, [this, G, gp](int i) {
+                if (i <= 0 || i > (int)gp.size()) return;
+                *G = gp[(size_t)i - 1].second;
+                laterRebuild();
+            });
+            pick->getProperties().set("hint", T("Put a saved grading (points, pass rule, deductions, criteria) into this exercise"));
+            form->row(T("Grading preset"), pick, 300);
+            auto* gb = form->own(new ButtonRow());
+            gb->add(T("Save as ..."), T("Save this exercise's grading as a preset for other exercises"), [this, G] {
+                auto* w = new juce::AlertWindow(T("Save grading preset"), T("Name of the grading preset"), juce::MessageBoxIconType::NoIcon, this);
+                w->addTextEditor("name", TF("{1} points", formatNumber(G->pointsMax)));
+                w->addButton(T("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+                w->addButton(T("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+                juce::Component::SafePointer<juce::Component> self(this);
+                w->enterModalState(true, juce::ModalCallbackFunction::create([this, self, w, G](int r) {
+                    if (!self || r != 1) return;
+                    const auto name = w->getTextEditorContents("name").trim();
+                    if (name.isEmpty()) return;
+                    auto list = loadGradingPresets();
+                    bool found = false;
+                    for (auto& e : list) if (e.first == name) { e.second = *G; found = true; }   // same name: replaced
+                    if (!found) list.push_back({ name, *G });
+                    saveGradingPresets(list);
+                    laterRebuild();
+                }), true);
+            });
+            gb->add(T("Delete ..."), T("Delete a saved grading preset"), [this] {
+                auto list = loadGradingPresets();
+                juce::PopupMenu m;
+                for (size_t i = 0; i < list.size(); ++i) m.addItem((int)i + 1, list[i].first);
+                juce::Component::SafePointer<juce::Component> self(this);
+                m.showMenuAsync(juce::PopupMenu::Options(), [this, self, list](int r) mutable {
+                    if (!self || r <= 0 || r > (int)list.size()) return;
+                    list.erase(list.begin() + (r - 1));
+                    saveGradingPresets(list);
+                    laterRebuild();
+                });
+            });
+            form->row({}, gb, gb->widthNeeded());
+        }
+        form->row(T("Result"), choice(*form, { T("Points (one total)"), T("Grade (grade scale)") }, G->mode == Grading::Mode::Points ? 0 : 1,
+                                    [this, G, ch](int i) { G->mode = i == 0 ? Grading::Mode::Points : Grading::Mode::Grade; ch(); laterRebuild(); }), 220);
+        if (G->mode == Grading::Mode::Points) {
+            form->row(T("Points (maximum)"), numberField(*form, G->pointsMax, [G, ch](double v) { G->pointsMax = std::max(0.5, v); ch(); }), 110, T("e.g. 5"));
+            form->row(T("Passed from (points)"), numberField(*form, G->passPoints, [G, ch](double v) { G->passPoints = std::max(0.0, v); ch(); }), 110, T("e.g. 3 of 5 = more than half"));
+            form->row(T("Round the suggestion to"), numberField(*form, G->pointsRounding, [G, ch](double v) { G->pointsRounding = std::max(0.0, v); ch(); }), 110, T("e.g. 0.5"));
+        } else {
+            form->row(T("Grade in Moodle as"), choice(*form, { T("Grade name, German (Moodle scale)"), T("Grade name, English (Moodle scale)"), T("Grade number 1-5"), T("Percent") }, G->moodleGradeAs,
+                                                   [G, ch](int i) { G->moodleGradeAs = i; ch(); }), 300);
+            form->row(T("Pass from (%)"), numberField(*form, G->passPercent, [G, ch](double v) { G->passPercent = juce::jlimit(0.0, 100.0, v); ch(); }), 110, T("grades: only the limit 4 / 5 moves"));
+        }
         form->row(T("Needs correction"), toggle(*form, T("= not passed"), G->blockingFailFails, [G, ch](bool b) { G->blockingFailFails = b; ch(); }), 140);
         form->row(T("Suggestion: minus per WARN"), numberField(*form, G->warnDeduct, [G, ch](double v) { G->warnDeduct = std::max(0.0, v); ch(); }), 110, T("points in the criterion of the check"));
         form->row(T("Suggestion: minus per FAIL"), numberField(*form, G->failDeduct, [G, ch](double v) { G->failDeduct = std::max(0.0, v); ch(); }), 110);

@@ -95,6 +95,19 @@ GradePanel::GradePanel(Library& l) : lib(l) {
         };
         content.addAndMakeVisible(b);
     }
+    // Points mode: the total Bernd gives; empty = MARK's suggestion (shown grey). It overrides whatever MARK computed
+    content.total.setInputRestrictions(5, "0123456789.,");
+    content.total.setJustification(juce::Justification::centred);
+    content.total.setFont(monoFont(14.0f));
+    content.total.getProperties().set("hint", "Points for this submission · type your own value; empty = MARK's suggestion from the checks (grey)"_u);
+    content.total.onTextChange = [this] {
+        Item* it = lib.current();
+        if (!it || loading) return;
+        const juce::String t = content.total.getText().replaceCharacter(',', '.').trim();
+        it->input.exercisePoints = t.isEmpty() ? -1.0 : t.getDoubleValue();
+        changed();
+    };
+    content.addAndMakeVisible(content.total);
     content.late.setInputRestrictions(2, "0123456789");
     content.late.setJustification(juce::Justification::centred);
     content.late.setFont(monoFont(12.5f));
@@ -177,6 +190,10 @@ void GradePanel::refresh() {
         e->setTextToShowWhenEmpty(ready && i < (int)it->result.suggested.size() ? juce::String(formatNumber(it->result.suggested[(size_t)i], 1)) : juce::String("-"), p.mu.withAlpha(0.6f));
         e->setEnabled(ready);
     }
+    content.total.setText(ready && it->input.exercisePoints >= 0 ? juce::String(formatNumber(it->input.exercisePoints, 2)) : juce::String(), false);
+    content.total.setTextToShowWhenEmpty(ready ? juce::String(formatNumber(it->result.suggestedExercisePoints, 2)) : juce::String("-"), p.mu.withAlpha(0.6f));
+    content.total.setEnabled(ready);
+    content.total.applyColourToAllText(pal().ink);
     content.late.setText(ready && it->input.lateDays > 0 ? juce::String(it->input.lateDays) : juce::String(), false);
     content.late.setEnabled(ready);
     content.waive.setToggleState(ready && it->input.waiveLate, juce::dontSendNotification);
@@ -206,6 +223,7 @@ void GradePanel::changed() {
         for (int i = 0; i < 3; ++i) content.qcButtons[i].setToggleState(it->qc() == (Verdict)i, juce::dontSendNotification);
         for (int i = 0; i < content.points.size() && i < (int)it->result.suggested.size(); ++i)
             content.points[i]->setTextToShowWhenEmpty(juce::String(formatNumber(it->result.suggested[(size_t)i], 1)), pal().mu.withAlpha(0.6f));
+        content.total.setTextToShowWhenEmpty(juce::String(formatNumber(it->result.suggestedExercisePoints, 2)), pal().mu.withAlpha(0.6f));
         loading = false;
     }
     content.repaint();
@@ -221,8 +239,12 @@ void GradePanel::resized() {
 void GradePanel::paint(juce::Graphics&) {}
 
 // ---------------------------------------------------------------------------------------------------------------------
+bool GradePanel::Content::pointsMode() const {
+    return owner.lib.presets()[(size_t)owner.lib.presetIndex()].grading.mode == Grading::Mode::Points;
+}
+
 int GradePanel::Content::preferredHeight(int) const {
-    return 12 + 22 + 32 + 22 + 14 + 22 + points.size() * 36 + 6 + 36 + 14 + 76 + 14 + 24 + 150 + 12;
+    return 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 24 + 150 + 12;
 }
 
 void GradePanel::Content::resized() {
@@ -236,7 +258,17 @@ void GradePanel::Content::resized() {
     r.removeFromTop(14);
     critLabel = r.removeFromTop(22);
     critRows.clear();
+    const bool pm = pointsMode();
+    total.setVisible(pm);
+    totalRow = {};
+    if (pm) {   // one total: [ 4 ] / 5
+        totalRow = r.removeFromTop(44);
+        auto right = totalRow.withTrimmedLeft(0).removeFromRight(118);
+        total.setBounds(right.removeFromLeft(64).withSizeKeepingCentre(64, 32));
+    }
     for (int i = 0; i < points.size(); ++i) {
+        points[i]->setVisible(!pm);
+        if (pm) continue;
         auto cr = r.removeFromTop(36);
         critRows.push_back(cr);
         auto right = cr.removeFromRight(118);
@@ -277,7 +309,18 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         const juce::String note = T("grey = suggestion");
         const int nw = juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), note) + 4;
         if (cl.getWidth() > nw + 140) g.drawText(note, cl.removeFromRight(nw), juce::Justification::centredRight, false);
-        label(cl, T(gr.mode == Grading::Mode::Grade ? "Criteria · grade" : "Criteria · points"));
+        label(cl, T(gr.mode == Grading::Mode::Grade ? "Criteria · grade" : "Points"));
+    }
+    if (!totalRow.isEmpty()) {
+        auto tr = totalRow;
+        auto right = tr.removeFromRight(118);
+        right.removeFromLeft(64);
+        g.setFont(monoFont(13.0f, false)); g.setColour(p.mu);
+        g.drawText("/ " + juce::String(formatNumber(gr.pointsMax)), right.withTrimmedLeft(8), juce::Justification::centredLeft, false);
+        g.setFont(uiFont(12.5f)); g.setColour(p.ink);
+        const juce::String what = ready && it->result.pointsGiven ? TF("Given · MARK: {1}", formatNumber(it->result.suggestedExercisePoints, 2))
+                                                                   : T("MARK's suggestion");
+        g.drawText(what, tr, juce::Justification::centredLeft, true);
     }
     for (size_t i = 0; i < critRows.size() && i < gr.criteria.size(); ++i) {
         auto cr = critRows[i];
@@ -310,7 +353,10 @@ void GradePanel::Content::paint(juce::Graphics& g) {
             ? juce::String(res.grade) + "  " + juce::String::fromUTF8((german() ? res.gradeLabelDe : res.gradeLabelEn).c_str())
             : TF("{1} / {2} points", formatNumber(res.exercisePoints), formatNumber(gr.pointsMax));
         g.drawText(big, top, juce::Justification::centredLeft, true);
-        juce::String sub = juce::String(formatNumber(res.total)) + " / " + juce::String(formatNumber(res.totalMax)) + " = " + juce::String(formatNumber(res.percent)) + " %";
+        // points: the percent of the points given; grade: of the criteria points
+        juce::String sub = gr.mode == Grading::Mode::Points
+            ? juce::String(formatNumber(res.percent)) + " %" + (" · "_u + TF("passed from {1}", formatNumber(gr.passPoints)))
+            : juce::String(formatNumber(res.total)) + " / " + juce::String(formatNumber(res.totalMax)) + " = " + juce::String(formatNumber(res.percent)) + " %";
         if (res.latePenaltyPercent > 0) sub << "  " << TF("(late -{1} %)", formatNumber(res.latePenaltyPercent));
         if (!res.passed && !res.notPassedReasons.empty()) sub << " · "_u << juce::String(res.notPassedReasons[0]);
         g.setFont(uiFont(11.0f)); g.setColour(p.mu);
@@ -324,7 +370,7 @@ void GradePanel::Content::paint(juce::Graphics& g) {
             g.drawText(t, cl.removeFromRight(juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), t) + 4), juce::Justification::centredRight, false);
             cl.removeFromRight(8);
         }
-        label(cl, T("Feedback for the student"));
+        label(cl, T("Feedback"));
     }
 }
 

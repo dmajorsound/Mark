@@ -25,6 +25,7 @@ struct GradeScale {
 // what Bernd decided for one submission (the suggestion is used where he set nothing)
 struct ReviewInput {
     std::vector<double> points;        // per criterion; < 0 = take the suggestion
+    double exercisePoints = -1.0;      // Points mode: the total Bernd gives; < 0 = take MARK's suggestion
     int lateDays = 0;
     bool waiveLate = false;
 };
@@ -40,8 +41,10 @@ struct Result {
     // Grade mode
     int grade = 0;
     std::string gradeLabelDe, gradeLabelEn;
-    // Points mode
+    // Points mode: the points given (Bernd's, else the suggestion); percent then is these points of the maximum
     double exercisePoints = 0;
+    double suggestedExercisePoints = 0;
+    bool pointsGiven = false;          // Bernd typed the total
 };
 
 Result computeResult(const Grading& g, const GradeScale& scale, const std::vector<Check>& checks, Verdict qc, const ReviewInput& in);

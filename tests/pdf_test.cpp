@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
         SheetLayout l = defaultSheetLayout(SheetKind::Feedback);
         ok &= one("feedback_standard", feedbackHtml(sampleItemForSheets(false), p, info, &l), l, outDir);
         l.paper = 1; l.fontHeading = "Red Hat Mono"; l.colAccent = "#3d7fb8";
-        for (auto& b : l.blocks) if (b.id == "status" || b.id == "result") b.half = true;
+        for (auto& b : l.blocks) if (b.id == "status" || b.id == "result") b.width = BlockWidth::Half;
         ok &= one("feedback_letter_mono", feedbackHtml(sampleItemForSheets(false), p, info, &l), l, outDir);
     }
     {

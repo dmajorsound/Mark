@@ -14,6 +14,7 @@
 #include "Theme.h"
 #include "UpdateCheck.h"
 #include "Viewer.h"
+#include "ProjectView.h"
 
 namespace mark {
 
@@ -74,18 +75,22 @@ private:
         std::function<void(int)> onDrag;   // total x movement since the drag started
         std::function<void()> onEnd;
         bool over = false;
-        Divider() { setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); }
+        bool horizontal = false;           // a bar between two areas one above the other (drags up and down)
+        explicit Divider(bool h = false) : horizontal(h) { setMouseCursor(h ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::LeftRightResizeCursor); }
         void paint(juce::Graphics& g) override {
             if (!over) return;
             g.setColour(pal().accent);
-            g.fillRoundedRectangle(getLocalBounds().toFloat().withSizeKeepingCentre(3.0f, (float)getHeight() - 20.0f), 1.5f);
+            const auto b = getLocalBounds().toFloat();
+            g.fillRoundedRectangle(horizontal ? b.withSizeKeepingCentre(b.getWidth() - 20.0f, 3.0f) : b.withSizeKeepingCentre(3.0f, b.getHeight() - 20.0f), 1.5f);
         }
         void mouseEnter(const juce::MouseEvent&) override { over = true; repaint(); }
         void mouseExit(const juce::MouseEvent&) override { over = false; repaint(); }
-        void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(e.getDistanceFromDragStartX()); }
+        void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(horizontal ? e.getDistanceFromDragStartY() : e.getDistanceFromDragStartX()); }
         void mouseUp(const juce::MouseEvent&) override { if (onEnd) onEnd(); }
-    } workDivider, findDivider;
-    int workW = 236, findW = 318, dragStartW = 0;
+    } workDivider, findDivider, markerDivider { true }, projectDivider { true };
+    int projectH = 170;   // the REAPER project panel's height (dragged)
+    int pictureSnap = 1;   // picture window: clip snap 0 off, 1 frames, 2 seconds
+    int workW = 236, findW = 318, markersH = 200, dragStartW = 0;
     float uiScale = 1.0f;
     bool realWindow = false;
     void copyFindings();
@@ -103,6 +108,8 @@ private:
     Player player;
     Lnf lnf;
     Viewer view;
+    ProjectView project;   // the student's REAPER project under the player (when the file has one)
+    bool showsProject() const;
     Meters meters;   // peak meters left of the viewer
     WorkList work { lib };
     Findings findings { lib };
@@ -155,6 +162,9 @@ public:
     Meters& metersForTests() { return meters; }
     PictureWindow* pictureWindowForTests() { return pictureWin.get(); }
     void openSettings(int page = 0);
+    void moveDataFolderTo(juce::File to);
+    void exportSettingsFile();
+    void importSettingsFile();
     SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
     void refreshAllForTests() { refreshAll(); }
     void showSideTab(int t);   // 0 Findings, 1 Grade (F / G)

@@ -247,6 +247,33 @@ int main(int argc, char** argv) {
         mc.setThemeMode(ThemeMode::Dark);
         mc.showPage(MainComponent::Page::Finish);
         shot(mc, out, "12_finish_moodle_dark");
+        // the student's REAPER project next to the file (same name): its arrangement under the player
+        {
+            juce::File wav;
+            for (int i = 0; i < mc.library().size(); ++i) if (mc.library().at(i).file.getFileName().startsWith("Huber")) { wav = mc.library().at(i).file; mc.library().select(i); }
+            const juce::File rpp = wav.withFileExtension("rpp");
+            juce::String t = "<REAPER_PROJECT 0.1 \"7.27/macOS-arm64\" 1733650000\n  RENDER_RANGE 0 4 34 18 1000\n  PROJOFFS 0 0 0\n  MARKER 1 6 Tuer 0 0 1\n";
+            const char* names[] = { "DX", "Foley", "Atmo", "Musik", "FX" };
+            for (int k = 0; k < 5; ++k) {
+                t << "  <TRACK\n    NAME " << names[k] << "\n";
+                for (int n = 0; n < 4; ++n) {
+                    const double pos = 4.0 + k * 1.3 + n * 7.5, len = k == 2 ? 14.0 : 3.0 + n;
+                    t << "    <ITEM\n      POSITION " << pos << "\n      LENGTH " << len << "\n      NAME \"" << names[k] << "_" << (n + 1) << "\"\n    >\n";
+                }
+                t << "  >\n";
+            }
+            t << ">\n";
+            rpp.replaceWithText(t);
+            mc.addFiles({ rpp });
+            mc.refreshAllForTests();
+            mc.showPage(MainComponent::Page::Review);
+            mc.seekTo(9.6);
+            shot(mc, out, "26_reaper_project_dark");
+            mc.setThemeMode(ThemeMode::Light);
+            shot(mc, out, "26_reaper_project_light");
+            mc.setThemeMode(ThemeMode::Dark);
+            if (auto* it = mc.library().current()) std::printf("rpp: %s, %d tracks, render start %.1f s\n", it->rppFile.getFileName().toRawUTF8(), it->rpp ? (int)it->rpp->tracks.size() : -1, it->rpp ? it->rpp->renderStart : -1.0);
+        }
         mc.showPage(MainComponent::Page::Review);
         mc.setSize(1100, 700);
         shot(mc, out, "09_review_small_dark");
@@ -397,7 +424,9 @@ int main(int argc, char** argv) {
             l.fontHeading = "Red Hat Mono"; l.sizeTitle = 20.0;
             for (auto& bk : l.blocks) {
                 if (bk.id == "header") bk.on = true;
-                if (bk.id == "status" || bk.id == "result") bk.half = true;
+                if (bk.id == "status") bk.width = BlockWidth::Third;
+                if (bk.id == "result") bk.width = BlockWidth::TwoThirds;
+                if (bk.id == "comment") { bk.title = "Mein Feedback"; bk.colFill = "#eef5fb"; }
                 if (bk.id == "reaper") bk.on = false;
             }
             // the status next to the grade: move "result" right behind "status"
@@ -405,6 +434,7 @@ int main(int argc, char** argv) {
             tp.activeFeedback = l.name;
             saveSheetTemplates(tp);
             mc.openSettings(0);
+            sheetEditorStartBlockForTests() = 4;   // the comment block open in the block editor
             mc.openSettings(4);
             if (auto* w = mc.settingsWindowForTests()) {
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
@@ -425,6 +455,28 @@ int main(int argc, char** argv) {
                 };
                 if (auto* v = firstViewport(c)) { v->setViewPosition(0, 100000); juce::MessageManager::getInstance()->runDispatchLoopUntil(100); }
                 snap("13_settings_4_lower.png");
+                if (auto* v = firstViewport(c)) { v->setViewPosition(0, 620); juce::MessageManager::getInstance()->runDispatchLoopUntil(100); }
+                snap("13_settings_4_block.png");
+                // the presets page scrolled to the grading (points, grading presets)
+                mc.openSettings(3);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+                if (auto* w3 = mc.settingsWindowForTests()) {
+                    auto* c3 = w3->getContentComponent();
+                    // the form's viewport: the one with the tallest content
+                    std::function<juce::Viewport*(juce::Component*)> lastViewport = [&](juce::Component* x) -> juce::Viewport* {
+                        juce::Viewport* best = dynamic_cast<juce::Viewport*>(x);
+                        for (auto* ch : x->getChildren())
+                            if (auto* v = lastViewport(ch); v && v->getViewedComponent() && (!best || !best->getViewedComponent() || v->getViewedComponent()->getHeight() > best->getViewedComponent()->getHeight())) best = v;
+                        return best;
+                    };
+                    if (auto* v = lastViewport(c3)) { v->setViewPosition(0, 1180); juce::MessageManager::getInstance()->runDispatchLoopUntil(100); }
+                    const auto img = c3->createComponentSnapshot(c3->getLocalBounds(), true, 2.0f);
+                    juce::PNGImageFormat png;
+                    const juce::File f = out.getChildFile("13_settings_3_grading.png");
+                    f.deleteFile();
+                    if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                }
+                mc.openSettings(4);
             }
             // the sheet files themselves (Linux: HTML; the PDF comes from the Mac build)
             if (auto* it = mc.library().current()) {
@@ -498,7 +550,7 @@ int main(int argc, char** argv) {
                     // the offset row at the smallest window size: nothing may overlap
                     {
                         const auto keep = w->getBounds();
-                        w->setSize(780, 440);
+                        w->setSize(780, 520);
                         juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
                         auto* c = w->getContentComponent();
                         const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
@@ -507,6 +559,25 @@ int main(int argc, char** argv) {
                         f.deleteFile();
                         if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
                         w->setBounds(keep);
+                    }
+                    // two tracks: the insert on V2 over reel A, zoomed in; the top track must win
+                    if (auto* it = mc.library().current(); it && it->reel) {
+                        for (auto& c : it->reel->clips) if (c.file.getFileName().contains("insert")) { c.track = 1; c.at = 3.0; }
+                        pv.onReelChanged();
+                        pv.setReel(it->reel, it->report.durationSec, it->tcStart, 25.0);
+                        const int top = it->reel->clipAt(3.5);
+                        std::printf("tracks: %d, seen at 3.5 s: %s\n", it->reel->tracks(), top >= 0 ? it->reel->clips[(size_t)top].file.getFileName().toRawUTF8() : "black");
+                        mc.seekTo(3.5);
+                        pv.setViewForTests(1.0, 6.0);
+                        pv.renderNowForTests(3.5);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil(150);
+                        auto* c = w->getContentComponent();
+                        const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 1.5f);
+                        juce::PNGImageFormat png;
+                        const juce::File f = out.getChildFile("20_picture_tracks.png");
+                        f.deleteFile();
+                        if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                        pv.setViewForTests(0.0, 0.0);
                     }
                     if (auto* it = mc.library().current(); it && it->reel)
                         for (auto& c : it->reel->clips) std::printf("clip %s at %.2f s, %.2f s long, tc %s%s\n", c.file.getFileName().toRawUTF8(), c.at, c.info.duration, c.info.tcString.c_str(), c.byTimecode ? " (by timecode)" : "");

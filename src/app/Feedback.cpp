@@ -131,12 +131,12 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
     c.values["teacher"] = info.teacher;
     c.values["file"] = it.file.getFileName();
     c.values["exercise"] = T(u(p.name));
+    c.values["first"] = it.moodle.ok && !it.firstName.empty() ? u(it.firstName) : juce::String();
     auto qcCol = [&](Verdict v) { return sheetStatusColour(l, v == Verdict::Approved ? 0 : v == Verdict::ApprovedWithNotes ? 1 : 2); };
 
-    const juce::String first = it.moodle.ok && !it.firstName.empty() ? u(it.firstName) : juce::String();
     {
         juce::String h;
-        h << "<h1>" << (de ? "Hallo" : "Hi") << (first.isNotEmpty() ? " " + esc(first) : juce::String()) << ",</h1>\n";
+        // the heading ("Hallo {first},") comes from the layout; here the line under it
         h << "<div class=\"sub\">" << (de ? "hier ist das Feedback zu deiner Abgabe " : "here is the feedback on your submission ") << "<b>" << esc(it.file.getFileName()) << "</b>"
           << (info.course.isNotEmpty() ? " &middot; " + esc(info.course) : juce::String()) << ".</div>";
         c.blocks["greeting"] = h;
@@ -163,13 +163,13 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
 
     // the teacher's comment
     if (!it.comment.empty())
-        c.blocks["comment"] = "<h2>" + juce::String(de ? "Kommentar" : "Comment") + "</h2>\n<div class=\"comment\">" + esc(u(it.comment)) + "</div>";
+        c.blocks["comment"] = "<div class=\"comment\">" + esc(u(it.comment)) + "</div>";
 
     // what to fix, what to listen to, tips, what is fine
-    auto listSection = [&](const char* id, const juce::String& title, const juce::StringArray& lines) {
+    auto listSection = [&](const char* id, const juce::StringArray& lines) {   // the heading comes from the layout
         if (lines.isEmpty()) return;
         juce::String h;
-        h << "<h2>" << title << "</h2>\n<ul>\n";
+        h << "<ul>\n";
         for (auto& line : lines) h << "<li>" << line << "</li>\n";
         h << "</ul>";
         c.blocks[id] = h;
@@ -191,15 +191,15 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
         else if (m.status == Status::Fail) fix.add(line);
         else listen.add(line);
     }
-    listSection("fix", de ? "Korrigieren" : "To fix", fix);
-    listSection("listen", de ? "Anhören"_u : "Listen again", listen);
-    listSection("tips", de ? "Tipps" : "Tips", tips);
-    if (!fine.isEmpty()) c.blocks["fine"] = "<h2>" + juce::String(de ? "Passt" : "Fine") + "</h2>\n<div class=\"muted\">" + fine.joinIntoString(" &middot; ") + "</div>";
+    listSection("fix", fix);
+    listSection("listen", listen);
+    listSection("tips", tips);
+    if (!fine.isEmpty()) c.blocks["fine"] = "<div class=\"muted\">" + fine.joinIntoString(" &middot; ") + "</div>";
 
     // the criteria
     if (qc != Verdict::NeedsCorrection && !g.criteria.empty()) {
         juce::String h;
-        h << "<h2>" << (de ? "Kriterien" : "Criteria") << "</h2>\n<table><tr><th>" << (de ? "Kriterium" : "Criterion") << "</th><th style=\"text-align:right\">" << (de ? "Punkte" : "Points") << "</th></tr>\n";
+        h << "<table><tr><th>" << (de ? "Kriterium" : "Criterion") << "</th><th style=\"text-align:right\">" << (de ? "Punkte" : "Points") << "</th></tr>\n";
         for (size_t i = 0; i < g.criteria.size() && i < res.points.size(); ++i)
             h << "<tr><td>" << esc(criterionName(g.criteria[i].name, de)) << "</td><td class=\"n mono\">" << num(res.points[i], de) << " / " << num(g.criteria[i].maxPoints, de) << "</td></tr>\n";
         h << "<tr><td><b>" << (de ? "Gesamt" : "Total") << "</b></td><td class=\"n mono\"><b>" << num(res.total, de) << " / " << num(res.totalMax, de) << "</b></td></tr>\n</table>";

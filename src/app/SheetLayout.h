@@ -1,7 +1,7 @@
 #pragma once
 // Sheet layouts: how the feedback sheet (Teaching) and the QC report (Studio QC) look when MARK writes them.
-// A layout is a list of blocks (on/off, order, full or half width) plus a style (fonts, sizes, colours, logo,
-// header and footer text, page). Layouts are saved as templates in <data folder>/sheet_layouts.json; one
+// A layout is a list of blocks (on/off, order, width, own title / text / size / colours) plus a style (fonts,
+// sizes, colours, logo, header and footer text, page). Layouts are saved as templates in <data folder>/sheet_layouts.json; one
 // template per kind is the active one. The same HTML is written as .html and, on the Mac, printed to .pdf.
 #include <juce_core/juce_core.h>
 #include <map>
@@ -12,10 +12,19 @@ namespace mark {
 
 enum class SheetKind { Feedback, Report };
 
+// how wide a block is; blocks that fit side by side share a row (e.g. 2/3 + 1/3, 1/2 + 1/2, 1/3 x 3)
+enum class BlockWidth { Full = 0, TwoThirds = 1, Half = 2, Third = 3 };
+double blockFraction(BlockWidth w);
+
 struct SheetBlock {
     juce::String id;      // see sheetBlocks()
     bool on = true;
-    bool half = false;    // half width: two half blocks in a row stand side by side
+    BlockWidth width = BlockWidth::Full;
+    // Bernd's own wording and look for this block; empty / 0 = the standard
+    juce::String title;   // the heading (greeting: the "Hi {first}," line)
+    juce::String text;    // a text under the heading; greeting and REAPER hint: replaces the standard text
+    double fontSize = 0;  // pt
+    juce::String colText, colFill;   // #rrggbb
 };
 
 struct SheetLayout {
@@ -25,7 +34,7 @@ struct SheetLayout {
 
     // fonts (any installed font; the PDF embeds it, an HTML file needs it on the reader's computer)
     juce::String fontHeading = "Mulish", fontBody = "Mulish", fontMono = "Red Hat Mono";   // i18n: no (a name; "Standard" is shown translated)
-    double sizeTitle = 22.0, sizeHeading = 15.0, sizeBody = 14.0, sizeSmall = 12.0;   // pt
+    double sizeTitle = 14.0, sizeHeading = 12.0, sizeBody = 10.0, sizeSmall = 8.0;   // pt
 
     // colours (#rrggbb)
     juce::String colAccent = "#8cc8f2", colText = "#1e2124", colMuted = "#596067", colLine = "#e3e6e9", colBackground = "#ffffff";
@@ -33,9 +42,10 @@ struct SheetLayout {
 
     // logo and the texts around the sheet. Placeholders: {course} {teacher} {date} {time} {file} {exercise}
     juce::String logoPath;                    // PNG / JPG / SVG; embedded into the sheet
+    // Placeholders also: {first} (the student's first name)
     int logoAlign = 2;                        // 0 left, 1 centre, 2 right
     double logoHeightMm = 14.0;
-    juce::String headerText, footerText = "{date}, {time}";
+    juce::String headerText, footerText = "{date}, {time} / Bernd Dormayer";   // i18n: no (Bernd's standard footer)
 
     // page and output
     int paper = 0;                            // 0 A4, 1 US Letter
@@ -47,6 +57,10 @@ struct SheetLayout {
 struct SheetBlockInfo { const char* id; const char* name; const char* hint; };
 const std::vector<SheetBlockInfo>& sheetBlocks(SheetKind k);
 SheetLayout defaultSheetLayout(SheetKind k);
+// the standard heading and text of a block in the sheet's language ("" = none); the editor shows them grey
+juce::String sheetDefaultTitle(SheetKind k, const juce::String& id, bool de);
+juce::String sheetDefaultText(SheetKind k, const juce::String& id, bool de);
+bool sheetTextReplacesBody(const juce::String& id);   // greeting, REAPER hint
 juce::String sheetBlockName(SheetKind k, const juce::String& id);
 
 juce::var sheetLayoutToVar(const SheetLayout& l);
@@ -69,7 +83,7 @@ SheetLayout activeSheetLayout(SheetKind k);
 struct SheetContent {
     juce::String lang = "en";                 // <html lang>
     juce::String title;                       // <title>
-    std::map<juce::String, juce::String> blocks;
+    std::map<juce::String, juce::String> blocks;   // the generated part of each block (without its heading)
     std::map<juce::String, juce::String> values;   // for the placeholders: course, teacher, file, exercise
 };
 // the whole page: CSS from the style, the blocks in the layout's order

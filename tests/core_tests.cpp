@@ -1,5 +1,6 @@
 // MARK core tests: EBU Tech 3341/3342 reference cases, true peak, stereo and error detection, REAPER CSV.
 // Plain C++ (no JUCE): runs on every system in the build.
+#include "../src/core/Rpp.h"
 #include "../src/core/Analysis.h"
 #include "../src/core/Grading.h"
 #include "../src/core/Moodle.h"
@@ -200,6 +201,8 @@ int main() {
     // ---- grading ----
     {
         Grading g = Grading::standard();
+        check(g.mode == Grading::Mode::Points && g.pointsMax == 5.0 && g.passPoints == 3.0, "standard: points, 5 max, passed from 3");
+        g.mode = Grading::Mode::Grade;
         GradeScale sc = GradeScale::austrian();
         std::vector<Check> checks = { { "lufs", "Integrated", "-20 LUFS", "", Status::Warn }, { "clip", "Clipping", "3", "", Status::Fail } };
         ReviewInput in; in.points = { -1, 24, 21 };
@@ -214,12 +217,59 @@ int main() {
         g.mode = Grading::Mode::Points; g.pointsMax = 10; g.pointsRounding = 0.5;
         in.lateDays = 0;
         r = computeResult(g, sc, checks, Verdict::Approved, in);
-        check(near(r.exercisePoints, 8.0, 1e-9), "points mode: 78 % of 10 -> 8.0 (rounded to 0.5)");
+        check(near(r.exercisePoints, 8.0, 1e-9) && near(r.percent, 80.0, 1e-9), "points mode: 78 % of 10 -> 8.0 (rounded to 0.5), shown as 80 %");
+        // the test run's bug: 98 % of the criteria rounds to 5 of 5, which must read 100 %, not 98 %
+        g.pointsMax = 5; g.passPoints = 3;
+        ReviewInput full; full.points = { 39, 30, 29 };
+        r = computeResult(g, sc, {}, Verdict::Approved, full);
+        check(near(r.exercisePoints, 5.0, 1e-9) && near(r.percent, 100.0, 1e-9) && r.passed, "5 of 5 points is 100 %");
+        full.exercisePoints = 4;   // Bernd's own total
+        r = computeResult(g, sc, {}, Verdict::Approved, full);
+        check(r.pointsGiven && near(r.exercisePoints, 4.0, 1e-9) && near(r.suggestedExercisePoints, 5.0, 1e-9) && near(r.percent, 80.0, 1e-9) && r.passed, "given 4 of 5: 80 %, passed");
+        full.exercisePoints = 2.5;
+        r = computeResult(g, sc, {}, Verdict::Approved, full);
+        check(!r.passed, "2.5 of 5 (not more than half): not passed");
+        g.pointsMax = 10;
         g.mode = Grading::Mode::Grade; g.passPercent = 80;
         r = computeResult(g, sc, checks, Verdict::Approved, in);
         check(!r.passed && r.grade == 5, "pass limit 80 %: 78 % is not passed");
         check(formatNumber(7.25, 1) == "7.3" || formatNumber(7.25, 1) == "7.2", "number format");
         check(formatNumber(10.0) == "10" && formatNumber(8.5) == "8.5", "number format without zeros");
+    }
+    // ---- REAPER project ----
+    {
+        const std::string rpp =
+            "<REAPER_PROJECT 0.1 \"7.27/macOS-arm64\" 1733650000\n"
+            "  RENDER_RANGE 0 12 95 18 1000\n"
+            "  SELECTION 0 0\n"
+            "  PROJOFFS 3600 0 0\n"
+            "  MARKER 1 12 START 0 0 1\n"
+            "  MARKER 2 20 \"Scene 2\" 1 0 1\n"
+            "  MARKER 2 30 \"\" 1\n"
+            "  <TRACK {A}\n"
+            "    NAME DX\n"
+            "    ISBUS 1 1\n"
+            "    <ITEM\n      POSITION 12.5\n      LENGTH 3.25\n      MUTE 0 0\n      NAME \"Line 01\"\n"
+            "      <SOURCE WAVE\n        FILE \"/media/dx_01.wav\"\n      >\n    >\n"
+            "  >\n"
+            "  <TRACK {B}\n"
+            "    NAME \"Atmo Wald\"\n"
+            "    ISBUS 2 -1\n"
+            "    <ITEM\n      POSITION 10\n      LENGTH 40\n      MUTE 1 0\n"
+            "      <SOURCE WAVE\n        FILE 'C:\\snd\\forest amb.wav'\n      >\n    >\n"
+            "  >\n"
+            "  <TRACK {C}\n    NAME FX\n  >\n"
+            ">\n";
+        RppProject pr; std::string err;
+        const bool ok = parseRpp(rpp, pr, err);
+        check(ok && pr.tracks.size() == 3 && pr.itemCount() == 2, "REAPER project: 3 tracks, 2 items");
+        check(ok && pr.tracks[0].name == "DX" && pr.tracks[1].name == "Atmo Wald" && pr.tracks[1].depth == 1 && pr.tracks[2].depth == 0, "track names and folder depth");
+        check(ok && pr.tracks[0].items[0].name == "Line 01" && near(pr.tracks[0].items[0].position, 12.5, 1e-9) && near(pr.tracks[0].items[0].length, 3.25, 1e-9), "item name, position and length");
+        check(ok && pr.tracks[1].items[0].name == "forest amb.wav" && pr.tracks[1].items[0].muted, "item without a name: its file; muted");
+        check(ok && near(pr.renderStart, 12.0, 1e-9) && near(pr.projectTcOffset, 3600.0, 1e-9) && near(pr.end(), 50.0, 1e-9), "render range start 12 s, project TC offset 1 h");
+        check(ok && pr.markers.size() == 2 && pr.markers[1].name == "Scene 2" && near(pr.markers[1].end, 30.0, 1e-9), "marker and region");
+        RppProject bad;
+        check(!parseRpp("hello", bad, err), "not a REAPER project");
     }
     // ---- Moodle ----
     {

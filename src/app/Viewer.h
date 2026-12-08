@@ -32,6 +32,7 @@ public:
     void showAll();
     double visibleStart() const { return v0; }
     double visibleLength() const { return vlen; }
+    juce::Range<float> timeAxisX() const { const auto l = layout(); return { l.inner.getX(), l.inner.getRight() }; }   // where the time runs
 
     std::function<void(double)> onSeek;
     std::function<void(int)> onSelectMarker;          // marker id

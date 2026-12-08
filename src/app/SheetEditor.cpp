@@ -60,11 +60,21 @@ struct Swatch : juce::Component, juce::ChangeListener {
     std::function<void()> changed;
     juce::String label;
     Swatch(const juce::String& l) : label(l) { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
-    juce::Colour col() const { return value ? juce::Colour::fromString("ff" + value->trimCharactersAtStart("#")) : juce::Colours::black; }
+    juce::String emptyText;   // a value that may be empty ("Standard"): shown with this word and a hollow swatch
+    juce::Colour col() const { return value && value->isNotEmpty() ? juce::Colour::fromString("ff" + value->trimCharactersAtStart("#")) : juce::Colours::black; }
     void paint(juce::Graphics& g) override {
         const auto& p = pal();
         auto r = getLocalBounds().toFloat().reduced(1.0f);
         auto sw = r.removeFromLeft(r.getHeight()).reduced(3.0f);
+        if (value && value->isEmpty()) {
+            g.setColour(p.mu); g.drawRoundedRectangle(sw.reduced(0.5f), 5.0f, 1.0f);
+            g.drawLine(sw.getX() + 4, sw.getBottom() - 4, sw.getRight() - 4, sw.getY() + 4, 1.0f);
+            g.setColour(p.ink); g.setFont(uiFont(12.0f));
+            g.drawText(label, r.withTrimmedLeft(8.0f).removeFromTop(r.getHeight() * 0.55f), juce::Justification::bottomLeft, true);
+            g.setColour(p.mu); g.setFont(uiFont(11.0f));
+            g.drawText(emptyText, r.withTrimmedLeft(8.0f).withTrimmedTop(r.getHeight() * 0.55f), juce::Justification::topLeft, true);
+            return;
+        }
         g.setColour(col()); g.fillRoundedRectangle(sw, 5.0f);
         g.setColour(p.ln); g.drawRoundedRectangle(sw, 5.0f, 1.0f);
         g.setColour(p.ink); g.setFont(uiFont(12.0f));
@@ -89,22 +99,29 @@ struct Swatch : juce::Component, juce::ChangeListener {
     }
 };
 
-// the blocks: tick (on/off), name, "Half" pill; drag a row to move it
+// the blocks: tick (on/off), name, its width; drag a row to move it, click it to edit it below the list
 struct BlockList : juce::Component {
     SheetLayout* layout = nullptr;
     std::function<void()> changed;
-    int dragFrom = -1, dragTo = -1;
+    std::function<void(int)> onSelect;
+    int selected = -1, hover = -1, dragFrom = -1, dragTo = -1;
+    bool moved = false;
     static constexpr int rowH = 34;
     int heightFor() const { return layout ? (int)layout->blocks.size() * rowH : 0; }
     juce::Rectangle<int> tick(int i) const { return { 30, i * rowH + 7, 20, 20 }; }
-    juce::Rectangle<int> half(int i) const { return { getWidth() - 62, i * rowH + 6, 56, 22 }; }
+    static juce::String widthName(BlockWidth w) {
+        switch (w) { case BlockWidth::TwoThirds: return "2/3"; case BlockWidth::Half: return "1/2"; case BlockWidth::Third: return "1/3"; case BlockWidth::Full: break; }   // i18n: no
+        return T("Full width");
+    }
+    static bool ownLook(const SheetBlock& b) { return b.title.isNotEmpty() || b.text.isNotEmpty() || b.fontSize > 0 || b.colText.isNotEmpty() || b.colFill.isNotEmpty(); }
     void paint(juce::Graphics& g) override {
         if (!layout) return;
         const auto& p = pal();
         for (int i = 0; i < (int)layout->blocks.size(); ++i) {
             const auto& b = layout->blocks[(size_t)i];
             auto row = juce::Rectangle<int>(0, i * rowH, getWidth(), rowH);
-            if (i == dragFrom) { g.setColour(p.sel.withAlpha(0.35f)); g.fillRect(row); }
+            if (i == selected) { g.setColour(p.sel.withAlpha(0.55f)); g.fillRect(row); }
+            else if (i == dragFrom || i == hover) { g.setColour(p.sel.withAlpha(0.22f)); g.fillRect(row); }
             g.setColour(p.ln); g.fillRect(row.removeFromBottom(1));
             // grip
             g.setColour(p.mu);
@@ -115,47 +132,67 @@ struct BlockList : juce::Component {
                         juce::Path ck; ck.startNewSubPath(t.getX() + 5, t.getCentreY()); ck.lineTo(t.getX() + 9, t.getBottom() - 5); ck.lineTo(t.getRight() - 4, t.getY() + 5);
                         g.strokePath(ck, juce::PathStrokeType(2.0f)); }
             else { g.setColour(p.mu); g.drawRoundedRectangle(t.reduced(0.5f), 4.0f, 1.0f); }
+            // width on the right, then (if changed) a note that the block has its own text or look
+            const juce::String wn = widthName(b.width);
+            g.setFont(uiFont(11.0f)); g.setColour(p.mu);
+            const int ww = juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), wn) + 12;
+            g.drawText(wn, getWidth() - ww - 4, i * rowH, ww, rowH, juce::Justification::centredRight, false);
+            int right = getWidth() - ww - 10;
+            if (ownLook(b)) {
+                const juce::String on = T("edited");
+                const int ow = juce::GlyphArrangement::getStringWidthInt(uiFont(10.5f, true), on) + 16;
+                drawChip(g, juce::Rectangle<float>((float)(right - ow), (float)(i * rowH + 8), (float)ow, 18.0f), on, p.accent);
+                right -= ow + 8;
+            }
             // name and hint
             const auto info = std::find_if(sheetBlocks(layout->kind).begin(), sheetBlocks(layout->kind).end(), [&](auto& x) { return b.id == x.id; });
             g.setColour(b.on ? p.ink : p.mu); g.setFont(uiFont(12.5f, true));
-            const int nx = 60, nw = 120;
+            const int nx = 60, nw = juce::jmin(std::max(120, right - nx - 40), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f, true), T(sheetBlockName(layout->kind, b.id))) + 16);
             g.drawText(T(sheetBlockName(layout->kind, b.id)), nx, i * rowH, nw, rowH, juce::Justification::centredLeft, true);
-            if (info != sheetBlocks(layout->kind).end()) {
+            if (info != sheetBlocks(layout->kind).end() && right - nx - nw > 40) {
                 g.setColour(p.mu); g.setFont(uiFont(11.0f));
-                g.drawText(T(info->hint), nx + nw, i * rowH, getWidth() - nx - nw - 70, rowH, juce::Justification::centredLeft, true);
+                g.drawText(T(info->hint), nx + nw, i * rowH, right - nx - nw, rowH, juce::Justification::centredLeft, true);
             }
-            // half pill
-            const auto h = half(i).toFloat();
-            g.setColour(b.half ? p.accent : p.btn); g.fillRoundedRectangle(h, 11.0f);
-            g.setColour(b.half ? p.accentInk : p.mu); g.setFont(uiFont(11.0f, b.half));
-            g.drawText(T("Half"), h, juce::Justification::centred);
         }
         if (dragFrom >= 0 && dragTo >= 0 && dragTo != dragFrom && dragTo != dragFrom + 1) {
             g.setColour(p.mint); g.fillRect(0, dragTo * rowH - 1, getWidth(), 3);
         }
     }
     int rowAt(int y) const { return juce::jlimit(0, (int)layout->blocks.size() - 1, y / rowH); }
+    void mouseMove(const juce::MouseEvent& e) override {
+        if (!layout || layout->blocks.empty()) return;
+        const int i = rowAt(e.y);
+        if (i != hover) { hover = i; repaint(); }
+        setMouseCursor(tick(i).expanded(6).contains(e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        getProperties().set("hint", "Blocks · tick: show or hide. Drag: change the order. Click: edit its title, text, width, size and colours below"_u);
+    }
+    void mouseExit(const juce::MouseEvent&) override { hover = -1; repaint(); }
     void mouseDown(const juce::MouseEvent& e) override {
         if (!layout || layout->blocks.empty()) return;
         const int i = rowAt(e.y);
         if (tick(i).expanded(6).contains(e.getPosition())) { layout->blocks[(size_t)i].on = !layout->blocks[(size_t)i].on; repaint(); if (changed) changed(); return; }
-        if (half(i).contains(e.getPosition())) { layout->blocks[(size_t)i].half = !layout->blocks[(size_t)i].half; repaint(); if (changed) changed(); return; }
-        dragFrom = i; dragTo = i;
+        dragFrom = i; dragTo = i; moved = false;
         repaint();
     }
     void mouseDrag(const juce::MouseEvent& e) override {
-        if (dragFrom < 0) return;
+        if (dragFrom < 0 || e.getDistanceFromDragStart() < 4) return;
+        moved = true;
         setMouseCursor(juce::MouseCursor::DraggingHandCursor);
         dragTo = juce::jlimit(0, (int)layout->blocks.size(), (e.y + rowH / 2) / rowH);
         repaint();
     }
     void mouseUp(const juce::MouseEvent&) override {
         setMouseCursor(juce::MouseCursor::NormalCursor);
-        if (dragFrom >= 0 && dragTo >= 0 && dragTo != dragFrom && dragTo != dragFrom + 1) {
+        if (dragFrom >= 0 && !moved) {   // a click: this block in the editor below
+            selected = dragFrom;
+            if (onSelect) onSelect(selected);
+        } else if (dragFrom >= 0 && dragTo >= 0 && dragTo != dragFrom && dragTo != dragFrom + 1) {
+            const juce::String selId = selected >= 0 ? layout->blocks[(size_t)selected].id : juce::String();
             auto b = layout->blocks[(size_t)dragFrom];
             layout->blocks.erase(layout->blocks.begin() + dragFrom);
             const int to = dragTo > dragFrom ? dragTo - 1 : dragTo;
             layout->blocks.insert(layout->blocks.begin() + to, b);
+            for (int k = 0; k < (int)layout->blocks.size(); ++k) if (layout->blocks[(size_t)k].id == selId) selected = k;   // the selection moves along
             if (changed) changed();
         }
         dragFrom = dragTo = -1;
@@ -260,6 +297,7 @@ struct SheetsPage : juce::Component, private juce::Timer {
         rightView.setScrollBarsShown(true, false);
         addAndMakeVisible(rightView);
         blocks.changed = [this] { edited(); };
+        blocks.onSelect = [this](int i) { selBlock = i; laterBuild(); };
         setKind(kind);
     }
     ~SheetsPage() override { stopTimer(); }
@@ -271,8 +309,10 @@ struct SheetsPage : juce::Component, private juce::Timer {
         pickTemplate(k == SheetKind::Feedback ? t.activeFeedback : t.activeReport);
     }
     void pickTemplate(const juce::String& name) {
+        selBlock = -1;
         cur = t.find(kind, name);
         if (!cur) cur = t.find(kind, t.names(kind)[0]);
+        if (sheetEditorStartBlockForTests() >= 0) selBlock = sheetEditorStartBlockForTests();
         (kind == SheetKind::Feedback ? t.activeFeedback : t.activeReport) = cur->name;
         save();
         refreshTemplates();
@@ -301,6 +341,17 @@ struct SheetsPage : juce::Component, private juce::Timer {
         }), true);
     }
     void save() { saveSheetTemplates(t); }
+    // built again a moment later (a control may still be in its callback), at the same scroll position
+    void laterBuild() {
+        juce::Component::SafePointer<SheetsPage> sp(this);
+        juce::MessageManager::callAsync([sp] {
+            if (!sp) return;
+            const auto pos = sp->leftView.getViewPosition();
+            sp->build();
+            sp->leftView.setViewPosition(pos);
+        });
+    }
+    int selBlock = -1;   // the block in the editor under the list
     void edited() { save(); startTimer(350); }   // the preview follows a moment later
 
     // ---- the controls ----
@@ -360,20 +411,82 @@ struct SheetsPage : juce::Component, private juce::Timer {
         blocks.layout = &l;
         left.addAndMakeVisible(blocks);
 
-        section(T("Blocks · tick to show, drag to move, Half: two side by side"));
+        section(T("Blocks · tick: show, drag: order, click: edit"));
+        blocks.selected = selBlock;
         rows.push_back({ {}, &blocks, -1, false, blocks.heightFor() });
 
-        section(T("Fonts and sizes (pt)"));
-        row(T("Headings"), fontCombo(l.fontHeading), 220);
-        row(T("Text"), fontCombo(l.fontBody), 220);
-        row(T("Timecode and values"), fontCombo(l.fontMono), 220);
-        {
-            auto* box = own(new juce::Component());
-            auto* a = number(l.sizeTitle, 8, 48); auto* b = number(l.sizeHeading, 6, 36); auto* c = number(l.sizeBody, 6, 24); auto* d = number(l.sizeSmall, 5, 20);
-            for (auto* e : { a, b, c, d }) { left.removeChildComponent(e); box->addAndMakeVisible(e); }
-            a->getProperties().set("hint", "Title"); b->getProperties().set("hint", "Headings"); c->getProperties().set("hint", "Text"); d->getProperties().set("hint", "Small text, notes, footer");
-            row(T("Title · Head · Text · Small"), box, 260);
+        // the selected block: its own heading, text, width, size and colours (empty = the standard, shown grey)
+        if (selBlock >= 0 && selBlock < (int)l.blocks.size()) {
+            SheetBlock& b = l.blocks[(size_t)selBlock];
+            const bool de = german();
+            section(TF("Block: {1}", T(sheetBlockName(kind, b.id))));
+            if (b.id == "header") {
+                row(T("Header text"), text(l.headerText, true), 300, 60);
+            } else if (b.id == "footer") {
+                row(T("Footer text"), text(l.footerText, true), 300, 60);
+            } else {
+                if (const auto dt = sheetDefaultTitle(kind, b.id, de); dt.isNotEmpty() || b.title.isNotEmpty()) {
+                    auto* e = text(b.title, false);
+                    e->setTextToShowWhenEmpty(dt, pal().mu);
+                    e->getProperties().set("hint", "The block's heading · empty = the standard (grey)"_u);
+                    row(T("Title"), e, 300);
+                }
+                auto* e = text(b.text, true);
+                e->setTextToShowWhenEmpty(sheetTextReplacesBody(b.id) ? sheetDefaultText(kind, b.id, de) : T("Your own text under the title (optional)"), pal().mu);
+                e->getProperties().set("hint", "Your own text in this block · placeholders like {first} {file} {course} work here"_u);
+                row(T("Text"), e, 300, 72);
+            }
+            row(T("Width"), combo({ T("Full width"), "2/3", "1/2", "1/3" }, (int)b.width, [&b](int i) { b.width = (BlockWidth)i; }), 140);   // i18n: no
+            {
+                auto* sz = number(b.fontSize, 0, 48);
+                sz->setTextToShowWhenEmpty(T("Standard"), pal().mu);
+                if (b.fontSize <= 0) sz->setText({}, false);
+                sz->getProperties().set("hint", "Text size of this block in pt · empty = the standard size"_u);
+                row(T("Text size (pt)"), sz, 100);
+            }
+            for (auto [name, v] : { std::pair<const char*, juce::String*> { N("Text colour"), &b.colText }, { N("Field colour"), &b.colFill } }) {
+                auto* box = own(new juce::Component());
+                auto* sw = swatch(T(name), *v);
+                sw->emptyText = T("Standard");
+                auto* clear = new juce::TextButton(T("Standard"));
+                controls.add(clear);
+                clear->getProperties().set("hint", "Back to the sheet's colours");
+                clear->setEnabled(v->isNotEmpty());
+                clear->onClick = [this, v] { v->clear(); edited(); laterBuild(); };
+                sw->changed = [this] { edited(); laterBuild(); };
+                left.removeChildComponent(sw);
+                box->addAndMakeVisible(sw); box->addAndMakeVisible(clear);
+                row(T(name), box, 300, 44);
+            }
+            {
+                auto* reset = own(new juce::TextButton(T("Reset this block")));
+                reset->getProperties().set("hint", "The block's standard title, text, width, size and colours");
+                reset->onClick = [this, &b] { const auto id = b.id; const bool on = b.on; b = SheetBlock(); b.id = id; b.on = on; edited(); laterBuild(); };
+                row({}, reset, juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), reset->getButtonText()) + 30);
+            }
+        } else {
+            auto* note = own(new juce::Label({}, T("Click a block to change its title, text, width, size and colours.")));
+            note->setFont(uiFont(11.5f)); note->setColour(juce::Label::textColourId, pal().mu);
+            row({}, note, 400, 26);
         }
+
+        // fonts with their sizes next to them
+        section(T("Fonts and sizes (pt)"));
+        auto fontAndSize = [this](const juce::String& label, juce::String& font, double& size, double lo, double hi, const char* hint) {
+            auto* box = own(new juce::Component());
+            auto* f = fontCombo(font);
+            auto* n = number(size, lo, hi);
+            n->getProperties().set("hint", hint);
+            f->onChange = [this, f, &font] { font = f->getText(); edited(); laterBuild(); };   // Title and Heading share a font: both rows follow
+            left.removeChildComponent(f); left.removeChildComponent(n);
+            box->addAndMakeVisible(f); box->addAndMakeVisible(n);
+            row(label, box, 300);
+        };
+        fontAndSize(T("Title"), l.fontHeading, l.sizeTitle, 8, 48, N("Size of the title in pt (standard 14)"));
+        fontAndSize(T("Heading"), l.fontHeading, l.sizeHeading, 6, 36, N("Size of the headings in pt (standard 12)"));
+        fontAndSize(T("Text"), l.fontBody, l.sizeBody, 6, 24, N("Size of the text in pt (standard 10)"));
+        fontAndSize(T("Small"), l.fontBody, l.sizeSmall, 5, 20, N("Size of small text, notes and the footer in pt (standard 8)"));
+        row(T("Timecode and values"), fontCombo(l.fontMono), 222);
 
         section(T("Colours"));
         {
@@ -413,7 +526,7 @@ struct SheetsPage : juce::Component, private juce::Timer {
         row(T("Header text"), text(l.headerText, true), 300, 60);
         row(T("Footer text"), text(l.footerText, true), 300, 60);
         {
-            auto* note = own(new juce::Label({}, T("Placeholders: {course} {teacher} {exercise} {file} {date} {time}")));
+            auto* note = own(new juce::Label({}, T("Placeholders: {first} {course} {teacher} {exercise} {file} {date} {time}")));
             note->setFont(uiFont(11.0f)); note->setColour(juce::Label::textColourId, pal().mu);
             row({}, note, 330, 24);
         }
@@ -455,6 +568,15 @@ struct SheetsPage : juce::Component, private juce::Timer {
                     if (auto* first = dynamic_cast<juce::TextButton*>(r.c->getChildComponent(0)); first && (first->isConnectedOnLeft() || first->isConnectedOnRight())) {
                         r.c->getChildComponent(0)->setBounds(bb.removeFromLeft(b.getWidth() / 2));
                         r.c->getChildComponent(1)->setBounds(bb);
+                    } else if (dynamic_cast<juce::TextEditor*>(r.c->getChildComponent(1))) {   // font, then its size
+                        r.c->getChildComponent(1)->setBounds(bb.removeFromRight(70));
+                        bb.removeFromRight(8);
+                        r.c->getChildComponent(0)->setBounds(bb);
+                    } else if (dynamic_cast<Swatch*>(r.c->getChildComponent(0))) {   // colour, then "Standard"
+                        const int bw = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), static_cast<juce::TextButton*>(r.c->getChildComponent(1))->getButtonText()) + 28;
+                        r.c->getChildComponent(1)->setBounds(bb.removeFromRight(bw).withSizeKeepingCentre(bw, 30));
+                        bb.removeFromRight(8);
+                        r.c->getChildComponent(0)->setBounds(bb);
                     } else {
                         r.c->getChildComponent(1)->setBounds(bb.removeFromRight(90));
                         bb.removeFromRight(6);
@@ -540,6 +662,8 @@ struct SheetsPage : juce::Component, private juce::Timer {
 } // namespace
 
 std::unique_ptr<juce::Component> makeSheetsPage(SettingsHost& host) { return std::make_unique<SheetsPage>(host); }
+
+int& sheetEditorStartBlockForTests() { static int i = -1; return i; }
 
 void setSheetPreviewRendererForTests(std::function<bool(const juce::String&, const SheetLayout&, std::vector<juce::Image>&)> f) { previewRenderer() = std::move(f); }
 

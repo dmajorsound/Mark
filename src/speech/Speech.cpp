@@ -1,3 +1,4 @@
+#include "I18n.h"   // N(): the error texts are translated where they are shown
 #include "Speech.h"
 #include <algorithm>
 #include <cctype>
@@ -118,7 +119,7 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
     auto report = [&](double p, const std::string& what) { if (progress) progress(std::clamp(p, 0.0, 1.0), what); };
     auto stopped = [&] { return cancel && cancel->load(); };
     const double fs = a.sampleRate;
-    if (a.channels() == 0 || fs <= 0) { res.error = "No audio."; return res; }
+    if (a.channels() == 0 || fs <= 0) { res.error = N("No audio."); return res; }
     whisper_log_set([](ggml_log_level, const char*, void*) {}, nullptr);   // quiet
 
     // ---- 1. Silero VAD over the whole file, in 10-minute pieces (keeps memory small) ----
@@ -126,7 +127,7 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
     vcp.n_threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
     vcp.use_gpu = false;
     whisper_vad_context* vad = whisper_vad_init_from_file_with_params(models.vad.c_str(), vcp);
-    if (!vad) { res.error = "The voice activity model (Silero VAD) could not be loaded."; return res; }
+    if (!vad) { res.error = N("The voice activity model (Silero VAD) could not be loaded."); return res; }
     whisper_vad_params vp = whisper_vad_default_params();
     vp.threshold = 0.35f;                 // a little more sensitive than the default 0.5: rather listen once too often
     vp.min_speech_duration_ms = 200;
@@ -149,7 +150,7 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
         whisper_vad_free_segments(segs);
     }
     whisper_vad_free(vad);
-    if (stopped()) { res.error = "Stopped."; return res; }
+    if (stopped()) { res.error = N("Stopped."); return res; }
     // join close stretches, cut long ones into 20 s pieces (Demucs and Whisper work in short windows anyway)
     std::sort(regions.begin(), regions.end(), [](const Region& x, const Region& y) { return x.t0 < y.t0; });
     std::vector<Region> joined;
@@ -167,11 +168,11 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
     // ---- 2. + 3. models for the stretches ----
     report(0.16, "Loading the separation and speech models");
     demucscpp::demucs_model dm;
-    if (!demucscpp::load_demucs_model(models.demucs, &dm)) { res.error = "The voice separation model (Demucs) could not be loaded."; return res; }
+    if (!demucscpp::load_demucs_model(models.demucs, &dm)) { res.error = N("The voice separation model (Demucs) could not be loaded."); return res; }
     whisper_context_params wcp = whisper_context_default_params();
     wcp.use_gpu = true;   // Metal on the Mac
     whisper_context* wctx = whisper_init_from_file_with_params(models.whisper.c_str(), wcp);
-    if (!wctx) { res.error = "The speech recognition model (Whisper) could not be loaded."; return res; }
+    if (!wctx) { res.error = N("The speech recognition model (Whisper) could not be loaded."); return res; }
 
     // Demucs runs on two stretches at once (each in its own thread), Whisper then listens to both
     struct Sep { std::vector<float> voice16; double vocalDb = -120; double singing = 0; };
@@ -259,7 +260,7 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
         }
     }
     whisper_free(wctx);
-    if (stopped()) { res.error = "Stopped."; return res; }
+    if (stopped()) { res.error = N("Stopped."); return res; }
     res.done = true;
     report(1.0, "Done");
     return res;
@@ -269,7 +270,7 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
 
 bool speechAvailable() { return false; }
 MeResult runMeCheck(const Audio&, const SpeechModelPaths&, const SpeechProgress&, const std::atomic<bool>*) {
-    MeResult r; r.error = "This build of MARK has no voice search."; return r;
+    MeResult r; r.error = N("This build of MARK has no voice search."); return r;
 }
 
 #endif

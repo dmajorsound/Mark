@@ -1,4 +1,6 @@
 #include "Settings.h"
+#include "Lang.h"
+#include "SheetEditor.h"
 #include "Panels.h"
 
 namespace mark {
@@ -202,8 +204,12 @@ juce::TextButton* toggle(Form& f, const juce::String& text, bool on, std::functi
 struct GeneralPage : juce::Component {
     Form form; juce::Viewport vp;
     explicit GeneralPage(SettingsHost& h) {
-        form.section("Mode");
-        form.row("MARK is used for", choice(form, { "Teaching (grades, Moodle, feedback sheets)", "Studio QC (masters, timecode, CSV)" }, h.getStudio() ? 1 : 0,
+        // the language of MARK: every window, the findings, the sheets and the reports (switches at once)
+        form.section(T("Language"));
+        form.row("Sprache / Language", choice(form, { "Deutsch", "English" }, h.getLanguage ? h.getLanguage() : 0,   // i18n: no (both names in their own language)
+                                              [&h](int i) { if (h.setLanguage) h.setLanguage(i); }), 200, T("also the feedback sheets and the spell check"));
+        form.section(T("Mode"));
+        form.row(T("MARK is used for"), choice(form, { T("Teaching (grades, Moodle, feedback sheets)"), T("Studio QC (masters, timecode, CSV)") }, h.getStudio() ? 1 : 0,
                                              [&h](int i) { h.setStudio(i == 1); }), 340);
         {
             auto* tcField = textField(form, juce::String(formatTimecode(h.getDefaultTc(), h.getFps())), [&h](const juce::String& t) {
@@ -214,32 +220,29 @@ struct GeneralPage : juce::Component {
                 h.setDefaultTc(p[0].getIntValue() * 3600.0 + p[1].getIntValue() * 60.0 + p[2].getIntValue() + p[3].getIntValue() / std::round(fps) * (std::round(fps) / fps));
             }, true);
             tcField->setInputRestrictions(11, "0123456789:;.");
-            form.row("Start timecode", tcField, 160, "for files without a BWF time stamp, e.g. 01:00:00:00");
+            form.row(T("Start timecode"), tcField, 160, T("for files without a BWF time stamp, e.g. 01:00:00:00"));
         }
         if (!h.getStudio()) {
-        form.section("Feedback sheet");
-        const juce::String lang = h.getFeedbackLang();
-        form.row("Language of the feedback", choice(form, { "Deutsch", "English" }, lang == "de" ? 0 : 1, [&h](int i) { h.setFeedbackLang(i == 0 ? "de" : "en"); }), 200,
-                 "also the spell check");
-        form.row("Your name", textField(form, h.getTeacher(), [&h](const juce::String& t) { h.setTeacher(t); }), 300, "at the end of the sheet");
-        form.row("Course", textField(form, h.getCourse(), [&h](const juce::String& t) { h.setCourse(t); }), 300, "e.g. Sound for Animation, WS 2026");
+        form.section(T("Feedback sheet"));
+        form.row(T("Your name"), textField(form, h.getTeacher(), [&h](const juce::String& t) { h.setTeacher(t); }), 300, T("at the end of the sheet"));
+        form.row(T("Course"), textField(form, h.getCourse(), [&h](const juce::String& t) { h.setCourse(t); }), 300, T("e.g. Sound for Animation, WS 2026"));
         }
-        form.section("Display");
+        form.section(T("Display"));
         const double fps = h.getFps();
         {
             static const double rates[] = { 23.976, 24.0, 25.0, 29.97, 30.0 };
             int sel = 2; for (int i = 0; i < 5; ++i) if (std::abs(fps - rates[i]) < 0.01) sel = i;
-            form.row("Timecode frame rate", choice(form, { "23.976 fps", "24 fps", "25 fps", "29.97 fps (non-drop)", "30 fps" }, sel,
+            form.row(T("Timecode frame rate"), choice(form, { T("23.976 fps"), T("24 fps"), T("25 fps"), T("29.97 fps (non-drop)"), T("30 fps") }, sel,
                                                     [&h](int i) { static const double r[] = { 23.976, 24.0, 25.0, 29.97, 30.0 }; h.setFps(r[i]); }), 200);
         }
-        form.row("Look", choice(form, { "System", "Dark", "Light" }, h.getTheme(), [&h](int i) { h.setTheme(i); }), 200, "also: click the MARK icon");
+        form.row(T("Look"), choice(form, { T("System"), T("Dark"), T("Light") }, h.getTheme(), [&h](int i) { h.setTheme(i); }), 200, T("also: click the MARK icon"));
         const float sc = h.getUiScale();
-        form.row("Interface size", choice(form, { "100 %", "125 %", "150 %", "175 %", "200 %" }, juce::jlimit(0, 4, juce::roundToInt((sc - 1.0f) * 4.0f)),
-                                          [&h](int i) { h.setUiScale(1.0f + 0.25f * (float)i); }), 200, "Cmd + / Cmd -");
-        form.section("Data");
-        auto* show = form.own(new juce::TextButton("Show the data folder"));
+        form.row(T("Interface size"), choice(form, { "100 %", "125 %", "150 %", "175 %", "200 %" }, juce::jlimit(0, 4, juce::roundToInt((sc - 1.0f) * 4.0f)),
+                                          [&h](int i) { h.setUiScale(1.0f + 0.25f * (float)i); }), 200, T("Cmd + / Cmd -"));
+        form.section(T("Data"));
+        auto* show = form.own(new juce::TextButton(T("Show the data folder")));
         show->onClick = [] { appDataFolder().revealToUser(); };
-        form.row("Reviews, presets, sessions", show, 220, appDataFolder().getFullPathName());
+        form.row(T("Reviews, presets, sessions"), show, 220, appDataFolder().getFullPathName());
         vp.setViewedComponent(&form, false); vp.setScrollBarsShown(true, false);
         addAndMakeVisible(vp);
     }
@@ -258,7 +261,7 @@ struct AudioPage : juce::Component {
     void paint(juce::Graphics& g) override {
         if (sel) return;
         g.setFont(uiFont(12.5f)); g.setColour(pal().mu);
-        g.drawText("No audio device here.", getLocalBounds().reduced(24), juce::Justification::topLeft, true);
+        g.drawText(T("No audio device here."), getLocalBounds().reduced(24), juce::Justification::topLeft, true);
     }
     void resized() override { if (sel) sel->setBounds(getLocalBounds().reduced(16, 12)); }
 };
@@ -268,16 +271,16 @@ struct ScalePage : juce::Component {
     SettingsHost& h;
     GradeScale scale;
     juce::OwnedArray<juce::Component> fields;
-    juce::TextButton reset { "Austrian 1-5 (standard)" };
+    juce::TextButton reset { T("Austrian 1-5 (standard)") };
     juce::ComboBox rounding;
     explicit ScalePage(SettingsHost& host) : h(host) {
         scale = h.lib->scale();
         reset.onClick = [this] { scale = GradeScale::austrian(); apply(); build(); };
         addAndMakeVisible(reset);
-        rounding.addItemList({ "no rounding", "0.5 %", "1 %" }, 1);
+        rounding.addItemList({ T("no rounding"), "0.5 %", "1 %" }, 1);
         rounding.setSelectedItemIndex(scale.roundPercentTo <= 0 ? 0 : scale.roundPercentTo < 0.75 ? 1 : 2, juce::dontSendNotification);
         rounding.onChange = [this] { const int i = rounding.getSelectedItemIndex(); scale.roundPercentTo = i == 0 ? 0.0 : i == 1 ? 0.5 : 1.0; apply(); };
-        rounding.getProperties().set("hint", "The percent is rounded before the grade is looked up");
+        rounding.getProperties().set("hint", T("The percent is rounded before the grade is looked up"));
         addAndMakeVisible(rounding);
         build();
     }
@@ -293,12 +296,12 @@ struct ScalePage : juce::Component {
             auto* en = mk(u(scale.steps[i].labelEn), false);
             auto* mn = mk(juce::String(formatNumber(scale.steps[i].minPercent, 2)), true);
             mn->setInputRestrictions(6, "0123456789.,");
-            auto* pass = new juce::TextButton(scale.steps[i].passed ? "Passed" : "Not passed"); pass->setClickingTogglesState(true); pass->setToggleState(scale.steps[i].passed, juce::dontSendNotification);
+            auto* pass = new juce::TextButton(T(scale.steps[i].passed ? "Passed" : "Not passed")); pass->setClickingTogglesState(true); pass->setToggleState(scale.steps[i].passed, juce::dontSendNotification);
             fields.add(pass); addAndMakeVisible(pass);
             de->onTextChange = [this, i, de] { scale.steps[i].labelDe = s8(de->getText()); apply(); };
             en->onTextChange = [this, i, en] { scale.steps[i].labelEn = s8(en->getText()); apply(); };
             mn->onTextChange = [this, i, mn] { scale.steps[i].minPercent = mn->getText().replaceCharacter(',', '.').getDoubleValue(); apply(); };
-            pass->onClick = [this, i, pass] { scale.steps[i].passed = pass->getToggleState(); pass->setButtonText(scale.steps[i].passed ? "Passed" : "Not passed"); apply(); };
+            pass->onClick = [this, i, pass] { scale.steps[i].passed = pass->getToggleState(); pass->setButtonText(T(scale.steps[i].passed ? "Passed" : "Not passed")); apply(); };
         }
         resized(); repaint();
     }
@@ -320,18 +323,18 @@ struct ScalePage : juce::Component {
         const auto& p = pal();
         g.setFont(uiFont(11.5f, true)); g.setColour(p.mu);
         const int x = 24 + 70;
-        g.drawText("Grade", 24, 36, 60, 22, juce::Justification::centredLeft, false);
-        g.drawText("German", x, 36, 180, 22, juce::Justification::centredLeft, false);
-        g.drawText("English", x + 190, 36, 180, 22, juce::Justification::centredLeft, false);
-        g.drawText("from %", x + 380, 36, 80, 22, juce::Justification::centredRight, false);
+        g.drawText(T("Grade"), 24, 36, 60, 22, juce::Justification::centredLeft, false);
+        g.drawText(T("German"), x, 36, 180, 22, juce::Justification::centredLeft, false);
+        g.drawText(T("English"), x + 190, 36, 180, 22, juce::Justification::centredLeft, false);
+        g.drawText(T("from %"), x + 380, 36, 80, 22, juce::Justification::centredRight, false);
         g.setFont(uiFont(13.5f, true)); g.setColour(p.ink);
-        g.drawText("Grade scale (kept in MARK for every exercise with grades)", 24, 8, getWidth() - 48, 24, juce::Justification::centredLeft, true);
+        g.drawText(T("Grade scale (kept in MARK for every exercise with grades)"), 24, 8, getWidth() - 48, 24, juce::Justification::centredLeft, true);
         int y = 64;
         g.setFont(monoFont(14.0f, true));
         for (auto& s : scale.steps) { g.setColour(p.ink); g.drawText(juce::String(s.grade), 24, y, 60, 30, juce::Justification::centredLeft, false); y += 40; }
         y += 14;
         g.setFont(uiFont(12.5f)); g.setColour(p.ink);
-        g.drawText("Round the percent first", 24, y, 220, 30, juce::Justification::centredLeft, false);
+        g.drawText(T("Round the percent first"), 24, y, 220, 30, juce::Justification::centredLeft, false);
     }
 };
 
@@ -341,7 +344,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
     std::vector<Preset> work;
     int current = 0;
     juce::ListBox list;
-    juce::TextButton add { "New" }, dup { "Duplicate" }, del { "Delete" };
+    juce::TextButton add { T("New") }, dup { T("Duplicate") }, del { T("Delete") };
     Form* form = nullptr;
     std::unique_ptr<Form> formOwner;
     juce::Viewport vp;
@@ -351,8 +354,8 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         list.setModel(this); list.setRowHeight(32); list.setOutlineThickness(0);
         addAndMakeVisible(list);
         for (auto* b : { &add, &dup, &del }) addAndMakeVisible(*b);
-        add.onClick = [this] { Preset p; p.name = "New exercise"; work.push_back(p); current = (int)work.size() - 1; changed(true); };
-        dup.onClick = [this] { Preset p = work[(size_t)current]; p.name += " (copy)"; work.push_back(p); current = (int)work.size() - 1; changed(true); };
+        add.onClick = [this] { Preset p; p.name = s8(T("New exercise")); work.push_back(p); current = (int)work.size() - 1; changed(true); };
+        dup.onClick = [this] { Preset p = work[(size_t)current]; p.name = s8(T(u(p.name)) + T(" (copy)")); work.push_back(p); current = (int)work.size() - 1; changed(true); };
         del.onClick = [this] { if (work.size() <= 1) return; work.erase(work.begin() + current); current = std::max(0, current - 1); changed(true); };
         vp.setScrollBarsShown(true, false);
         addAndMakeVisible(vp);
@@ -372,7 +375,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         const auto& p = pal();
         g.fillAll(sel ? p.sel : p.pn);
         g.setFont(uiFont(12.5f, sel)); g.setColour(sel ? p.selInk : p.ink);
-        g.drawText(u(work[(size_t)row].name), 10, 0, w - 20, hgt, juce::Justification::centredLeft, true);
+        g.drawText(T(u(work[(size_t)row].name)), 10, 0, w - 20, hgt, juce::Justification::centredLeft, true);
     }
     void selectedRowsChanged(int row) override { if (row >= 0 && row != current) { current = row; buildForm(); h.lib->setPresets(work, current); if (h.presetsChanged) h.presetsChanged(); } }
 
@@ -386,57 +389,57 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->labelW = 210;
         Preset* P = &work[(size_t)current];
         auto ch = [this] { changed(false); };
-        form->section(h.getStudio() ? "Delivery spec" : "Exercise");
-        form->row("Name", textField(*form, u(P->name), [this, P](const juce::String& t) { P->name = s8(t); savePresets(work); h.lib->setPresets(work, current); list.repaint(); if (h.presetsChanged) h.presetsChanged(); }), 320);
-        form->section("Delivery");
+        form->section(T(h.getStudio() ? "Delivery spec" : "Exercise"));
+        form->row(T("Name"), textField(*form, T(u(P->name)), [this, P](const juce::String& t) { P->name = s8(t); savePresets(work); h.lib->setPresets(work, current); list.repaint(); if (h.presetsChanged) h.presetsChanged(); }), 320);
+        form->section(T("Delivery"));
         const int rateIdx = P->sampleRate <= 0 ? 0 : P->sampleRate < 46000 ? 1 : P->sampleRate < 90000 ? 2 : 3;
-        form->row("Sample rate", choice(*form, { "any", "44.1 kHz", "48 kHz", "96 kHz" }, rateIdx, [P, ch](int i) { P->sampleRate = i == 0 ? 0.0 : i == 1 ? 44100.0 : i == 2 ? 48000.0 : 96000.0; ch(); }), 160);
-        form->row("Bit depth at least", choice(*form, { "any", "16 bit", "24 bit", "32 bit" }, P->minBits <= 0 ? 0 : P->minBits <= 16 ? 1 : P->minBits <= 24 ? 2 : 3,
+        form->row(T("Sample rate"), choice(*form, { T("any"), T("44.1 kHz"), T("48 kHz"), T("96 kHz") }, rateIdx, [P, ch](int i) { P->sampleRate = i == 0 ? 0.0 : i == 1 ? 44100.0 : i == 2 ? 48000.0 : 96000.0; ch(); }), 160);
+        form->row(T("Bit depth at least"), choice(*form, { T("any"), T("16 bit"), T("24 bit"), T("32 bit") }, P->minBits <= 0 ? 0 : P->minBits <= 16 ? 1 : P->minBits <= 24 ? 2 : 3,
                                                 [P, ch](int i) { P->minBits = i == 0 ? 0 : i == 1 ? 16 : i == 2 ? 24 : 32; ch(); }), 160);
-        form->row("Channels", choice(*form, { "any", "Mono", "Stereo", "5.1" }, P->channels <= 0 ? 0 : P->channels == 1 ? 1 : P->channels == 2 ? 2 : 3,
+        form->row(T("Channels"), choice(*form, { T("any"), T("Mono"), T("Stereo"), "5.1" }, P->channels <= 0 ? 0 : P->channels == 1 ? 1 : P->channels == 2 ? 2 : 3,
                                       [P, ch](int i) { P->channels = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 2 : 6; ch(); }), 160);
-        form->row("5.1 order (interleaved)", choice(*form, { "ITU-R BS.775 / SMPTE: L R C LFE Ls Rs", "Film / Pro Tools: L C R Ls Rs LFE" }, P->surroundOrder == 2 ? 1 : 0,
-                                                     [P, ch](int i) { P->surroundOrder = i == 0 ? 1 : 2; ch(); }), 300, "detected and warned");
-        form->row("Length (seconds)", numberField(*form, P->expectedLengthSec, [P, ch](double v) { P->expectedLengthSec = std::max(0.0, v); ch(); }), 110, "0 = not checked; WAV to the sample");
-        form->section("Loudness");
-        form->row("Target (LUFS)", numberField(*form, P->targetLufs, [P, ch](double v) { P->targetLufs = v; ch(); }), 110, "EBU R128 -23, ATSC -24, web -14");
-        form->row("Pass within (LU)", numberField(*form, P->passTolLu, [P, ch](double v) { P->passTolLu = std::max(0.0, v); ch(); }), 110);
-        form->row("Warn within (LU)", numberField(*form, P->warnTolLu, [P, ch](double v) { P->warnTolLu = std::max(0.0, v); ch(); }), 110, "beyond: fail");
-        form->row("True peak at most (dBTP)", numberField(*form, P->truePeakMax, [P, ch](double v) { P->truePeakMax = v; ch(); }), 110);
-        form->row("True peak warn up to (dBTP)", numberField(*form, P->truePeakWarn, [P, ch](double v) { P->truePeakWarn = v; ch(); }), 110, "beyond: fail");
-        form->row("Mono as stereo", toggle(*form, "Flag it", P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
-        form->row("Dropouts (digital silence)", toggle(*form, "Flag them", P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
-        form->row("Hint markers", toggle(*form, "Set them", P->hintMarkers, [P, ch](bool b) { P->hintMarkers = b; ch(); }), 110,
-                  "loudest moment, loud / quiet passages, silence at start / end, jumps");
-        form->section("M&E (music & effects)");
-        form->row("Dialogue search", toggle(*form, "Search for voices", P->meCheck, [P, ch](bool b) { P->meCheck = b; ch(); }), 160,
-                  "Silero VAD, Demucs, Whisper");
-        form->row("Strictness", choice(*form, { "Lenient: only clear sentences", "Normal: understandable words", "Strict: any voice, walla too" }, P->meSensitivity,
-                                        [P, ch](int i) { P->meSensitivity = i; ch(); }), 300, "singing is always allowed");
+        form->row(T("5.1 order (interleaved)"), choice(*form, { T("ITU-R BS.775 / SMPTE: L R C LFE Ls Rs"), T("Film / Pro Tools: L C R Ls Rs LFE") }, P->surroundOrder == 2 ? 1 : 0,
+                                                     [P, ch](int i) { P->surroundOrder = i == 0 ? 1 : 2; ch(); }), 300, T("detected and warned"));
+        form->row(T("Length (seconds)"), numberField(*form, P->expectedLengthSec, [P, ch](double v) { P->expectedLengthSec = std::max(0.0, v); ch(); }), 110, T("0 = not checked; WAV to the sample"));
+        form->section(T("Loudness"));
+        form->row(T("Target (LUFS)"), numberField(*form, P->targetLufs, [P, ch](double v) { P->targetLufs = v; ch(); }), 110, T("EBU R128 -23, ATSC -24, web -14"));
+        form->row(T("Pass within (LU)"), numberField(*form, P->passTolLu, [P, ch](double v) { P->passTolLu = std::max(0.0, v); ch(); }), 110);
+        form->row(T("Warn within (LU)"), numberField(*form, P->warnTolLu, [P, ch](double v) { P->warnTolLu = std::max(0.0, v); ch(); }), 110, T("beyond: fail"));
+        form->row(T("True peak at most (dBTP)"), numberField(*form, P->truePeakMax, [P, ch](double v) { P->truePeakMax = v; ch(); }), 110);
+        form->row(T("True peak warn up to (dBTP)"), numberField(*form, P->truePeakWarn, [P, ch](double v) { P->truePeakWarn = v; ch(); }), 110, T("beyond: fail"));
+        form->row(T("Mono as stereo"), toggle(*form, T("Flag it"), P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
+        form->row(T("Dropouts (digital silence)"), toggle(*form, T("Flag them"), P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
+        form->row(T("Hint markers"), toggle(*form, T("Set them"), P->hintMarkers, [P, ch](bool b) { P->hintMarkers = b; ch(); }), 110,
+                  T("loudest moment, loud / quiet passages, silence at start / end, jumps"));
+        form->section(T("M&E (music & effects)"));
+        form->row(T("Dialogue search"), toggle(*form, T("Search for voices"), P->meCheck, [P, ch](bool b) { P->meCheck = b; ch(); }), 160,
+                  T("Silero VAD, Demucs, Whisper"));
+        form->row(T("Strictness"), choice(*form, { T("Lenient: only clear sentences"), T("Normal: understandable words"), T("Strict: any voice, walla too") }, P->meSensitivity,
+                                        [P, ch](int i) { P->meSensitivity = i; ch(); }), 300, T("singing is always allowed"));
         if (!h.getStudio()) {   // Studio QC: no grading
         Grading* G = &P->grading;
-        form->section("Grading");
-        form->row("Result", choice(*form, { "Grade (grade scale)", "Exercise points" }, G->mode == Grading::Mode::Grade ? 0 : 1,
+        form->section(T("Grading"));
+        form->row(T("Result"), choice(*form, { T("Grade (grade scale)"), T("Exercise points") }, G->mode == Grading::Mode::Grade ? 0 : 1,
                                     [G, ch](int i) { G->mode = i == 0 ? Grading::Mode::Grade : Grading::Mode::Points; ch(); }), 220);
-        form->row("Grade in Moodle as", choice(*form, { "Grade name, German (Moodle scale)", "Grade name, English (Moodle scale)", "Grade number 1-5", "Percent" }, G->moodleGradeAs,
-                                               [G, ch](int i) { G->moodleGradeAs = i; ch(); }), 300, "grade mode");
-        form->row("Exercise points (maximum)", numberField(*form, G->pointsMax, [G, ch](double v) { G->pointsMax = std::max(0.5, v); ch(); }), 110, "points mode");
-        form->row("Round points to", numberField(*form, G->pointsRounding, [G, ch](double v) { G->pointsRounding = std::max(0.0, v); ch(); }), 110, "e.g. 0.5");
-        form->row("Pass from (%)", numberField(*form, G->passPercent, [G, ch](double v) { G->passPercent = juce::jlimit(0.0, 100.0, v); ch(); }), 110, "grades: only the limit 4 / 5 moves");
-        form->row("Needs correction", toggle(*form, "= not passed", G->blockingFailFails, [G, ch](bool b) { G->blockingFailFails = b; ch(); }), 140);
-        form->row("Suggestion: minus per WARN", numberField(*form, G->warnDeduct, [G, ch](double v) { G->warnDeduct = std::max(0.0, v); ch(); }), 110, "points in the criterion of the check");
-        form->row("Suggestion: minus per FAIL", numberField(*form, G->failDeduct, [G, ch](double v) { G->failDeduct = std::max(0.0, v); ch(); }), 110);
-        form->row("Late: minus per day (%)", numberField(*form, G->latePercentPerDay, [G, ch](double v) { G->latePercentPerDay = std::max(0.0, v); ch(); }), 110);
-        form->row("Late: at most (%)", numberField(*form, G->lateMaxPercent, [G, ch](double v) { G->lateMaxPercent = std::max(0.0, v); ch(); }), 110);
-        form->section("Criteria (points)");
+        form->row(T("Grade in Moodle as"), choice(*form, { T("Grade name, German (Moodle scale)"), T("Grade name, English (Moodle scale)"), T("Grade number 1-5"), T("Percent") }, G->moodleGradeAs,
+                                               [G, ch](int i) { G->moodleGradeAs = i; ch(); }), 300, T("grade mode"));
+        form->row(T("Exercise points (maximum)"), numberField(*form, G->pointsMax, [G, ch](double v) { G->pointsMax = std::max(0.5, v); ch(); }), 110, T("points mode"));
+        form->row(T("Round points to"), numberField(*form, G->pointsRounding, [G, ch](double v) { G->pointsRounding = std::max(0.0, v); ch(); }), 110, "e.g. 0.5");
+        form->row(T("Pass from (%)"), numberField(*form, G->passPercent, [G, ch](double v) { G->passPercent = juce::jlimit(0.0, 100.0, v); ch(); }), 110, T("grades: only the limit 4 / 5 moves"));
+        form->row(T("Needs correction"), toggle(*form, T("= not passed"), G->blockingFailFails, [G, ch](bool b) { G->blockingFailFails = b; ch(); }), 140);
+        form->row(T("Suggestion: minus per WARN"), numberField(*form, G->warnDeduct, [G, ch](double v) { G->warnDeduct = std::max(0.0, v); ch(); }), 110, T("points in the criterion of the check"));
+        form->row(T("Suggestion: minus per FAIL"), numberField(*form, G->failDeduct, [G, ch](double v) { G->failDeduct = std::max(0.0, v); ch(); }), 110);
+        form->row(T("Late: minus per day (%)"), numberField(*form, G->latePercentPerDay, [G, ch](double v) { G->latePercentPerDay = std::max(0.0, v); ch(); }), 110);
+        form->row(T("Late: at most (%)"), numberField(*form, G->lateMaxPercent, [G, ch](double v) { G->lateMaxPercent = std::max(0.0, v); ch(); }), 110);
+        form->section(T("Criteria (points)"));
         for (size_t i = 0; i < G->criteria.size(); ++i) {
             auto* row = form->own(new juce::Component());
-            auto* name = new juce::TextEditor(); name->setFont(uiFont(12.5f)); name->setIndents(8, 6); name->setText(u(G->criteria[i].name), false);
+            auto* name = new juce::TextEditor(); name->setFont(uiFont(12.5f)); name->setIndents(8, 6); name->setText(T(u(G->criteria[i].name)), false);
             auto* pts = new juce::TextEditor(); pts->setFont(monoFont(12.5f)); pts->setIndents(8, 6); pts->setJustification(juce::Justification::centredRight);
             pts->setText(juce::String(formatNumber(G->criteria[i].maxPoints, 2)), false); pts->setInputRestrictions(6, "0123456789.,");
-            auto* checks = new juce::TextButton("Machine checks"); checks->setClickingTogglesState(true); checks->setToggleState(!G->criteria[i].checks.empty(), juce::dontSendNotification);
-            checks->getProperties().set("hint", "The automatic checks (loudness, true peak, clipping ...) take points off here");
-            auto* rm = new juce::TextButton("Remove");
+            auto* checks = new juce::TextButton(T("Machine checks")); checks->setClickingTogglesState(true); checks->setToggleState(!G->criteria[i].checks.empty(), juce::dontSendNotification);
+            checks->getProperties().set("hint", T("The automatic checks (loudness, true peak, clipping ...) take points off here"));
+            auto* rm = new juce::TextButton(T("Remove"));
             for (auto* c : { (juce::Component*)name, (juce::Component*)pts, (juce::Component*)checks, (juce::Component*)rm }) row->addAndMakeVisible(c);
             struct Layout : juce::ComponentListener {
                 juce::Component *a, *b, *c, *d;
@@ -457,12 +460,12 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
                 else G->criteria[i].checks.clear();
                 ch(); };
             rm->onClick = [this, G, i] { G->criteria.erase(G->criteria.begin() + (long)i); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };
-            form->row("Criterion " + juce::String((int)i + 1), row, 460);
+            form->row(TF("Criterion {1}", (int)i + 1), row, 460);
             layouts.add(lay);
             rowChildren.add(name); rowChildren.add(pts); rowChildren.add(checks); rowChildren.add(rm);
         }
-        auto* addC = form->own(new juce::TextButton("Add a criterion"));
-        addC->onClick = [this, G] { G->criteria.push_back({ "New criterion", 10.0, {} }); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };
+        auto* addC = form->own(new juce::TextButton(T("Add a criterion")));
+        addC->onClick = [this, G] { G->criteria.push_back({ s8(T("New criterion")), 10.0, {} }); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };
         form->row("", addC, 170);
         }
         vp.setViewedComponent(form, false);
@@ -493,7 +496,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
 
 struct SettingsContent : juce::Component {
     SettingsHost host;
-    juce::TextButton tabs[4];
+    juce::TextButton tabs[5];
     std::unique_ptr<juce::Component> page;
     int current = -1;
     explicit SettingsContent(SettingsHost h) : host(std::move(h)) {
@@ -505,26 +508,27 @@ struct SettingsContent : juce::Component {
                 const int c = sp->current; sp->current = -1; sp->show(c);   // rebuild for the new mode
             });
         };
-        static const char* names[] = { "General", "Audio", "Grade scale", "Presets" };
-        for (int i = 0; i < 4; ++i) {
-            tabs[i].setButtonText(names[i]);
-            tabs[i].setConnectedEdges((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 3 ? juce::Button::ConnectedOnRight : 0));
+        static const char* names[] = { N("General"), N("Audio"), N("Grade scale"), N("Presets"), N("Sheets") };
+        for (int i = 0; i < 5; ++i) {
+            tabs[i].setButtonText(T(names[i]));
+            tabs[i].setConnectedEdges((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 4 ? juce::Button::ConnectedOnRight : 0));
             tabs[i].onClick = [this, i] { show(i); };
             addAndMakeVisible(tabs[i]);
         }
-        setSize(980, 700);
+        setSize(1180, 760);
     }
     bool studio() const { return host.getStudio && host.getStudio(); }
     void show(int i) {
         if (i == 2 && studio()) i = 0;   // no grade scale in Studio QC
         if (i == current) return;
         current = i;
-        for (int k = 0; k < 4; ++k) tabs[k].setToggleState(k == i, juce::dontSendNotification);
+        for (int k = 0; k < 5; ++k) tabs[k].setToggleState(k == i, juce::dontSendNotification);
         page.reset();
         if (i == 0) page = std::make_unique<GeneralPage>(host);
         else if (i == 1) page = std::make_unique<AudioPage>(host);
         else if (i == 2) page = std::make_unique<ScalePage>(host);
-        else page = std::make_unique<PresetsPage>(host);
+        else if (i == 3) page = std::make_unique<PresetsPage>(host);
+        else page = makeSheetsPage(host);
         addAndMakeVisible(*page);
         resized();
     }
@@ -536,22 +540,31 @@ struct SettingsContent : juce::Component {
         const bool st = studio();
         tabs[2].setVisible(!st);
         tabs[1].setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
-        auto top = getLocalBounds().removeFromTop(56).withSizeKeepingCentre((st ? 3 : 4) * 120, 32);
-        for (int k = 0; k < 4; ++k) if (tabs[k].isVisible()) tabs[k].setBounds(top.removeFromLeft(120));
+        auto top = getLocalBounds().removeFromTop(56).withSizeKeepingCentre((st ? 4 : 5) * 120, 32);
+        for (int k = 0; k < 5; ++k) if (tabs[k].isVisible()) tabs[k].setBounds(top.removeFromLeft(120));
         if (page) page->setBounds(getLocalBounds().withTrimmedTop(57));
     }
 };
 
 } // namespace
 
-SettingsWindow::SettingsWindow(SettingsHost host, int pg) : juce::DocumentWindow("MARK Settings", pal().pn, closeButton) {
+SettingsWindow::SettingsWindow(SettingsHost host, int pg) : juce::DocumentWindow(T("MARK Settings"), pal().pn, closeButton) {
     setUsingNativeTitleBar(true);
     auto* c = new SettingsContent(std::move(host));
     setContentOwned(c, true);
     setResizable(true, false);
-    setResizeLimits(820, 560, 2000, 1600);
-    centreWithSize(980, 700);
+    setResizeLimits(1000, 600, 2400, 1800);   // Sheets: controls and preview side by side
+    centreWithSize(1180, 760);
     c->show(pg);
+}
+
+void SettingsWindow::rebuild() {
+    setName(T("MARK Settings"));
+    if (auto* c = dynamic_cast<SettingsContent*>(getContentComponent())) {
+        static const char* names[] = { N("General"), N("Audio"), N("Grade scale"), N("Presets"), N("Sheets") };
+        for (int i = 0; i < 5; ++i) c->tabs[i].setButtonText(T(names[i]));
+        const int keep = c->current; c->current = -1; c->show(keep);
+    }
 }
 
 void SettingsWindow::showPage(int pg) {

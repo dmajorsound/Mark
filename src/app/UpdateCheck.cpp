@@ -77,13 +77,13 @@ static bool ownPage(const std::string& u) {
     return true;
 }
 
-UpdateCheck::UpdateCheck() : juce::Thread("MARK update check") {
+UpdateCheck::UpdateCheck() : juce::Thread("MARK update check") {   // i18n: no (internal, not shown)
     if (g_started.exchange(true)) return;   // once per app start
     mine = true;
 #if JUCE_LINUX
     // test hook (Linux builds are not shipped and have no HTTPS here): pretend that this release is out
     if (const char* t = std::getenv("MARK_TEST_UPDATE")) {
-        if (plainTag(t)) { { std::lock_guard<std::mutex> l(g_mu); g_tag = t; g_url = std::string(kPages) + "Mark/releases/tag/" + t; } g_state = 1; return; }
+        if (plainTag(t)) { { std::lock_guard<std::mutex> l(g_mu); g_tag = t; g_url = std::string(kPages) + "Mark/releases/tag/" + t; } g_state = 1; return; }   // i18n: no (internal, not shown)
     }
 #endif
     startThread(juce::Thread::Priority::low);
@@ -116,7 +116,7 @@ void openInstallerNow(const juce::File& f) {
     juce::ChildProcess att;
     if (att.start(juce::StringArray { "/usr/bin/hdiutil", "attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount, f.getFullPathName() }, 0))
         att.waitForProcessToFinish(60000);
-    const juce::File pkg(mount + "/Install MARK.pkg");
+    const juce::File pkg(mount + "/Install MARK.pkg");   // i18n: no (internal, not shown)
     juce::ChildProcess op;
     if (op.start(juce::StringArray { "/usr/bin/open", pkg.existsAsFile() ? pkg.getFullPathName() : f.getFullPathName() }, 0))
         op.waitForProcessToFinish(15000);
@@ -129,7 +129,7 @@ void openInstallerNow(const juce::File& f) {
 
 struct Job final : juce::Thread {
     Job(std::string urlToGet, std::string fileToOpen, bool installAfter)
-        : juce::Thread("MARK update download"), url(std::move(urlToGet)), openPath(std::move(fileToOpen)), install(installAfter) { startThread(juce::Thread::Priority::low); }
+        : juce::Thread("MARK update download"), url(std::move(urlToGet)), openPath(std::move(fileToOpen)), install(installAfter) { startThread(juce::Thread::Priority::low); }   // i18n: no (internal, not shown)
     ~Job() override {
         signalThreadShouldExit();
         { const juce::ScopedLock l(lock); if (stream) stream->cancel(); }
@@ -145,27 +145,27 @@ struct Job final : juce::Thread {
         if (dir == juce::File()) dir = mark::UpdateCheck::folder();
         const juce::String name = juce::String(url).fromLastOccurrenceOf("/", false, false);
         const juce::File target = dir.getChildFile(juce::File::createLegalFileName(name)), part = dir.getChildFile(target.getFileName() + ".part");
-        if (name.isEmpty() || !dir.createDirectory()) { fail(part, "the folder cannot be written"); return; }
+        if (name.isEmpty() || !dir.createDirectory()) { fail(part, "the folder cannot be written"); return; }   // i18n: no (internal, not shown)
         part.deleteFile();
         juce::int64 total = -1, done = 0;
-        bool whole = false; std::string why = "no connection";
+        bool whole = false; std::string why = "no connection";   // i18n: no (internal, not shown)
         {
             juce::WebInputStream in(juce::URL(juce::String(url)), false);
-            in.withExtraHeaders("User-Agent: MARK/" MARK_VERSION_STRING "\r\n")
+            in.withExtraHeaders("User-Agent: MARK/" MARK_VERSION_STRING "\r\n")   // i18n: no (internal, not shown)
               .withConnectionTimeout(30000)       // also: gives up when nothing arrives for 30 s
               .withNumRedirectsToFollow(5);       // GitHub hands the file out from objects.githubusercontent.com
             { const juce::ScopedLock l(lock); stream = &in; }
             if (!threadShouldExit() && in.connect(nullptr)) {
                 const int code = in.getStatusCode();
-                if (code != 200) why = "the server answered " + std::to_string(code);
+                if (code != 200) why = "the server answered " + std::to_string(code);   // i18n: no (internal, not shown)
                 else if (auto out = part.createOutputStream(0x8000)) {
                     total = in.getTotalLength();
                     juce::HeapBlock<char> buf(0x8000);
-                    why = "the connection broke off";
+                    why = "the connection broke off";   // i18n: no (internal, not shown)
                     while (!threadShouldExit() && !in.isExhausted() && !in.isError()) {
                         const int n = in.read(buf.get(), 0x8000);
                         if (n <= 0) break;
-                        if (!out->write(buf.get(), (size_t)n)) { why = "the disk is full or the folder cannot be written"; done = -1; break; }
+                        if (!out->write(buf.get(), (size_t)n)) { why = "the disk is full or the folder cannot be written"; done = -1; break; }   // i18n: no (internal, not shown)
                         done += n;
                         { std::lock_guard<std::mutex> l(d_mu); d_prog = total > 0 ? juce::jlimit(0.0, 1.0, (double)done / (double)total) : -1.0; }
                         if (total > 0 && done >= total) break;
@@ -174,14 +174,14 @@ struct Job final : juce::Thread {
                     out.reset();
                     // whole: exactly as long as the server said (without a length: an installer, not an error page)
                     whole = done > 0 && !in.isError() && (total > 0 ? done == total && part.getSize() == total : done > 500000);
-                } else why = "the folder cannot be written";
+                } else why = "the folder cannot be written";   // i18n: no (internal, not shown)
             }
             { const juce::ScopedLock l(lock); stream = nullptr; }
         }
         if (threadShouldExit()) { part.deleteFile(); std::lock_guard<std::mutex> l(d_mu); d_state = 0; return; }
         if (!whole) { fail(part, why); return; }
         target.deleteFile();
-        if (!part.moveFileTo(target)) { fail(part, "the file cannot be saved"); return; }
+        if (!part.moveFileTo(target)) { fail(part, "the file cannot be saved"); return; }   // i18n: no (internal, not shown)
         { std::lock_guard<std::mutex> l(d_mu); d_state = 2; d_prog = 1.0; d_path = target.getFullPathName().toStdString(); d_err.clear(); }
         if (install && !threadShouldExit()) openInstallerNow(target);
     }
@@ -194,7 +194,7 @@ std::unique_ptr<Job> d_job;     // (message thread and the object's destructor o
 
 juce::PropertiesFile::Options settingsFile() {
     juce::PropertiesFile::Options o;
-    o.applicationName = "MARK"; o.folderName = "dmajorsound"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support";
+    o.applicationName = "MARK"; o.folderName = "dmajorsound"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support";   // i18n: no (internal, not shown)
     return o;
 }
 } // namespace
@@ -251,7 +251,7 @@ void UpdateCheck::run() {
     juce::String js;
     {
         juce::WebInputStream in(juce::URL(kApi), false);
-        in.withExtraHeaders("Accept: application/vnd.github+json\r\nUser-Agent: MARK/" MARK_VERSION_STRING "\r\n")
+        in.withExtraHeaders("Accept: application/vnd.github+json\r\nUser-Agent: MARK/" MARK_VERSION_STRING "\r\n")   // i18n: no (internal, not shown)
           .withConnectionTimeout(4000)
           .withNumRedirectsToFollow(3);
         { const juce::ScopedLock l(streamLock); stream = &in; }

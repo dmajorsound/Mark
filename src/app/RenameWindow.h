@@ -1,4 +1,5 @@
 #pragma once
+#include "Lang.h"
 // Batch renaming before the analysis: rules on the left (applied in order), the preview Old -> New on the right,
 // templates (named rule sets) on top. Renames the files on disk; Undo puts the last batch back.
 #include "Library.h"
@@ -40,11 +41,12 @@ private:
     int selected = -1;
     std::vector<RenamePlan> plans;
     int changing = 0, counters = 0, empties = 0;
+    bool messageIsError = false;   // the message line in red
 
     juce::ComboBox templates;
-    juce::TextButton saveTpl { "Save as template" }, delTpl { "Delete" };
-    juce::TextButton addBtn { "Add rule" }, upBtn { "Up" }, downBtn { "Down" }, removeBtn { "Remove" };
-    juce::TextButton undoBtn { "Undo last rename" }, renameBtn { "Rename" }, closeBtn { "Close" };
+    juce::TextButton saveTpl { T("Save as template") }, delTpl { T("Delete") };
+    juce::TextButton addBtn { T("Add rule") }, upBtn { T("Up") }, downBtn { T("Down") }, removeBtn { T("Remove") };
+    juce::TextButton undoBtn { T("Undo last rename") }, renameBtn { T("Rename") }, closeBtn { T("Close") };
     juce::ListBox preview { "preview", this };
     juce::OwnedArray<juce::Component> fields;        // the selected rule's editors
     struct Tpl { juce::String name; std::vector<RenameRule> rules; };

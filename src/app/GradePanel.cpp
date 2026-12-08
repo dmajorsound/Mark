@@ -1,4 +1,5 @@
 #include "GradePanel.h"
+#include "Lang.h"
 #include "Panels.h"
 
 namespace mark {
@@ -51,9 +52,9 @@ void SpellEditor::addPopupMenuItems(juce::PopupMenu& m, const juce::MouseEvent* 
             }
     }
     if (!menuRange.isEmpty()) {
-        if (menuSuggestions.isEmpty()) m.addItem(9999, "No suggestions", false);
+        if (menuSuggestions.isEmpty()) m.addItem(9999, T("No suggestions"), false);
         for (int i = 0; i < menuSuggestions.size(); ++i) m.addItem(9000 + i, menuSuggestions[i]);
-        m.addItem(9100, "Learn spelling");
+        m.addItem(9100, T("Learn spelling"));
         m.addSeparator();
     }
     TextEditor::addPopupMenuItems(m, e);
@@ -76,13 +77,13 @@ GradePanel::GradePanel(Library& l) : lib(l) {
     viewport.setScrollBarThickness(8);
     addAndMakeVisible(viewport);
 
-    static const char* qcText[] = { "Approved", "Notes", "Correction" };
-    static const char* qcHint[] = { "Approved: everything is there, the delivery rules are met",
-                                    "Approved with notes: accepted, the notes are for next time",
-                                    "Needs correction: not passed, a new submission is needed" };
+    static const char* qcText[] = { N("Approved"), N("Notes"), N("Correction") };
+    static const char* qcHint[] = { N("Approved: everything is there, the delivery rules are met"),
+                                    N("Approved with notes: accepted, the notes are for next time"),
+                                    N("Needs correction: not passed, a new submission is needed") };
     for (int i = 0; i < 3; ++i) {
         auto& b = content.qcButtons[i];
-        b.setButtonText(qcText[i]);
+        b.setButtonText(T(qcText[i]));
         b.getProperties().set("hint", qcHint[i]);
         b.setWantsKeyboardFocus(false);
         b.setConnectedEdges((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 2 ? juce::Button::ConnectedOnRight : 0));
@@ -107,12 +108,11 @@ GradePanel::GradePanel(Library& l) : lib(l) {
     content.waive.onClick = [this] { if (Item* it = lib.current(); it && !loading) { it->input.waiveLate = content.waive.getToggleState(); changed(); } };
     content.addAndMakeVisible(content.waive);
     content.comment.getProperties().set("hint", "Feedback for the student · misspelled words are underlined, right-click for suggestions"_u);
-    content.comment.setTextToShowWhenEmpty("Your feedback for the student ...", pal().mu);
+    content.comment.setTextToShowWhenEmpty(T("Your feedback for the student ..."), pal().mu);
     content.comment.language = [this] { return feedbackLanguage ? feedbackLanguage() : juce::String("en"); };
     content.comment.onEdited = [this] { if (Item* it = lib.current(); it && !loading) { it->comment = content.comment.getText().toStdString(); changed(); } };
     content.addAndMakeVisible(content.comment);
-    content.fixTypos.getProperties().set("hint", "Corrects the typos in the feedback with the system's spelling (the autocorrection macOS uses), "
-                                                 "plus double spaces and capitals at sentence starts · Cmd+Z takes it back"_u);
+    content.fixTypos.getProperties().set("hint", "Corrects the typos in the feedback with the system's spelling (the autocorrection macOS uses), plus double spaces and capitals at sentence starts · Cmd+Z takes it back"_u);
     content.fixTypos.setWantsKeyboardFocus(false);
     content.fixTypos.onClick = [this] {
         auto& ed = content.comment;
@@ -126,7 +126,7 @@ GradePanel::GradePanel(Library& l) : lib(l) {
             ed.recheck();
             if (ed.onEdited) ed.onEdited();
         }
-        content.fixNote = fixes == 0 ? juce::String("nothing to fix") : juce::String(fixes) + (fixes == 1 ? " correction" : " corrections");
+        content.fixNote = fixes == 0 ? T("nothing to fix") : TF(fixes == 1 ? "{1} correction" : "{1} corrections", fixes);
         content.repaint();
         juce::Timer::callAfterDelay(4000, [sp = juce::Component::SafePointer<GradePanel>(this)] { if (sp) { sp->content.fixNote.clear(); sp->content.repaint(); } });
     };
@@ -142,7 +142,7 @@ void GradePanel::rebuildCriteria() {
         e->setInputRestrictions(5, "0123456789.,");
         e->setJustification(juce::Justification::centred);
         e->setFont(monoFont(12.5f));
-        e->getProperties().set("hint", juce::String::fromUTF8(g.criteria[i].name.c_str()) + ": points (empty = MARK's suggestion)");
+        e->getProperties().set("hint", TF("{1}: points (empty = MARK's suggestion)", T(juce::String::fromUTF8(g.criteria[i].name.c_str()))));
         e->onTextChange = [this, i, e] {
             Item* it = lib.current();
             if (!it || loading) return;
@@ -265,26 +265,26 @@ void GradePanel::Content::paint(juce::Graphics& g) {
     Item* it = lib.current();
     const bool ready = it && it->state == Item::State::Ready;
     auto label = [&](juce::Rectangle<int> r, const juce::String& t) { g.setFont(uiFont(12.5f, true)); g.setColour(p.ink); g.drawText(t, r, juce::Justification::centredLeft, true); };
-    label(qcLabel, "Quality check");
+    label(qcLabel, T("Quality check"));
     g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-    if (ready) g.drawText(it->qcChoice < 0 ? "MARK's suggestion from the checks · click to decide"_u
-                                           : "Your decision · MARK suggested: "_u + juce::String(verdictText(it->verdict)),
+    if (ready) g.drawText(it->qcChoice < 0 ? T("MARK's suggestion from the checks · click to decide")
+                                           : TF("Your decision · MARK suggested: {1}", juce::String::fromUTF8(verdictText(it->verdict))),
                           qcNote, juce::Justification::centredLeft, true);
     const Grading& gr = lib.presets()[(size_t)lib.presetIndex()].grading;
     {
         auto cl = critLabel;
         g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-        const juce::String note = "grey = suggestion";
+        const juce::String note = T("grey = suggestion");
         const int nw = juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), note) + 4;
         if (cl.getWidth() > nw + 140) g.drawText(note, cl.removeFromRight(nw), juce::Justification::centredRight, false);
-        label(cl, gr.mode == Grading::Mode::Grade ? "Criteria · grade"_u : "Criteria · points"_u);
+        label(cl, T(gr.mode == Grading::Mode::Grade ? "Criteria · grade" : "Criteria · points"));
     }
     for (size_t i = 0; i < critRows.size() && i < gr.criteria.size(); ++i) {
         auto cr = critRows[i];
         auto right = cr.removeFromRight(118);
         right.removeFromLeft(64);
         g.setFont(uiFont(12.5f)); g.setColour(p.ink);
-        g.drawText(juce::String::fromUTF8(gr.criteria[i].name.c_str()), cr, juce::Justification::centredLeft, true);
+        g.drawText(T(juce::String::fromUTF8(gr.criteria[i].name.c_str())), cr, juce::Justification::centredLeft, true);
         g.setFont(monoFont(12.0f, false)); g.setColour(p.mu);
         g.drawText("/ " + juce::String(formatNumber(gr.criteria[i].maxPoints)), right.withTrimmedLeft(8), juce::Justification::centredLeft, false);
     }
@@ -292,7 +292,7 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         auto lr = lateLabel;
         lr.removeFromRight(162);
         g.setFont(uiFont(12.5f)); g.setColour(p.ink);
-        g.drawText("Days late", lr, juce::Justification::centredLeft, true);
+        g.drawText(T("Days late"), lr, juce::Justification::centredLeft, true);
     }
     // the result
     g.setColour(p.tb); g.fillRoundedRectangle(resultBox.toFloat(), 8.0f);
@@ -301,17 +301,17 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         const Result& res = it->result;
         auto in = resultBox.reduced(12, 8);
         auto top = in.removeFromTop(32);
-        const juce::String pass = res.passed ? "Passed" : "Not passed";
+        const juce::String pass = T(res.passed ? "Passed" : "Not passed");
         const float pw = (float)juce::GlyphArrangement::getStringWidthInt(uiFont(10.5f, true), pass) + 24.0f;
         drawChip(g, top.toFloat().removeFromRight(pw).withSizeKeepingCentre(pw, 22.0f), pass, res.passed ? p.pass : p.fail);
         top.removeFromRight((int)pw + 8);
         g.setFont(uiFont(19.0f, true)); g.setColour(p.ink);
         const juce::String big = gr.mode == Grading::Mode::Grade
-            ? juce::String(res.grade) + "  " + juce::String::fromUTF8(res.gradeLabelEn.c_str())
-            : juce::String(formatNumber(res.exercisePoints)) + " / " + juce::String(formatNumber(gr.pointsMax)) + " points";
+            ? juce::String(res.grade) + "  " + juce::String::fromUTF8((german() ? res.gradeLabelDe : res.gradeLabelEn).c_str())
+            : TF("{1} / {2} points", formatNumber(res.exercisePoints), formatNumber(gr.pointsMax));
         g.drawText(big, top, juce::Justification::centredLeft, true);
         juce::String sub = juce::String(formatNumber(res.total)) + " / " + juce::String(formatNumber(res.totalMax)) + " = " + juce::String(formatNumber(res.percent)) + " %";
-        if (res.latePenaltyPercent > 0) sub << "  (late -" << formatNumber(res.latePenaltyPercent) << " %)";
+        if (res.latePenaltyPercent > 0) sub << "  " << TF("(late -{1} %)", formatNumber(res.latePenaltyPercent));
         if (!res.passed && !res.notPassedReasons.empty()) sub << " · "_u << juce::String(res.notPassedReasons[0]);
         g.setFont(uiFont(11.0f)); g.setColour(p.mu);
         g.drawText(sub, in, juce::Justification::centredLeft, true);
@@ -319,12 +319,12 @@ void GradePanel::Content::paint(juce::Graphics& g) {
     {
         auto cl = commentLabel;
         if (ready && (fixNote.isNotEmpty() || comment.misses() > 0)) {
-            const juce::String t = fixNote.isNotEmpty() ? fixNote : juce::String(comment.misses()) + (comment.misses() == 1 ? " typo?" : " typos?");
+            const juce::String t = fixNote.isNotEmpty() ? fixNote : TF(comment.misses() == 1 ? "{1} typo?" : "{1} typos?", comment.misses());
             g.setFont(uiFont(11.0f)); g.setColour(fixNote.isNotEmpty() ? p.mu : p.failMark);
             g.drawText(t, cl.removeFromRight(juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), t) + 4), juce::Justification::centredRight, false);
             cl.removeFromRight(8);
         }
-        label(cl, "Feedback for the student");
+        label(cl, T("Feedback for the student"));
     }
 }
 

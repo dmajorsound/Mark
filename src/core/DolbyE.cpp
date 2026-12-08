@@ -1,3 +1,4 @@
+#include "I18n.h"
 #include "DolbyE.h"
 #include <algorithm>
 
@@ -69,7 +70,7 @@ std::string dolbyEProgrammeName(int c) {
         case 4: return "4.0";
         case 6: return "5.1";
         case 8: return "7.1";
-        default: return std::to_string(c) + " ch";
+        default: return trf("{1} ch", c);
     }
 }
 
@@ -85,6 +86,22 @@ Audio dolbyEProgramme(const DolbyEStream& s, int programme) {
     for (int c = 0; c < s.size[(size_t)programme]; ++c) {
         const int src = s.firstChannel[(size_t)programme] + c;
         if (src < s.all.channels()) a.ch.push_back(s.all.ch[(size_t)src]);
+    }
+    return a;
+}
+
+Audio takeDolbyEProgramme(DolbyEStream& s, int programme) {
+    Audio a;
+    a.sampleRate = s.all.sampleRate;
+    a.bitsPerSample = 24;
+    a.tcStartSec = s.all.tcStartSec;
+    a.dolbyE = s.info;
+    if (programme < 0 || programme >= (int)s.size.size()) programme = 0;
+    a.dolbyE.programme = programme;
+    if (s.size.empty()) return a;
+    for (int c = 0; c < s.size[(size_t)programme]; ++c) {
+        const int src = s.firstChannel[(size_t)programme] + c;
+        if (src < s.all.channels()) a.ch.push_back(std::move(s.all.ch[(size_t)src]));
     }
     return a;
 }

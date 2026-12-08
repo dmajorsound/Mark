@@ -1,6 +1,9 @@
 // Renders MARK's pages into PNG files (the build's visual check; also used for the screenshots before a release).
 // Makes two test files: a clean stereo mix and one with typical student mistakes.
 #include "../src/app/MainComponent.h"
+#include "../src/app/SheetEditor.h"
+#include "../src/app/Export.h"
+#include "../src/app/Feedback.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <random>
 #include <cstdlib>
@@ -47,6 +50,29 @@ static void writeWav(const juce::File& f, double fs, double seconds, bool faulty
 }
 
 // a 5.1 test mix: dialogue-like centre, music L/R, atmo in the surrounds, an LFE hit every 2 s
+// a 7.1 split mono set (Pro Tools names: L R C LFE Lss Rss Lsr Rsr), only the files with the given tags
+static void write71Split(const juce::File& folder, const juce::String& name, std::initializer_list<const char*> only) {
+    const double fs = 48000; const int n = (int)(fs * 20);
+    static const char* tags[] = { "L", "R", "C", "LFE", "Lss", "Rss", "Lsr", "Rsr" };
+    const double freq[] = { 220, 277, 180, 45, 330, 392, 440, 523 };
+    const double tw = juce::MathConstants<double>::twoPi;
+    juce::WavAudioFormat wav;
+    for (int c = 0; c < 8; ++c) {
+        bool want = false; for (auto* t : only) if (juce::String(t) == tags[c]) want = true;
+        if (!want) continue;
+        juce::AudioBuffer<float> b(1, n);
+        for (int i = 0; i < n; ++i) {
+            const double t = i / fs, env = 0.5 + 0.5 * std::sin(tw * 0.25 * t + c);
+            b.setSample(0, i, (float)(0.12 * env * std::sin(tw * freq[c] * t)));
+        }
+        const juce::File f = folder.getChildFile(name + "." + tags[c] + ".wav");
+        f.deleteFile();
+        std::unique_ptr<juce::OutputStream> os(f.createOutputStream());
+        auto w = wav.createWriterFor(os, juce::AudioFormatWriterOptions().withSampleRate(fs).withNumChannels(1).withBitsPerSample(24));
+        if (w) w->writeFromAudioSampleBuffer(b, 0, n);
+    }
+}
+
 static void write51(const juce::File& folder, const juce::String& name, bool film, bool split, bool dropLs) {
     const double fs = 48000; const int n = (int)(fs * 24);
     juce::AudioBuffer<float> b(6, n);
@@ -118,8 +144,27 @@ static void shot(MainComponent& mc, const juce::File& dir, const juce::String& n
 }
 
 static juce::File dir;
+// the sheet preview without a PDF writer (Linux): headless Chrome prints the page, pdftoppm makes pictures of it
+static bool chromePreview(const juce::String& html, const SheetLayout&, std::vector<juce::Image>& pages) {
+    const juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mark_sheet_preview");
+    dir.deleteRecursively(); dir.createDirectory();
+    const juce::File h = dir.getChildFile("sheet.html"), pdf = dir.getChildFile("sheet.pdf");
+    h.replaceWithText(html);
+    const juce::String cmd = "google-chrome --headless --no-sandbox --disable-gpu --no-pdf-header-footer --print-to-pdf=\"" + pdf.getFullPathName() + "\" \""
+                           + h.getFullPathName() + "\" >/dev/null 2>&1 && pdftoppm -r 108 -png \"" + pdf.getFullPathName() + "\" \"" + dir.getChildFile("p").getFullPathName() + "\"";
+    if (std::system(cmd.toRawUTF8()) != 0) return false;
+    juce::Array<juce::File> fs = dir.findChildFiles(juce::File::findFiles, false, "p-*.png");
+    fs.sort();
+    for (auto& f : fs) pages.push_back(juce::ImageFileFormat::loadFrom(f));
+    return !pages.empty();
+}
+
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
+    setSheetPreviewRendererForTests(chromePreview);
+    // MARK starts in German: the shots show the German interface (MARK_LANG=en for the English one)
+    loadLanguageTable();
+    setLanguage(std::getenv("MARK_LANG") && juce::String(std::getenv("MARK_LANG")) == "en" ? Lang::En : Lang::De);
     const juce::File out = argc > 1 ? juce::File(juce::String(argv[1])) : juce::File::getCurrentWorkingDirectory().getChildFile("shots");
     out.createDirectory();
     dir = out;
@@ -238,6 +283,45 @@ int main(int argc, char** argv) {
             mc.refreshAllForTests();
             mc.viewer().setMode(Viewer::Mode::Wave);
             shot(mc, out, "15_review_51_split");
+            // 7.1 split mono in two drops: first L R C LFE Lss Rss, then the rear pair joins the set
+            {
+                const juce::File s71 = tmp.getChildFile("surround71");
+                s71.createDirectory();
+                write71Split(s71, "Trailer_Mix71", { "L", "R", "C", "LFE", "Lss", "Rss" });
+                juce::Array<juce::File> first;
+                for (auto* t : { "L", "R", "C", "LFE", "Lss", "Rss" }) first.add(s71.getChildFile("Trailer_Mix71."_u + t + ".wav"));
+                mc.addFiles(first);
+                mc.library().waitForAll(60000);
+                write71Split(s71, "Trailer_Mix71", { "Lsr", "Rsr" });
+                mc.addFiles({ s71.getChildFile("Trailer_Mix71.Lsr.wav"), s71.getChildFile("Trailer_Mix71.Rsr.wav") });
+                mc.library().waitForAll(60000);
+                int sets = 0, ch = 0;
+                for (int i = 0; i < mc.library().size(); ++i)
+                    if (mc.library().at(i).file.getFileName().startsWith("Trailer_Mix71")) { ++sets; ch = mc.library().at(i).parts.size(); mc.library().select(i); }
+                std::printf("7.1 split in two drops: %d entr%s, %d channels\n", sets, sets == 1 ? "y" : "ies", ch);
+                if (sets != 1 || ch != 8) { std::printf("FAIL: the rear pair did not join the 7.1 set\n"); return 1; }
+                mc.library().waitForAll(20000);
+                mc.refreshAllForTests();
+                mc.viewer().setMode(Viewer::Mode::Wave);
+                shot(mc, out, "15b_review_71_split");
+                // a lone left file: reported as a stereo set with R missing; R in a later drop completes it
+                write71Split(s71, "Promo_ST", { "L" });
+                mc.addFiles({ s71.getChildFile("Promo_ST.L.wav") });
+                mc.library().waitForAll(60000);
+                write71Split(s71, "Promo_ST", { "R" });
+                mc.addFiles({ s71.getChildFile("Promo_ST.R.wav") });
+                mc.library().waitForAll(60000);
+                int st = 0, stc = 0;
+                for (int i = 0; i < mc.library().size(); ++i)
+                    if (mc.library().at(i).file.getFileName().startsWith("Promo_ST")) { ++st; stc = mc.library().at(i).parts.size(); }
+                std::printf("stereo split in two drops: %d entr%s, %d parts\n", st, st == 1 ? "y" : "ies", stc);
+                if (st != 1 || stc != 2) { std::printf("FAIL: R did not join L\n"); return 1; }
+                // take them out again (the shots after this expect the earlier list)
+                std::vector<int> rm;
+                for (int i = 0; i < mc.library().size(); ++i)
+                    if (mc.library().at(i).file.getFileName().startsWith("Trailer_Mix71") || mc.library().at(i).file.getFileName().startsWith("Promo_ST")) rm.push_back(i);
+                mc.library().remove(rm);
+            }
             // Dolby E 5.1+2, programme 1 (5.1), in the X-ray view. No Dolby E encoder here: the test 5.1 audio stands in
             // for the decoded programme (the decoding itself is tested in mark_media_tests with FFmpeg's test stream)
             decodeHookForTests = [](Audio& a, juce::String& format, const juce::File& f) {
@@ -289,7 +373,7 @@ int main(int argc, char** argv) {
             }
         }
         mc.openSettings(0);
-        for (int pg = 0; pg < 4; ++pg) {
+        for (int pg = 0; pg < 5; ++pg) {
             mc.openSettings(pg);
             if (auto* w = mc.settingsWindowForTests()) {
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
@@ -299,6 +383,57 @@ int main(int argc, char** argv) {
                 const juce::File f = out.getChildFile("13_settings_" + juce::String(pg) + ".png");
                 f.deleteFile();
                 if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+            }
+        }
+        // Sheets with an own template: logo, header text, colours, grade and QC result side by side
+        {
+            SheetTemplates tp = loadSheetTemplates();
+            SheetLayout l = defaultSheetLayout(SheetKind::Feedback);
+            l.name = "Class sheet";
+            const juce::File logo = juce::File(MARK_SOURCE_DIR).getChildFile("resources/dm_logo.png");
+            l.logoPath = logo.getFullPathName(); l.logoAlign = 0; l.logoHeightMm = 10.0;
+            l.headerText = "{course}\n{teacher}";
+            l.colAccent = "#3d7fb8"; l.colPass = "#2f7a43";
+            l.fontHeading = "Red Hat Mono"; l.sizeTitle = 20.0;
+            for (auto& bk : l.blocks) {
+                if (bk.id == "header") bk.on = true;
+                if (bk.id == "status" || bk.id == "result") bk.half = true;
+                if (bk.id == "reaper") bk.on = false;
+            }
+            // the status next to the grade: move "result" right behind "status"
+            tp.layouts.push_back(l);
+            tp.activeFeedback = l.name;
+            saveSheetTemplates(tp);
+            mc.openSettings(0);
+            mc.openSettings(4);
+            if (auto* w = mc.settingsWindowForTests()) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+                auto* c = w->getContentComponent();
+                auto snap = [&](const char* name) {
+                    const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                    juce::PNGImageFormat png;
+                    const juce::File f = out.getChildFile(name);
+                    f.deleteFile();
+                    if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                };
+                snap("13_settings_4_class.png");
+                // the lower half of the controls (colours, logo, page)
+                std::function<juce::Viewport*(juce::Component*)> firstViewport = [&](juce::Component* x) -> juce::Viewport* {
+                    if (auto* v = dynamic_cast<juce::Viewport*>(x)) return v;
+                    for (auto* ch : x->getChildren()) if (auto* v = firstViewport(ch)) return v;
+                    return nullptr;
+                };
+                if (auto* v = firstViewport(c)) { v->setViewPosition(0, 100000); juce::MessageManager::getInstance()->runDispatchLoopUntil(100); }
+                snap("13_settings_4_lower.png");
+            }
+            // the sheet files themselves (Linux: HTML; the PDF comes from the Mac build)
+            if (auto* it = mc.library().current()) {
+                FeedbackInfo info; info.lang = "de"; info.teacher = "Bernd"; info.course = "Sound for Animation, WS 2026";
+                const Item sample = sampleItemForSheets(false);
+                out.getChildFile("sheet_feedback_class.html").replaceWithText(feedbackHtml(sample, mc.library().presets()[0], info, &l));
+                const SheetLayout rep = defaultSheetLayout(SheetKind::Report);
+                out.getChildFile("sheet_report_standard.html").replaceWithText(reportHtml(sampleItemForSheets(true), mc.library().presets()[0], 25.0, &rep));
+                (void)it;
             }
         }
         if (auto* it = mc.library().current()) {
@@ -359,6 +494,19 @@ int main(int argc, char** argv) {
                         const juce::File f = out.getChildFile("20_picture_" + juce::String((int)t) + "s.png");
                         f.deleteFile();
                         if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                    }
+                    // the offset row at the smallest window size: nothing may overlap
+                    {
+                        const auto keep = w->getBounds();
+                        w->setSize(780, 440);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                        auto* c = w->getContentComponent();
+                        const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                        juce::PNGImageFormat png;
+                        const juce::File f = out.getChildFile("20_picture_narrow.png");
+                        f.deleteFile();
+                        if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                        w->setBounds(keep);
                     }
                     if (auto* it = mc.library().current(); it && it->reel)
                         for (auto& c : it->reel->clips) std::printf("clip %s at %.2f s, %.2f s long, tc %s%s\n", c.file.getFileName().toRawUTF8(), c.at, c.info.duration, c.info.tcString.c_str(), c.byTimecode ? " (by timecode)" : "");
@@ -423,9 +571,23 @@ int main(int argc, char** argv) {
                 mc.metersForTests().setForTests({ -9.5f, -7.0f });
                 mc.resized();
                 shot(mc, out, "23_me_results");
+                // switching the language while MARK runs: everything on screen, the findings and the markers change
+                const Lang before = language();
+                mc.setAppLanguage(before == Lang::De ? Lang::En : Lang::De);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+                mc.resized();
+                shot(mc, out, "25_language_switched");
+                bool ok = true;
+                if (auto* it = mc.library().current())
+                    for (auto& c : it->checks)
+                        if (c.id == "rate" && juce::String::fromUTF8(c.label.c_str()) != (language() == Lang::De ? juce::String::fromUTF8("Abtastrate") : juce::String("Sample rate"))) ok = false;
+                std::printf("language switch: %s\n", ok ? "checks relabelled" : "FAIL: checks keep the old language");
+                if (!ok) return 1;
+                mc.setAppLanguage(before);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
             }
         }
-        for (int pg : { 0, 3 }) {
+        for (int pg : { 0, 3, 4 }) {
             mc.openSettings(pg);
             if (auto* w = mc.settingsWindowForTests()) {
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(200);

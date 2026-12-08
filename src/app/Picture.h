@@ -1,4 +1,5 @@
 #pragma once
+#include "Lang.h"
 // The picture reference: one video, or several clips on a reel (placed by their source timecode or by hand,
 // gaps black), shown in its own window in sync with the playhead.
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -70,12 +71,16 @@ private:
     void changed();
     void request(double t);
     void askTimecode(int clip);   // "Start at timecode ..."
+    void showOffset();            // the reel's offset into the field (as -hh:mm:ss:ff)
+    void takeOffset();            // the typed offset onto the reel
 
     struct Server;
     std::unique_ptr<Server> server;
     std::shared_ptr<Reel> reel;
     double length = 0.0, tc0 = 0.0, fps = 25.0;
-    juce::TextButton addBtn { "Add clips ..." }, minus { "-1 fr" }, plus { "+1 fr" }, shareBtn { "Same picture for all files" };
+    juce::TextButton addBtn { T("Add clips ...") }, minus { T("-1 fr") }, plus { T("+1 fr") }, minusSec { T("-1 s") }, plusSec { T("+1 s") }, shareBtn { T("Same picture for all files") };
+    juce::Label offsetLabel { {}, T("TC offset") };
+    juce::TextEditor offsetField;   // the picture's offset against the audio, typed as timecode
     juce::Image frame; juce::String frameClip; double frameTime = -1.0;
     int dragClip = -1; double dragFrom = 0.0, dragAt0 = 0.0; bool scrubbing = false;
     double lastShown = -1.0;

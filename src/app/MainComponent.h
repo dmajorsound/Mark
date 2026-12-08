@@ -1,4 +1,5 @@
 #pragma once
+#include "Lang.h"
 // MARK's one window: header (logo, views, Start · Review · Finish, help), the page, the footer with hover hints.
 #include "Library.h"
 #include "Export.h"
@@ -108,7 +109,7 @@ private:
     GradePanel grade { lib };
     // the right column: Findings and Grade as tabs (F / G)
     struct RightColumn : juce::Component {
-        juce::TextButton tabF { "Findings" }, tabG { "Grade" };
+        juce::TextButton tabF { T("Findings") }, tabG { T("Grade") };
         juce::String note;
         void paint(juce::Graphics& g) override {
             const auto& p = pal();
@@ -128,18 +129,19 @@ private:
     } right;
     void updateRightNote();
     int sideTab = 0;
-    juce::String feedbackLang { "de" };
+    juce::String feedbackLang { "de" };   // follows MARK's language
     int saveCounter = 0;
     juce::String teacher, course;
     bool studio = false;          // Studio QC: masters, flags, timecode, CSV; no grades, Moodle or feedback sheets
 public:
     void setStudioMode(bool s);
+    void setAppLanguage(Lang l);
 private:
     std::unique_ptr<SettingsWindow> settingsWin;
     std::unique_ptr<PictureWindow> pictureWin;
     std::unique_ptr<RenameWindow> renameWin;
-    juce::TextButton renameBtn { "Rename files ..." };
-    juce::TextButton selectAllBtn { "Select all" };   // Finish: every file for the exports
+    juce::TextButton renameBtn { T("Rename files ...") };
+    juce::TextButton selectAllBtn { T("Select all") };   // Finish: every file for the exports
     std::vector<juce::Rectangle<int>> finishRows;    // Finish: where each file's row is (click selects)
     int finishAnchor = -1;
     void updatePicture();
@@ -163,14 +165,14 @@ private:
     // a last look for typos before feedback leaves MARK; calls go() when it is fine (or Bernd says export anyway)
     void checkSpellingThen(const std::vector<Item*>& items, std::function<void()> go);
     MarkerList markers { lib };
-    juce::TextButton tabStart { "Start" }, tabReview { "Review" }, tabFinish { "Finish" };
-    juce::TextButton viewWave { "Wave" }, viewXray { "X-ray" }, pictureBtn { "Picture" }, stereoBtn { "Stereo" };
+    juce::TextButton tabStart { T("Start") }, tabReview { T("Review") }, tabFinish { T("Finish") };
+    juce::TextButton viewWave { T("Wave") }, viewXray { T("X-ray") }, pictureBtn { T("Picture") }, stereoBtn { T("Stereo") };
     juce::TextButton help { "?" };
-    juce::TextButton prevFile, prev { "Prev" }, playBtn { "Play" }, next { "Next" }, nextFile;
-    juce::TextButton zoomOut { "-" }, zoomIn { "+" }, addMarker { "Marker" }, ignore { "Ignore" };
-    juce::TextButton chooseBtn { "Choose files ..." }, exportBtn { "Export REAPER markers ..." }, reportBtn { "Export report ..." }, copyBtn { "Copy findings" };
-    juce::TextButton moodleBtn { "Export for Moodle ..." }, sheetsBtn { "Feedback sheets ..." }, qcListBtn { "Export QC list ..." };
-    juce::TextButton modeTeach { "Teaching" }, modeStudio { "Studio QC" };
+    juce::TextButton prevFile, prev { T("Prev") }, playBtn { T("Play") }, next { T("Next") }, nextFile;
+    juce::TextButton zoomOut { T("-") }, zoomIn { T("+") }, addMarker { T("Marker") }, ignore { T("Ignore") };
+    juce::TextButton chooseBtn { T("Choose files ...") }, exportBtn { T("Export REAPER markers ...") }, reportBtn { T("Export report ...") }, copyBtn { T("Copy findings") };
+    juce::TextButton moodleBtn { T("Export for Moodle ...") }, sheetsBtn { T("Feedback sheets ...") }, qcListBtn { T("Export QC list ...") };
+    juce::TextButton modeTeach { T("Teaching") }, modeStudio { T("Studio QC") };
     juce::ComboBox startPreset;
     struct TimeDisplay : juce::Component {
         std::function<juce::String()> text;

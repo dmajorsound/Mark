@@ -26,7 +26,9 @@ struct SpeechHit {
 
 struct MeResult {
     bool done = false;             // the search ran over the whole file
-    std::string error;             // why it could not run (models missing ...)
+    std::string error;             // why it could not run (models missing ...), in English (translated where shown)
+    bool needModels = false;       // the speech models are not downloaded yet
+    double modelMegabytes = 0.0;   // ... and how big they are
     std::vector<SpeechHit> hits;   // Words and Walla; Singing is kept to explain, never judged
     double voiceSeconds = 0.0;     // time Silero VAD marked as voice
     int regions = 0;               // stretches separated and listened to

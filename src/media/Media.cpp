@@ -1,7 +1,9 @@
+#include "I18n.h"   // N(): the error texts are translated where they are shown
 #include "Media.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
 
 #if MARK_HAS_FFMPEG
 extern "C" {
@@ -27,31 +29,68 @@ std::string mediaVersion() { return std::string("FFmpeg ") + av_version_info(); 
 bool decodeDolbyE(const Audio& carrier, int pair, int bits, DolbyEStream& out, std::string& error, const std::atomic<bool>* cancel) {
     out = DolbyEStream();
     const auto bursts = extractSmpte337(carrier, pair, bits);
-    if (bursts.empty()) { error = "No Dolby E frames found."; return false; }
+    if (bursts.empty()) { error = N("No Dolby E frames found."); return false; }
     DolbyEHeader h;
     for (const auto& b : bursts) { h = parseDolbyEHeader(b.payload.data(), b.payload.size()); if (h.ok) break; }
-    if (!h.ok) { error = "The Dolby E frame headers cannot be read."; return false; }
+    if (!h.ok) { error = N("The Dolby E frame headers cannot be read."); return false; }
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_DOLBY_E);
-    if (!codec) { error = "This build of MARK has no Dolby E decoder."; return false; }
+    if (!codec) { error = N("This build of MARK has no Dolby E decoder."); return false; }
     AVCodecContext* ctx = avcodec_alloc_context3(codec);
-    if (!ctx || avcodec_open2(ctx, codec, nullptr) < 0) { avcodec_free_context(&ctx); error = "The Dolby E decoder could not start."; return false; }
+    if (!ctx || avcodec_open2(ctx, codec, nullptr) < 0) { avcodec_free_context(&ctx); error = N("The Dolby E decoder could not start."); return false; }
     AVPacket* pkt = av_packet_alloc();
     AVFrame* fr = av_frame_alloc();
 
+    // Decoded frame by frame and resampled on the way (the decoder runs at 1792 samples per video frame, 44.8 kHz at
+    // 25 fps) straight onto the carrier's time line: no copy of the whole programme in between. (0.5.0 resampled the
+    // whole file in one call; on a long master that call failed and the result was silence without an error.)
     const int nch = h.channels;
     const int frameSamples = 1792;
-    std::vector<std::vector<float>> dec((size_t)nch);
-    for (auto& c : dec) c.reserve(bursts.size() * frameSamples);
     const double fs = carrier.sampleRate;
     const double period = fs / h.frameRate;   // carrier samples per video frame
     DolbyEInfo& info = out.info;
+    const int64_t len = carrier.length();
+    const int64_t off = bursts.front().sample;   // frame 0 at the first burst
+    out.all.sampleRate = fs;
+    out.all.bitsPerSample = 24;
+    out.all.tcStartSec = carrier.tcStartSec;
+    try { out.all.ch.assign((size_t)nch, std::vector<float>((size_t)len, 0.0f)); }
+    catch (const std::bad_alloc&) {
+        av_frame_free(&fr); av_packet_free(&pkt); avcodec_free_context(&ctx);
+        error = N("Not enough memory for the decoded Dolby E audio."); return false;
+    }
+    AVChannelLayout lay;
+    av_channel_layout_default(&lay, nch);
+    SwrContext* swr = nullptr;
+    if (swr_alloc_set_opts2(&swr, &lay, AV_SAMPLE_FMT_FLTP, (int)std::lround(fs), &lay, AV_SAMPLE_FMT_FLTP, h.sampleRate, 0, nullptr) < 0 || swr_init(swr) < 0) {
+        swr_free(&swr); av_channel_layout_uninit(&lay);
+        av_frame_free(&fr); av_packet_free(&pkt); avcodec_free_context(&ctx);
+        error = N("Resampling the Dolby E audio failed."); return false;
+    }
+    int64_t cursor = off;            // where the next resampled sample goes
+    bool swrFailed = false;
+    std::vector<std::vector<float>> tmp((size_t)nch, std::vector<float>(8192));
+    std::vector<uint8_t*> o((size_t)nch);
+    // pushes one decoded frame (or nullptr: a silent one) through the resampler onto the time line
+    auto push = [&](const float* const* in, int n) {
+        for (int c = 0; c < nch; ++c) o[(size_t)c] = (uint8_t*)tmp[(size_t)c].data();
+        const int got = swr_convert(swr, o.data(), 8192, (const uint8_t**)in, n);
+        if (got < 0) { swrFailed = true; return; }
+        for (int c = 0; c < nch; ++c) {
+            const int64_t k = std::min<int64_t>(got, len - cursor);
+            if (k > 0) std::copy(tmp[(size_t)c].begin(), tmp[(size_t)c].begin() + k, out.all.ch[(size_t)c].begin() + cursor);
+        }
+        cursor += got;
+    };
+    std::vector<float> zeros((size_t)frameSamples, 0.0f);
+    std::vector<const float*> zin((size_t)nch, zeros.data());
     bool lastBad = false;
     auto silentFrame = [&](double atSample) {
-        for (auto& c : dec) c.insert(c.end(), frameSamples, 0.0f);
+        push(zin.data(), frameSamples);
         ++info.badFrames;
         if (!lastBad) info.badTimes.push_back(atSample / fs);
         lastBad = true;
     };
+    std::vector<const float*> in((size_t)nch);
     for (size_t k = 0; k < bursts.size(); ++k) {
         if (cancel && cancel->load()) break;
         const auto& b = bursts[k];
@@ -64,10 +103,8 @@ bool decodeDolbyE(const Audio& carrier, int pair, int bits, DolbyEStream& out, s
             std::memcpy(pkt->data, b.payload.data(), b.payload.size());
             if (avcodec_send_packet(ctx, pkt) >= 0 && avcodec_receive_frame(ctx, fr) >= 0 && fr->nb_samples > 0) {
                 const int got = fr->ch_layout.nb_channels;
-                for (int c = 0; c < nch; ++c) {
-                    if (c < got) { const float* src = (const float*)fr->extended_data[c]; dec[(size_t)c].insert(dec[(size_t)c].end(), src, src + fr->nb_samples); }
-                    else dec[(size_t)c].insert(dec[(size_t)c].end(), (size_t)fr->nb_samples, 0.0f);
-                }
+                for (int c = 0; c < nch; ++c) in[(size_t)c] = c < got ? (const float*)fr->extended_data[c] : zeros.data();
+                push(in.data(), std::min(fr->nb_samples, frameSamples));
                 ok = true;
                 av_frame_unref(fr);
             }
@@ -75,49 +112,17 @@ bool decodeDolbyE(const Audio& carrier, int pair, int bits, DolbyEStream& out, s
         }
         if (ok) { ++info.frames; lastBad = false; }
         else silentFrame((double)b.sample);
+        if (swrFailed) break;
     }
+    if (!swrFailed) push(nullptr, 0);   // the resampler's tail
+    swr_free(&swr);
+    av_channel_layout_uninit(&lay);
     av_frame_free(&fr);
     av_packet_free(&pkt);
     avcodec_free_context(&ctx);
-    if (info.frames == 0) { error = "No Dolby E frame could be decoded."; return false; }
+    if (swrFailed) { error = N("Resampling the Dolby E audio failed."); return false; }
+    if (info.frames == 0) { error = N("No Dolby E frame could be decoded."); return false; }
 
-    // the decoder runs at 1792 samples per video frame (44.8 kHz at 25 fps): resample to the carrier's rate
-    std::vector<std::vector<float>> res((size_t)nch);
-    {
-        AVChannelLayout lay;
-        av_channel_layout_default(&lay, nch);
-        SwrContext* swr = nullptr;
-        if (swr_alloc_set_opts2(&swr, &lay, AV_SAMPLE_FMT_FLTP, (int)std::lround(fs), &lay, AV_SAMPLE_FMT_FLTP, h.sampleRate, 0, nullptr) < 0 || swr_init(swr) < 0) {
-            swr_free(&swr); error = "Resampling the Dolby E audio failed."; return false;
-        }
-        const int64_t inN = (int64_t)dec[0].size();
-        const int64_t outCap = av_rescale_rnd(inN, (int64_t)std::lround(fs), h.sampleRate, AV_ROUND_UP) + 4096;
-        for (auto& c : res) c.assign((size_t)outCap, 0.0f);
-        std::vector<const uint8_t*> in((size_t)nch);
-        std::vector<uint8_t*> o((size_t)nch);
-        for (int c = 0; c < nch; ++c) { in[(size_t)c] = (const uint8_t*)dec[(size_t)c].data(); o[(size_t)c] = (uint8_t*)res[(size_t)c].data(); }
-        int n1 = swr_convert(swr, o.data(), (int)outCap, in.data(), (int)inN);
-        if (n1 < 0) n1 = 0;
-        for (int c = 0; c < nch; ++c) o[(size_t)c] = (uint8_t*)(res[(size_t)c].data() + n1);
-        int n2 = swr_convert(swr, o.data(), (int)(outCap - n1), nullptr, 0);
-        if (n2 < 0) n2 = 0;
-        for (auto& c : res) c.resize((size_t)(n1 + n2));
-        swr_free(&swr);
-        av_channel_layout_uninit(&lay);
-    }
-
-    // onto the carrier's time line: frame 0 at the first burst
-    out.all.sampleRate = fs;
-    out.all.bitsPerSample = 24;
-    out.all.tcStartSec = carrier.tcStartSec;
-    const int64_t len = carrier.length();
-    const int64_t off = bursts.front().sample;
-    out.all.ch.assign((size_t)nch, std::vector<float>((size_t)len, 0.0f));
-    for (int c = 0; c < nch; ++c) {
-        const auto& r = res[(size_t)c];
-        const int64_t n = std::min<int64_t>((int64_t)r.size(), len - off);
-        if (n > 0) std::copy(r.begin(), r.begin() + n, out.all.ch[(size_t)c].begin() + off);
-    }
     info.decoded = true;
     info.config = dolbyEConfigName(h.progConf);
     info.pair = pair; info.bits = bits; info.frameRate = h.frameRate;
@@ -200,16 +205,16 @@ const VideoInfo& VideoReader::info() const { return impl->info; }
 
 bool VideoReader::open(const std::string& path, std::string& error) {
     auto& I = *impl;
-    if (avformat_open_input(&I.fmt, path.c_str(), nullptr, nullptr) < 0) { error = "The video cannot be opened."; return false; }
-    if (avformat_find_stream_info(I.fmt, nullptr) < 0) { error = "The video cannot be read."; return false; }
+    if (avformat_open_input(&I.fmt, path.c_str(), nullptr, nullptr) < 0) { error = N("The video cannot be opened."); return false; }
+    if (avformat_find_stream_info(I.fmt, nullptr) < 0) { error = N("The video cannot be read."); return false; }
     const AVCodec* codec = nullptr;
     I.stream = av_find_best_stream(I.fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
-    if (I.stream < 0 || !codec) { error = "No picture in this file (or a video codec MARK cannot decode)."; return false; }
+    if (I.stream < 0 || !codec) { error = N("No picture in this file (or a video codec MARK cannot decode)."); return false; }
     AVStream* st = I.fmt->streams[I.stream];
     I.dec = avcodec_alloc_context3(codec);
     avcodec_parameters_to_context(I.dec, st->codecpar);
     I.dec->thread_count = 0;
-    if (avcodec_open2(I.dec, codec, nullptr) < 0) { error = "The video decoder could not start."; return false; }
+    if (avcodec_open2(I.dec, codec, nullptr) < 0) { error = N("The video decoder could not start."); return false; }
     I.tb = st->time_base;
     I.start = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
     I.pkt = av_packet_alloc(); I.cur = av_frame_alloc(); I.next = av_frame_alloc();
@@ -263,13 +268,13 @@ bool VideoReader::frameAt(double t, int maxW, int maxH, VideoFrame& out) {
 bool mediaAvailable() { return false; }
 std::string mediaVersion() { return {}; }
 bool decodeDolbyE(const Audio&, int, int, DolbyEStream& out, std::string& error, const std::atomic<bool>*) {
-    out = DolbyEStream(); error = "This build of MARK has no Dolby E decoder."; return false;
+    out = DolbyEStream(); error = N("This build of MARK has no Dolby E decoder."); return false;
 }
 struct VideoReader::Impl { VideoInfo info; };
 VideoReader::VideoReader() : impl(std::make_unique<Impl>()) {}
 VideoReader::~VideoReader() = default;
 const VideoInfo& VideoReader::info() const { return impl->info; }
-bool VideoReader::open(const std::string&, std::string& error) { error = "This build of MARK cannot play video."; return false; }
+bool VideoReader::open(const std::string&, std::string& error) { error = N("This build of MARK cannot play video."); return false; }
 bool VideoReader::frameAt(double, int, int, VideoFrame&) { return false; }
 
 #endif

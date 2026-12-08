@@ -1,4 +1,5 @@
 #include "Picture.h"
+#include "Lang.h"
 #include "Theme.h"
 #include <condition_variable>
 #include <map>
@@ -69,7 +70,7 @@ struct PictureView::Server : juce::Thread {
     VideoFrame vf;
     std::function<void(juce::Image, juce::String, double)> deliver;
 
-    Server() : juce::Thread("MARK picture") {}
+    Server() : juce::Thread("MARK picture")   /* i18n: no */ {}
     ~Server() override { signalThreadShouldExit(); cv.notify_all(); stopThread(3000); }
     void post(Req r) { { std::lock_guard<std::mutex> l(m); req = std::move(r); pending = true; } cv.notify_all(); }
 
@@ -129,8 +130,29 @@ PictureView::PictureView() : server(std::make_unique<Server>()) {
     minus.getProperties().set("hint", "Picture one frame earlier");
     plus.getProperties().set("hint", "Picture one frame later");
     addBtn.onClick = [this] { chooseFiles(); };
-    minus.onClick = [this] { if (reel) { --reel->offsetFrames; changed(); } };
-    plus.onClick = [this] { if (reel) { ++reel->offsetFrames; changed(); } };
+    minus.onClick = [this] { if (reel) { --reel->offsetFrames; showOffset(); changed(); } };
+    plus.onClick = [this] { if (reel) { ++reel->offsetFrames; showOffset(); changed(); } };
+    // whole seconds: as many frames as the frame rate has (25 at 25 fps, 24 at 23.976)
+    minusSec.getProperties().set("hint", "Picture one second earlier");
+    plusSec.getProperties().set("hint", "Picture one second later");
+    minusSec.onClick = [this] { if (reel) { reel->offsetFrames -= (int)std::max(1.0, std::round(fps)); showOffset(); changed(); } };
+    plusSec.onClick = [this] { if (reel) { reel->offsetFrames += (int)std::max(1.0, std::round(fps)); showOffset(); changed(); } };
+    for (auto* b : { &minusSec, &plusSec }) addAndMakeVisible(*b);
+    minusSec.setConnectedEdges(juce::Button::ConnectedOnRight);
+    plusSec.setConnectedEdges(juce::Button::ConnectedOnLeft);
+    // TC offset: the whole picture shifted against the audio, e.g. 01:00:00:00 or -00:00:00:12 (+ = picture later)
+    offsetLabel.setJustificationType(juce::Justification::centredRight);
+    offsetLabel.setFont(uiFont(12.0f));
+    offsetField.setFont(monoFont(13.0f, false));
+    offsetField.setJustification(juce::Justification::centred);
+    offsetField.setInputRestrictions(14, "0123456789:;.+-");
+    offsetField.getProperties().set("hint", "Picture offset against the audio as timecode, e.g. 01:00:00:00 or -00:00:00:12 (+ = picture later). Enter to set");
+    offsetLabel.getProperties().set("hint", "Picture offset against the audio as timecode, e.g. 01:00:00:00 or -00:00:00:12 (+ = picture later). Enter to set");
+    offsetField.onReturnKey = [this] { takeOffset(); offsetField.giveAwayKeyboardFocus(); };
+    offsetField.onFocusLost = [this] { takeOffset(); };
+    offsetField.onEscapeKey = [this] { showOffset(); offsetField.giveAwayKeyboardFocus(); };
+    addAndMakeVisible(offsetLabel);
+    addAndMakeVisible(offsetField);
     shareBtn.setClickingTogglesState(true);
     shareBtn.getProperties().set("hint", "One picture for every file of the session: each file plays against this reel (switch off: every file has its own)");
     shareBtn.onClick = [this] { if (onShareChanged) onShareChanged(shareBtn.getToggleState()); };
@@ -145,12 +167,13 @@ PictureView::~PictureView() { stopTimer(); server.reset(); }
 void PictureView::setReel(std::shared_ptr<Reel> r, double fileLength, double tcStart, double f) {
     reel = std::move(r); length = fileLength; tc0 = tcStart; fps = f;
     frame = juce::Image(); frameClip.clear(); lastShown = -1.0;
+    showOffset();
     repaint();
 }
 
 void PictureView::chooseFiles() {
     if (!reel) return;
-    auto fc = std::make_shared<juce::FileChooser>("Add video clips", juce::File(), "*.mov;*.mp4;*.mxf;*.m4v;*.avi;*.mkv");
+    auto fc = std::make_shared<juce::FileChooser>(T("Add video clips"), juce::File(), "*.mov;*.mp4;*.mxf;*.m4v;*.avi;*.mkv");
     juce::Component::SafePointer<PictureView> self(this);
     fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
                     [self, fc](const juce::FileChooser& c) {
@@ -235,11 +258,24 @@ void PictureView::timerCallback() {
 
 void PictureView::resized() {
     auto row = getLocalBounds().removeFromBottom(46).reduced(10, 7);
-    addBtn.setBounds(row.removeFromLeft(130));
+    // left: Add clips, Same picture; right: TC offset, [-1 fr +1 fr] [-1 s +1 s]. A narrow window drops the
+    // "TC offset" label first, then shortens the buttons, so nothing overlaps
+    const bool wide = row.getWidth() >= 130 + 8 + 220 + 16 + 76 + 138 + 8 + 4 * 56;
+    const int share = row.getWidth() >= 130 + 8 + 220 + 16 + 138 + 8 + 4 * 56 ? 220 : 160;
+    addBtn.setBounds(row.removeFromLeft(row.getWidth() >= 130 + 8 + share + 16 + 120 + 8 + 4 * 44 ? 130 : 100));
     row.removeFromLeft(8);
-    shareBtn.setBounds(row.removeFromLeft(220));
-    plus.setBounds(row.removeFromRight(64));
-    minus.setBounds(row.removeFromRight(64));
+    shareBtn.setBounds(row.removeFromLeft(share));
+    row.removeFromLeft(16);
+    const int bw = juce::jlimit(40, 56, (row.getWidth() - 120 - 8 - 6) / 4);
+    plusSec.setBounds(row.removeFromRight(bw));    // seconds pair on the right
+    minusSec.setBounds(row.removeFromRight(bw));
+    row.removeFromRight(6);
+    plus.setBounds(row.removeFromRight(bw));       // frames pair first
+    minus.setBounds(row.removeFromRight(bw));
+    row.removeFromRight(8);
+    offsetField.setBounds(row.removeFromRight(juce::jmin(138, row.getWidth())));
+    offsetLabel.setVisible(wide);
+    if (wide) offsetLabel.setBounds(row.removeFromRight(76));
     lastShown = -1.0;
 }
 
@@ -258,9 +294,9 @@ void PictureView::paint(juce::Graphics& g) {
         g.drawImage(frame, dst);
     } else {
         g.setFont(uiFont(13.0f)); g.setColour(juce::Colour(0xff8a8f98));
-        const juce::String msg = !reel ? juce::String("Select a file first.")
-                               : reel->clips.empty() ? juce::String("Drop video clips here, or Add clips. Clips with a source timecode go to their place.")
-                                                     : juce::String("No picture here");
+        const juce::String msg = T(!reel ? "Select a file first."
+                                 : reel->clips.empty() ? "Drop video clips here, or Add clips. Clips with a source timecode go to their place."
+                                                       : "No picture here");
         g.drawFittedText(msg, pa.reduced(30), juce::Justification::centred, 3);
     }
     // the master's timecode and the clip's name on top of the picture
@@ -316,14 +352,6 @@ void PictureView::paint(juce::Graphics& g) {
         g.setColour(p.mu.withAlpha(0.5f));
         g.fillRect(timeToX(0), s.getBottom() - 4, timeToX(length) - timeToX(0), 2);
     }
-    // the sync offset between the two buttons' row
-    {
-        auto row = getLocalBounds().removeFromBottom(46).reduced(10, 7);
-        row.removeFromLeft(130 + 8 + 220 + 10); row.removeFromRight(128 + 10);
-        g.setFont(uiFont(12.0f)); g.setColour(p.mu);
-        const juce::String off = reel ? "Picture sync " + juce::String(reel->offsetFrames > 0 ? "+" : "") + juce::String(reel->offsetFrames) + " fr" : juce::String();
-        g.drawText(off, row, juce::Justification::centredRight, true);
-    }
 }
 
 void PictureView::mouseDown(const juce::MouseEvent& e) {
@@ -334,12 +362,12 @@ void PictureView::mouseDown(const juce::MouseEvent& e) {
         if (ci < 0) return;
         juce::PopupMenu m;
         const auto& c = reel->clips[(size_t)ci];
-        m.addItem(1, "Place by its timecode" + (c.info.tcStart >= 0 ? " (" + juce::String(c.info.tcString) + ")" : juce::String()), c.info.tcStart >= 0);
-        m.addItem(4, "Start at timecode ...", !c.locked);
-        m.addItem(2, "Move to the playhead", !c.locked);
-        m.addItem(5, c.locked ? "Unlock (can be moved again)" : "Lock (cannot be moved)");
+        m.addItem(1, T("Place by its timecode") + (c.info.tcStart >= 0 ? " (" + juce::String(c.info.tcString) + ")" : juce::String()), c.info.tcStart >= 0);
+        m.addItem(4, T("Start at timecode ..."), !c.locked);
+        m.addItem(2, T("Move to the playhead"), !c.locked);
+        m.addItem(5, T(c.locked ? "Unlock (can be moved again)" : "Lock (cannot be moved)"));
         m.addSeparator();
-        m.addItem(3, "Remove from the reel", !c.locked);
+        m.addItem(3, T("Remove from the reel"), !c.locked);
         juce::Component::SafePointer<PictureView> self(this);
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(), [self, ci](int cmd) {
             if (!self || !self->reel || ci >= (int)self->reel->clips.size()) return;
@@ -387,14 +415,41 @@ void PictureView::mouseUp(const juce::MouseEvent& e) {
     dragClip = -1; scrubbing = false;
 }
 
+// the offset in whole frames, shown as timecode with a sign
+void PictureView::showOffset() {
+    offsetField.setEnabled(reel != nullptr);
+    if (!reel) { offsetField.setText({}, false); return; }
+    const double fr = std::max(1.0, std::round(fps));
+    const int n = reel->offsetFrames;
+    offsetField.setText((n < 0 ? "-" : "+") + juce::String(formatTimecode(std::abs(n) / fr, fr)), false);
+}
+
+// hh:mm:ss:ff with an optional sign; fewer fields count from the right (ss:ff, mm:ss:ff); bad input: back to the value
+void PictureView::takeOffset() {
+    if (!reel) return;
+    juce::String t = offsetField.getText().trim();
+    const bool neg = t.startsWithChar('-');
+    t = t.trimCharactersAtStart("+-");
+    juce::StringArray f;
+    f.addTokens(t, ":;.", "");
+    f.removeEmptyStrings();
+    if (f.isEmpty() || f.size() > 4) { showOffset(); return; }
+    while (f.size() < 4) f.insert(0, "0");
+    const int fr = (int)std::max(1.0, std::round(fps));
+    const int frames = ((f[0].getIntValue() * 60 + f[1].getIntValue()) * 60 + f[2].getIntValue()) * fr + f[3].getIntValue();
+    const int v = neg ? -frames : frames;
+    if (v != reel->offsetFrames) { reel->offsetFrames = v; changed(); }
+    showOffset();
+}
+
 // "Start at timecode": the clip's first frame at a timecode Bernd types (in the file's timecode)
 void PictureView::askTimecode(int ci) {
     if (!reel || ci < 0 || ci >= (int)reel->clips.size()) return;
     const auto& c = reel->clips[(size_t)ci];
-    auto* w = new juce::AlertWindow("Start at timecode", c.file.getFileName() + ": the timecode of its first frame (hh:mm:ss:ff)", juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new juce::AlertWindow(T("Start at timecode"), TF("{1}: the timecode of its first frame (hh:mm:ss:ff)", c.file.getFileName()), juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor("tc", juce::String(formatTimecode(tc0 + c.at, fps)));
-    w->addButton("Place", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->addButton(T("Place"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton(T("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
     juce::Component::SafePointer<PictureView> self(this);
     w->enterModalState(true, juce::ModalCallbackFunction::create([self, w, ci](int r) {
         if (!self || r != 1 || !self->reel || ci >= (int)self->reel->clips.size()) return;
@@ -414,12 +469,12 @@ void PictureView::askTimecode(int ci) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-PictureWindow::PictureWindow() : juce::DocumentWindow("MARK Picture", pal().pn, closeButton | minimiseButton) {
+PictureWindow::PictureWindow() : juce::DocumentWindow(T("MARK Picture"), pal().pn, closeButton | minimiseButton) {
     setUsingNativeTitleBar(true);
     pv = new PictureView();
     setContentOwned(pv, false);
     setResizable(true, false);
-    setResizeLimits(420, 300, 4000, 3000);
+    setResizeLimits(780, 440, 4000, 3000);   // the button row needs 780 px (no overlaps)
     centreWithSize(960, 640);
 }
 

@@ -1,4 +1,5 @@
 #include "Panels.h"
+#include "Lang.h"
 
 namespace mark {
 
@@ -6,16 +7,16 @@ juce::Colour statusColour(Status s) {
     switch (s) { case Status::Pass: return pal().pass; case Status::Warn: return pal().warn; case Status::Fail: return pal().fail; default: return pal().info; }
 }
 juce::String statusText(Status s) {
-    switch (s) { case Status::Pass: return "Pass"; case Status::Warn: return "Warn"; case Status::Fail: return "Fail"; default: return "Info"; }
+    switch (s) { case Status::Pass: return T("Pass"); case Status::Warn: return T("Warn"); case Status::Fail: return T("Fail"); default: return T("Info"); }
 }
 juce::Colour verdictColour(Verdict v) {
     switch (v) { case Verdict::Approved: return pal().pass; case Verdict::ApprovedWithNotes: return pal().warn; default: return pal().fail; }
 }
 
 juce::String verdictLabel(Verdict v, bool studio) {
-    if (!studio) return verdictText(v);
-    switch (v) { case Verdict::Approved: return "Pass"; case Verdict::ApprovedWithNotes: return "Pass with notes"; case Verdict::NeedsCorrection: break; }
-    return "Fail";
+    if (!studio) return juce::String::fromUTF8(verdictText(v));   // the core's texts are UTF-8 (German umlauts)
+    switch (v) { case Verdict::Approved: return T("Pass"); case Verdict::ApprovedWithNotes: return T("Pass with notes"); case Verdict::NeedsCorrection: break; }
+    return T("Fail");
 }
 
 void drawPanelOutline(juce::Graphics& g, juce::Rectangle<int> r) {
@@ -69,7 +70,7 @@ void WorkList::paint(juce::Graphics& g) {
     drawPanel(g, getLocalBounds().toFloat(), p.pn);
     g.saveState(); clipPanel(g, getLocalBounds());
     int ready = 0; for (int i = 0; i < lib.size(); ++i) if (lib.at(i).state == Item::State::Ready) ++ready;
-    drawPanelTitle(g, getLocalBounds().removeFromTop(34), lib.studioMode ? "Masters" : "Files", lib.size() == 0 ? juce::String() : juce::String(ready) + " of " + juce::String(lib.size()) + " analysed");
+    drawPanelTitle(g, getLocalBounds().removeFromTop(34), T(lib.studioMode ? "Masters" : "Files"), lib.size() == 0 ? juce::String() : TF("{1} of {2} analysed", ready, lib.size()));
     // still working: a bar under the title (how many are done, and a moving part so it is clear MARK works)
     if (ready < lib.size()) {
         auto bar = juce::Rectangle<float>(10.0f, 31.0f, (float)getWidth() - 20.0f, 3.0f);
@@ -82,7 +83,7 @@ void WorkList::paint(juce::Graphics& g) {
     g.restoreState();
     if (lib.size() == 0) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
-        g.drawFittedText("Drop audio files anywhere\nin the window.", getLocalBounds().withTrimmedTop(44).reduced(12, 0).removeFromTop(40), juce::Justification::centredTop, 2);
+        g.drawFittedText(T("Drop audio files anywhere\nin the window."), getLocalBounds().withTrimmedTop(44).reduced(12, 0).removeFromTop(40), juce::Justification::centredTop, 2);
     }
 }
 
@@ -107,12 +108,12 @@ void WorkList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool s
     auto r = juce::Rectangle<int>(0, 0, w, h).reduced(10, 0);
     auto pill = r.removeFromRight(62).toFloat().withSizeKeepingCentre(62.0f, 20.0f);
     if (it.state == Item::State::Ready) {
-        static const char* shortText[] = { "OK", "Notes", "Fix" };
-        static const char* shortStudio[] = { "OK", "Check", "Fail" };
-        drawChip(g, pill, (lib.studioMode ? shortStudio : shortText)[(int)it.qc()], verdictColour(it.qc()));
+        static const char* shortText[] = { N("OK"), N("Notes "), N("Fix") };   // "Notes " (with a space): the short German word for the pill
+        static const char* shortStudio[] = { N("OK"), N("Check"), N("Fail") };
+        drawChip(g, pill, T((lib.studioMode ? shortStudio : shortText)[(int)it.qc()]), verdictColour(it.qc()));
     } else if (it.state == Item::State::Failed) {
         g.setFont(uiFont(11.0f)); g.setColour(selected ? p.selInk : p.mu);
-        g.drawText("Error", pill, juce::Justification::centred, false);
+        g.drawText(T("Error"), pill, juce::Justification::centred, false);
     } else {   // being analysed (or waiting): a moving bar instead of the result
         auto bar = pill.withSizeKeepingCentre(pill.getWidth() - 6.0f, 6.0f);
         g.setColour(p.ln); g.fillRoundedRectangle(bar, 3.0f);
@@ -168,7 +169,7 @@ void WorkList::selectRows(const std::vector<int>& rows) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 Findings::Findings(Library& l) : lib(l) {
-    for (int i = 0; i < (int)lib.presets().size(); ++i) preset.addItem(lib.presets()[(size_t)i].name, i + 1);
+    for (int i = 0; i < (int)lib.presets().size(); ++i) preset.addItem(T(lib.presets()[(size_t)i].name), i + 1);
     preset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     preset.onChange = [this] { if (onPreset) onPreset(preset.getSelectedId() - 1); };
     preset.getProperties().set("hint", "Exercise preset · the delivery rules every file is checked against"_u);
@@ -203,14 +204,14 @@ void Findings::refresh() {
         const auto& d = lib.current()->report.dolbyE;
         programme.clear(juce::dontSendNotification);
         for (size_t i = 0; i < d.programmes.size(); ++i)
-            programme.addItem("Dolby E " + juce::String(d.config) + " · programme "_u + juce::String((int)i + 1) + ": " + juce::String(d.programmes[i]), (int)i + 1);
+            programme.addItem("Dolby E " + juce::String(d.config) + " · "_u + TF("programme {1}: {2}", (int)i + 1, juce::String(d.programmes[i])), (int)i + 1);   // i18n: no
         programme.setSelectedId(d.programme + 1, juce::dontSendNotification);
     }
     const bool showM = showsModels();
     if (showM) {
         models.setButtonText(lib.downloadingModels() ? lib.modelDownloadText
-                             : lib.modelDownloadText.isNotEmpty() && lib.modelDownloadText.contains("fail") ? lib.modelDownloadText + " · try again"_u
-                             : "Download the M&E speech models (" + juce::String((int)std::lround(Library::missingModelMegabytes())) + " MB)");
+                             : lib.modelDownloadFailed ? lib.modelDownloadText + T(" · try again")
+                             : TF("Download the M&E speech models ({1} MB)", (int)std::lround(Library::missingModelMegabytes())));
         models.setEnabled(!lib.downloadingModels());
     }
     if (show != programme.isVisible() || showM != models.isVisible()) { programme.setVisible(show); models.setVisible(showM); resized(); }
@@ -260,12 +261,12 @@ void Findings::paint(juce::Graphics& g) {
     if (it && it->state == Item::State::Ready) {
         int f = 0, w = 0, i = 0;
         for (const auto& c : it->checks) { if (c.status == Status::Fail) ++f; else if (c.status == Status::Warn) ++w; else if (c.status == Status::Info) ++i; }
-        note = juce::String(f) + " fail · "_u + juce::String(w) + " warn · "_u + juce::String(i) + " info";
+        note = TF("{1} fail · {2} warn · {3} info", f, w, i);
     }
-    if (!embedded) drawPanelTitle(g, getLocalBounds().removeFromTop(34), "Findings", note);
+    if (!embedded) drawPanelTitle(g, getLocalBounds().removeFromTop(34), T("Findings"), note);
     if (!it || it->state != Item::State::Ready) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
-        g.drawText(it ? (it->state == Item::State::Failed ? it->error : juce::String("Analysing ...")) : juce::String("No file yet."),
+        g.drawText(it ? (it->state == Item::State::Failed ? T(it->error) : T("Analysing ...")) : T("No file yet."),
                    getLocalBounds().withTrimmedTop(kTop()).reduced(12, 6).removeFromTop(20), juce::Justification::centredLeft, true);
         g.restoreState();
         return;
@@ -282,7 +283,14 @@ void Findings::paint(juce::Graphics& g) {
             g.setColour(r == hover ? p.btnHi : (r % 2 ? p.zeb : p.pn));
             g.fillRect(row);
             auto in = row.reduced(10, 0);
-            drawChip(g, in.removeFromLeft(50).toFloat().withSizeKeepingCentre(50.0f, 20.0f), statusText(c.status), statusColour(c.status));
+            // as wide as the widest of the four words in MARK's language (German "Warnung" is longer than "Warn")
+            static int chipW = 0; static Lang chipLang = Lang::En;
+            if (chipW == 0 || chipLang != language()) {
+                chipLang = language(); chipW = 50;
+                for (Status st : { Status::Pass, Status::Warn, Status::Fail, Status::Info })
+                    chipW = std::max(chipW, juce::GlyphArrangement::getStringWidthInt(uiFont(10.5f, true), statusText(st)) + 18);
+            }
+            drawChip(g, in.removeFromLeft(chipW).toFloat().withSizeKeepingCentre((float)chipW, 20.0f), statusText(c.status), statusColour(c.status));
             in.removeFromLeft(8);
             const Marker* m = firstMarker(c.id);
             if (m) {
@@ -383,7 +391,7 @@ void MarkerList::paint(juce::Graphics& g) {
     g.saveState(); clipPanel(g, getLocalBounds());
     auto* it = lib.current();
     int n = 0, ig = 0; if (it) for (const auto& m : it->markers) { ++n; if (m.ignored) ++ig; }
-    drawPanelTitle(g, getLocalBounds().removeFromTop(34), "Markers", n == 0 ? juce::String("M sets one at the playhead") : juce::String(n) + (ig ? " · "_u + juce::String(ig) + " ignored" : juce::String()));
+    drawPanelTitle(g, getLocalBounds().removeFromTop(34), T("Markers"), n == 0 ? T("M sets one at the playhead") : juce::String(n) + (ig ? " · "_u + TF("{1} ignored", ig) : juce::String()));
     g.restoreState();
 }
 
@@ -407,7 +415,7 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     r.removeFromRight(8);
     auto tag = r.removeFromRight(56);
     g.setFont(uiFont(10.5f)); g.setColour(selected ? p.selInk : p.mu);
-    g.drawText(m.ignored ? "ignored" : (m.automatic ? "auto" : "by hand"), tag, juce::Justification::centredRight, false);
+    g.drawText(T(m.ignored ? "ignored" : (m.automatic ? "auto" : "by hand")), tag, juce::Justification::centredRight, false);
     g.setFont(uiFont(12.5f)); g.setColour(m.ignored ? (selected ? p.selInk.withAlpha(0.6f) : p.mu) : ink);
     g.drawText(m.text, r, juce::Justification::centredLeft, true);
     if (m.ignored) { g.setColour(p.mu.withAlpha(0.7f)); g.fillRect(r.getX(), h / 2, std::min(r.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), m.text)), 1); }
@@ -455,7 +463,7 @@ void MarkerList::commit(bool keep) {
     auto* it = lib.current();
     if (keep && it) {
         const juce::String t = editor.getText().trim();
-        for (auto& m : it->markers) if (m.id == id && t.isNotEmpty()) m.text = t.toStdString();
+        for (auto& m : it->markers) if (m.id == id && t.isNotEmpty() && t.toStdString() != m.text) { m.text = t.toStdString(); m.edited = true; }
         if (onChanged) onChanged();
     }
     refresh();

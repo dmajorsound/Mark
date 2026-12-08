@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+#include "Lang.h"
+#include "SheetEditor.h"
 #include "MarkData.h"
 
 #ifndef MARK_VERSION_STRING
@@ -7,7 +9,7 @@
 
 namespace mark {
 
-static const char* kDefaultHint = "Point at any control to see what it does. Press ? for all shortcuts.";
+static const char* kDefaultHint = N("Point at any control to see what it does. Press ? for all shortcuts.");
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Shortcuts overlay ("?")
@@ -21,27 +23,27 @@ struct ShortcutsOverlay : juce::Component {
         drawPanel(g, card.toFloat(), p.pn);
         auto in = card.reduced(24, 18);
         g.setFont(uiFont(16.0f, true)); g.setColour(p.ink);
-        g.drawText("Keyboard shortcuts", in.removeFromTop(28), juce::Justification::centredLeft, false);
+        g.drawText(T("Keyboard shortcuts"), in.removeFromTop(28), juce::Justification::centredLeft, false);
         g.setFont(uiFont(11.5f)); g.setColour(p.mu);
-        g.drawText("Click anywhere or press Esc to close", in.removeFromTop(18), juce::Justification::centredLeft, false);
+        g.drawText(T("Click anywhere or press Esc to close"), in.removeFromTop(18), juce::Justification::centredLeft, false);
         in.removeFromTop(10);
 #if JUCE_MAC
-        const juce::String cmd = "Cmd", opt = "Option";
+        const juce::String cmd = "Cmd", opt = "Option";   // i18n: no (key names)
 #else
-        const juce::String cmd = "Ctrl", opt = "Alt";
+        const juce::String cmd = "Ctrl", opt = "Alt";   // i18n: no (key names)
 #endif
         // two columns of the same length; short texts so that nothing is cut off
         const std::vector<std::pair<juce::String, juce::String>> left = {
-            { "Space", "Play / stop" }, { "Shift Space", "Play from the start" }, { "W", "To the start of the file" }, { "Home / End", "Playhead to start / end" },
-            { "T  or  +", "Zoom in (time)" }, { "R  or  -", "Zoom out (time)" }, { opt + " +  /  " + opt + " -", "Zoom the height" },
-            { "Comma / Period", "Previous / next marker" }, { opt + " 1 / " + opt + " 2", "Wave view / X-ray view" },
-            { opt + " ]  /  " + opt + " [", "Next / previous colour preset" }, { "Shift 1 / 2 / 3", "Start / Review / Finish" },
-            { "Up / Down", "Previous / next file" }, { "S", "Stereo downmix (headphones)" } };
+            { T("Space"), T("Play / stop") }, { T("Shift Space"), T("Play from the start") }, { "W", T("To the start of the file") }, { T("Home / End"), T("Playhead to start / end") },
+            { T("T  or  +"), T("Zoom in (time)") }, { T("R  or  -"), T("Zoom out (time)") }, { opt + " +  /  " + opt + " -", T("Zoom the height") },
+            { T("Comma / Period"), T("Previous / next marker") }, { opt + " 1 / " + opt + " 2", T("Wave view / X-ray view") },
+            { opt + " ]  /  " + opt + " [", T("Next / previous colour preset") }, { T("Shift 1 / 2 / 3"), T("Start / Review / Finish") },
+            { T("Up / Down"), T("Previous / next file") }, { "S", T("Stereo downmix (headphones)") } };
         const std::vector<std::pair<juce::String, juce::String>> right = {
-            { "M", "Marker at the playhead" }, { "Tab", "Writing a marker: on to the next" }, { "E", "Edit the marker text" }, { "I", "Ignore / use the marker" },
-            { opt + " click", "Delete a marker (automatic: ignore)" }, { "Delete", "Marker away · in the file list: files off"_u },
-            { cmd + " O", "Open files" }, { cmd + " E", "Export REAPER markers" }, { cmd + " C", "Copy the findings as text" },
-            { cmd + " +  /  " + cmd + " -", "Interface size" }, { "Right-click file", "Export, rename, remove" }, { "?", "This list" } };
+            { "M", T("Marker at the playhead") }, { T("Tab"), T("Writing a marker: on to the next") }, { "E", T("Edit the marker text") }, { "I", T("Ignore / use the marker") },
+            { opt + T(" click"), T("Delete a marker (automatic: ignore)") }, { T("Delete"), T("Marker away · in the file list: files off") },
+            { cmd + " O", T("Open files") }, { cmd + " E", T("Export REAPER markers") }, { cmd + " C", T("Copy the findings as text") },
+            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") }, { "?", T("This list") } };
         auto colL = in.removeFromLeft(in.getWidth() / 2 - 10);
         in.removeFromLeft(20);
         auto drawCol = [&](juce::Rectangle<int> col, const std::vector<std::pair<juce::String, juce::String>>& rows) {
@@ -68,7 +70,7 @@ struct ShortcutsOverlay : juce::Component {
 // ---------------------------------------------------------------------------------------------------------------------
 MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), realWindow(withAudioDevice) {
     juce::PropertiesFile::Options o;
-    o.applicationName = "MARK"; o.folderName = "dmajorsound"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support";
+    o.applicationName = "MARK"; o.folderName = "dmajorsound"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support";   // i18n: no
     settings.setStorageParameters(o);
     loadSettings();
     juce::Desktop::getInstance().addDarkModeSettingListener(this);
@@ -165,7 +167,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     setup(selectAllBtn, "Select every file for the exports (or click files in the list, Cmd / Shift click for several)"_u);
     selectAllBtn.onClick = [this] { std::vector<int> all; for (int i = 0; i < lib.size(); ++i) all.push_back(i); work.selectRows(all); repaint(); };
 
-    for (int i = 0; i < (int)lib.presets().size(); ++i) startPreset.addItem(lib.presets()[(size_t)i].name, i + 1);
+    for (int i = 0; i < (int)lib.presets().size(); ++i) startPreset.addItem(T(lib.presets()[(size_t)i].name), i + 1);   // built-in names in MARK's language
     startPreset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     startPreset.onChange = [this] { lib.setPreset(startPreset.getSelectedId() - 1); saveSettings(); };
     startPreset.getProperties().set("hint", "Exercise preset · the delivery rules every file is checked against"_u);
@@ -234,7 +236,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     if (withAudioDevice) updates = std::make_unique<UpdateCheck>();
 #if JUCE_MAC
     if (withAudioDevice) {
-        appleExtras.addItem(60, "Settings ...");
+        appleExtras.addItem(60, T("Settings ..."));
         juce::MenuBarModel::setMacMainMenu(this, &appleExtras);
     }
 #endif
@@ -270,7 +272,7 @@ void MainComponent::loadSettings() {
     view.setColormap(s->getIntValue("colormap", 0));
     workW = s->getIntValue("workW", 236);
     uiScale = (float)s->getDoubleValue("uiScale", 1.0);
-    feedbackLang = s->getValue("feedbackLang", "de");
+    feedbackLang = german() ? "de" : "en";   // the feedback sheet and the spell check follow MARK's language
     teacher = s->getValue("teacher");
     studio = s->getValue("mode") == "studio";
     lib.studioMode = studio;
@@ -295,7 +297,7 @@ void MainComponent::saveSettings() {
     s->setValue("colormap", view.getColormap());
     s->setValue("workW", workW);
     s->setValue("uiScale", uiScale);
-    s->setValue("feedbackLang", feedbackLang);
+    s->setValue("language", german() ? "de" : "en");
     s->setValue("teacher", teacher);
     s->setValue("mode", studio ? "studio" : "teaching");
     s->setValue("stereoDownmix", stereoBtn.getToggleState());
@@ -376,11 +378,11 @@ void MainComponent::updateRightNote() {
         if (sideTab == 0) {
             int f = 0, w = 0;
             for (const auto& c : it->checks) { if (c.status == Status::Fail) ++f; else if (c.status == Status::Warn) ++w; }
-            n = juce::String(f) + " fail · "_u + juce::String(w) + " warn";
+            n = TF("{1} fail · {2} warn", f, w);
         } else {
             const auto& gr = lib.presets()[(size_t)lib.presetIndex()].grading;
-            n = (gr.mode == Grading::Mode::Grade ? "Grade " + juce::String(it->result.grade) : juce::String(formatNumber(it->result.exercisePoints)) + " points")
-              + (it->result.passed ? " · passed"_u : " · not passed"_u);
+            n = (gr.mode == Grading::Mode::Grade ? TF("Grade {1}", it->result.grade) : TF("{1} points", formatNumber(it->result.exercisePoints)))
+              + (it->result.passed ? T(" · passed") : T(" · not passed"));
         }
     }
     right.note = n;
@@ -483,7 +485,7 @@ void MainComponent::updatePicture() {
     if (r == shownReel && len == shownLen && tc == shownTc && fps == shownFps) return;
     shownReel = r; shownLen = len; shownTc = tc; shownFps = fps;
     pictureWin->view().setReel(r, len, tc, fps);
-    pictureWin->setName("MARK Picture" + (it ? " · "_u + it->displayName() : juce::String()));
+    pictureWin->setName(T("MARK Picture") + (it ? " · "_u + it->displayName() : juce::String()));
 }
 
 void MainComponent::seek(double t) {
@@ -500,7 +502,7 @@ void MainComponent::addMarkerAtPlayhead() {
     m.id = it->nextMarkerId++;
     m.time = player.position();
     m.status = Status::Warn;
-    m.text = "Note";
+    m.text = tr("Note");
     it->markers.push_back(m);
     std::stable_sort(it->markers.begin(), it->markers.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
     lib.reviewChanged(*it);
@@ -551,7 +553,7 @@ void MainComponent::jumpFinding(int dir) {
 }
 
 void MainComponent::chooseFiles() {
-    chooser = std::make_unique<juce::FileChooser>("MARK: choose the files to check", juce::File(), Library::wildcard());
+    chooser = std::make_unique<juce::FileChooser>(T("MARK: choose the files to check"), juce::File(), Library::wildcard());
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectDirectories | juce::FileBrowserComponent::canSelectMultipleItems,
         [this](const juce::FileChooser& fc) {
             const auto files = fc.getResults();
@@ -573,8 +575,8 @@ void MainComponent::exportSelection(ExportWhat what) {
     const Preset preset = lib.presets()[(size_t)lib.presetIndex()];
     auto done = [this](int written, const juce::String& error, const juce::File& where) {
         flash = error.isNotEmpty() ? error
-              : "Saved " + juce::String(written) + (written == 1 ? " file" : " files") + " to " + where.getFileName()
-                + " · REAPER: View > Region/Marker Manager > Import"_u;
+              : TF(written == 1 ? "Saved {1} file to {2}" : "Saved {1} files to {2}", written, where.getFileName())
+                + T(" · REAPER: View > Region/Marker Manager > Import");
         flashUntil = juce::Time::getMillisecondCounterHiRes() + 7000.0;
         repaint();
     };
@@ -583,7 +585,7 @@ void MainComponent::exportSelection(ExportWhat what) {
         Item* it = items[0];
         const juce::File folder = it->file.getParentDirectory();
         const juce::File suggestion = what == ExportWhat::Markers ? markersFileFor(*it, folder) : what == ExportWhat::QcList ? qcListFileFor(*it, folder) : reportFileFor(*it, folder);
-        chooser = std::make_unique<juce::FileChooser>(what == ExportWhat::Markers ? "MARK: save the REAPER markers" : what == ExportWhat::QcList ? "MARK: save the QC list" : "MARK: save the report",
+        chooser = std::make_unique<juce::FileChooser>(T(what == ExportWhat::Markers ? "MARK: save the REAPER markers" : what == ExportWhat::QcList ? "MARK: save the QC list" : "MARK: save the report"),
                                                       suggestion, what == ExportWhat::Report ? "*.html" : "*.csv");
         juce::Component::SafePointer<MainComponent> self(this);
         chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
@@ -594,13 +596,14 @@ void MainComponent::exportSelection(ExportWhat what) {
                 if (!f.hasFileExtension(ext)) f = f.withFileExtension(ext);
                 const bool ok = what == ExportWhat::Markers ? f.replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers, it->tcStart).c_str()), false, false, "\n")
                               : what == ExportWhat::QcList ? f.replaceWithText(qcListCsv(*it, self->fps), false, false, "\n")
-                                                           : f.replaceWithText(reportHtml(*it, preset, self->fps), false, false, "\n");
-                done(ok ? 1 : 0, ok ? juce::String() : "The file could not be saved.", f.getParentDirectory());
+                                                           : [&] { const SheetLayout l = activeSheetLayout(SheetKind::Report); juce::String e;
+                                                                   return writeSheetFiles(f, reportHtml(*it, preset, self->fps, &l), l, e) > 0; }();
+                done(ok ? 1 : 0, ok ? juce::String() : T("The file could not be saved."), f.getParentDirectory());
             });
         return;
     }
     // several files (or markers and report): choose a folder, the names come from the submissions
-    chooser = std::make_unique<juce::FileChooser>("MARK: choose the folder for " + juce::String((int)items.size()) + (items.size() == 1 ? " submission" : " submissions"),
+    chooser = std::make_unique<juce::FileChooser>(TF(items.size() == 1 ? "MARK: choose the folder for {1} submission" : "MARK: choose the folder for {1} submissions", (int)items.size()),
                                                   items[0]->file.getParentDirectory());
     juce::Component::SafePointer<MainComponent> self(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
@@ -616,29 +619,29 @@ void MainComponent::exportSelection(ExportWhat what) {
 void MainComponent::fileMenu(int row) {
     auto items = selectedItems();
     const int n = (int)items.size();
-    const juce::String one = studio ? "file" : "assignment";
-    const juce::String which = n <= 1 ? "for the selected " + one : "for the " + juce::String(n) + " selected " + one + "s";
+    const juce::String which = n <= 1 ? T(studio ? "for the selected file" : "for the selected assignment")
+                                      : TF(studio ? "for the {1} selected files" : "for the {1} selected assignments", n);
     juce::PopupMenu m;
-    m.addItem(1, "Export markers (REAPER CSV) " + which + " ...", n > 0);
-    m.addItem(5, "Export QC list (CSV) " + which + " ...", n > 0);
-    m.addItem(2, "Export report " + which + " ...", n > 0);
-    m.addItem(3, "Export markers and report " + which + " ...", n > 0);
+    m.addItem(1, TF("Export markers (REAPER CSV) {1} ...", which), n > 0);
+    m.addItem(5, TF("Export QC list (CSV) {1} ...", which), n > 0);
+    m.addItem(2, TF("Export report {1} ...", which), n > 0);
+    m.addItem(3, TF("Export markers and report {1} ...", which), n > 0);
     m.addSeparator();
-    m.addItem(60, n > 1 ? "Remove the " + juce::String(n) + " selected files from the list" : juce::String("Remove from the list"), n > 0);
-    m.addItem(50, n > 1 ? "Rename the " + juce::String(n) + " selected files ..." : juce::String("Rename files ..."), lib.size() > 0);
+    m.addItem(60, n > 1 ? TF("Remove the {1} selected files from the list", n) : T("Remove from the list"), n > 0);
+    m.addItem(50, n > 1 ? TF("Rename the {1} selected files ...", n) : T("Rename files ..."), lib.size() > 0);
     if (row >= 0 && row < lib.size() && lib.at(row).report.dolbyE.decoded && lib.at(row).report.dolbyE.programmes.size() > 1) {
         const auto& d = lib.at(row).report.dolbyE;
         juce::PopupMenu pm;
         for (size_t i = 0; i < d.programmes.size(); ++i)
             pm.addItem(100 + (int)i, juce::String((int)i + 1) + ": " + juce::String(d.programmes[i]), true, (int)i == d.programme);
         m.addSeparator();
-        m.addSubMenu("Dolby E programme (" + juce::String(d.config) + ")", pm);
+        m.addSubMenu(TF("Dolby E programme ({1})", d.config), pm);
     }
     m.addSeparator();
    #if JUCE_MAC
-    m.addItem(4, "Show in Finder", row >= 0);
+    m.addItem(4, T("Show in Finder"), row >= 0);
    #else
-    m.addItem(4, "Show in Explorer", row >= 0);
+    m.addItem(4, T("Show in Explorer"), row >= 0);
    #endif
     juce::Component::SafePointer<MainComponent> self(this);
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&work).withMousePosition(), [self, row, rows = work.selectedRows()](int cmd) {
@@ -663,17 +666,17 @@ void MainComponent::copyFindings() {
     Item* it = cur();
     if (!it || it->state != Item::State::Ready) return;
     juce::String t;
-    t << it->file.getFileName() << "\n" << lib.presets()[(size_t)lib.presetIndex()].name << "\nQC: " << verdictText(it->qc()) << "\n\n";
+    t << it->file.getFileName() << "\n" << T(lib.presets()[(size_t)lib.presetIndex()].name) << "\nQC: " << juce::String::fromUTF8(verdictText(it->qc())) << "\n\n";   // i18n: no
     for (const auto& c : it->checks) {
         t << statusText(c.status).paddedRight(' ', 6) << c.label << ": " << c.value;
         if (!c.hint.empty()) t << " - " << c.hint;
         t << "\n";
     }
-    t << "\nMarkers\n";
+    t << "\n" << T("Markers") << "\n";
     int n = 0;
     for (const auto& m : it->markers) { ++n; if (!m.ignored) t << n << "  " << formatTimecode(it->tcStart + m.time, fps) << "  " << m.text << "\n"; }
     juce::SystemClipboard::copyTextToClipboard(t);
-    flash = "Findings copied";
+    flash = T("Findings copied");
     flashUntil = juce::Time::getMillisecondCounterHiRes() + 3000.0;
     repaint();
 }
@@ -687,7 +690,7 @@ void MainComponent::timerCallback() {
     }
     if (page == Page::Review) meters.update(playerAudio, player.position(), playing);
     if (playing != wasPlaying) {
-        playBtn.setButtonText(playing ? "Stop" : "Play");
+        playBtn.setButtonText(T(playing ? "Stop" : "Play"));
         playBtn.getProperties().set("icon", playing ? "stop" : "play");
         playBtn.repaint();
         wasPlaying = playing;
@@ -706,7 +709,7 @@ void MainComponent::timerCallback() {
 
 juce::String MainComponent::hintFor(juce::Component* c) const {
     for (; c != nullptr && c != this; c = c->getParentComponent())
-        if (c->getProperties().contains("hint")) return c->getProperties()["hint"].toString();
+        if (c->getProperties().contains("hint")) { const juce::String h = c->getProperties()["hint"].toString(); return T(h); }   // hints are kept in English
     return {};
 }
 
@@ -715,16 +718,16 @@ void MainComponent::mouseMove(const juce::MouseEvent& e) {
     if (e.eventComponent == this) {
         const auto pos = e.getPosition();
         if (iconArea.contains(pos) || (page == Page::Start && startIconArea.contains(pos)))
-            h = "MARK · click to switch the look: System / Dark / Light. Now: "_u + (themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light");
-        else if (linkArea.contains(pos)) h = "dmajorsound.com · opens the website"_u;
+            h = TF("MARK · click to switch the look: System / Dark / Light. Now: {1}", T(themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light"));
+        else if (linkArea.contains(pos)) h = T("dmajorsound.com · opens the website");
         else if (updateArea.contains(pos) && updatePhase > 0) {
             const juce::String v = juce::String(updTag).trimCharactersAtStart("vV");
-            h = updatePhase == 1 ? "MARK " + v + " is out. Click to download and install it - quit MARK before you click Install. Right-click: download only, the download folder, what's new."
-              : updatePhase == 2 ? "Downloading MARK " + v + " to " + UpdateCheck::folder().getFullPathName() + ". The installer opens when it is there."
-              : updatePhase == 3 ? "MARK " + v + " is downloaded. Click to install - quit MARK before you click Install."
-                                 : "MARK " + v + " could not be downloaded. Click to try again, right-click to open the page instead.";
+            h = updatePhase == 1 ? TF("MARK {1} is out. Click to download and install it - quit MARK before you click Install. Right-click: download only, the download folder, what's new.", v)
+              : updatePhase == 2 ? TF("Downloading MARK {1} to {2}. The installer opens when it is there.", v, UpdateCheck::folder().getFullPathName())
+              : updatePhase == 3 ? TF("MARK {1} is downloaded. Click to install - quit MARK before you click Install.", v)
+                                 : TF("MARK {1} could not be downloaded. Click to try again, right-click to open the page instead.", v);
         }
-        else if (page == Page::Start && getLocalBounds().contains(pos)) h = "Drop the student files or a whole folder anywhere in the window · WAV, AIFF, FLAC, MP3 or M4A"_u;
+        else if (page == Page::Start && getLocalBounds().contains(pos)) h = T("Drop the student files or a whole folder anywhere in the window · WAV, AIFF, FLAC, MP3 or M4A");
     } else {
         h = hintFor(e.eventComponent);
     }
@@ -779,8 +782,35 @@ void MainComponent::setUiScale(float f) {
         }
     }
     saveSettings();
-    flash = "Interface size " + juce::String(juce::roundToInt(f * 100)) + " %";
+    flash = TF("Interface size {1} %", juce::roundToInt(f * 100));
     flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+    repaint();
+}
+
+// switches MARK's language at once: the texts on screen, the findings and automatic markers (evaluated again),
+// the menus, the open settings page; the feedback sheets and the spell check follow
+void MainComponent::setAppLanguage(Lang l) {
+    if (l == language()) return;
+    setLanguage(l);
+    feedbackLang = l == Lang::De ? "de" : "en";
+    saveSettings();
+    retranslateAllWindows(l);
+    retranslateTree(*this, l);   // also when not (yet) inside a window
+    startPreset.clear(juce::dontSendNotification);
+    for (int i = 0; i < (int)lib.presets().size(); ++i) startPreset.addItem(T(lib.presets()[(size_t)i].name), i + 1);
+    startPreset.setSelectedItemIndex(lib.presetIndex(), juce::dontSendNotification);
+    lib.setPreset(lib.presetIndex());   // checks and automatic markers in the new language
+    grade.commentEditor().recheck();
+    menuItemsChanged();
+   #if JUCE_MAC
+    appleExtras.clear();
+    appleExtras.addItem(60, T("Settings ..."));
+    if (realWindow) juce::MenuBarModel::setMacMainMenu(this, &appleExtras);
+   #endif
+    if (settingsWin) settingsWin->rebuild();
+    if (pictureWin) { shownReel = nullptr; updatePicture(); }
+    refreshAll();
+    resized();
     repaint();
 }
 
@@ -792,8 +822,11 @@ FeedbackInfo MainComponent::feedbackInfo() const {
 void MainComponent::openSettings(int pg) {
     if (!settingsWin) {
         SettingsHost h;
-        h.getFeedbackLang = [this] { return feedbackLang; };
-        h.setFeedbackLang = [this](const juce::String& v) { feedbackLang = v; saveSettings(); grade.commentEditor().recheck(); repaint(); };
+        h.getLanguage = [] { return german() ? 0 : 1; };
+        h.setLanguage = [this](int i) {
+            // later: the settings page that asked is still running its callback
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), i] { if (sp) sp->setAppLanguage(i == 0 ? Lang::De : Lang::En); });
+        };
         h.getTeacher = [this] { return teacher; };
         h.setTeacher = [this](const juce::String& v) { teacher = v; saveSettings(); };
         h.getCourse = [this] { return course; };
@@ -810,6 +843,15 @@ void MainComponent::openSettings(int pg) {
         h.setUiScale = [this](float f) { setUiScale(f); };
         h.presetsChanged = [this] { saveSettings(); refreshAll(); };
         h.scaleChanged = [this] { saveSettings(); refreshAll(); };
+        // the sheet preview: the selected file if it is analysed, else an example
+        h.sheetHtml = [this](const SheetLayout& l) {
+            const Preset& p = lib.presets()[(size_t)lib.presetIndex()];
+            const Item* it = lib.current();
+            static Item sample[2];
+            const bool useCurrent = it != nullptr && it->state == Item::State::Ready;
+            if (!useCurrent) { const int k = l.kind == SheetKind::Report ? 1 : 0; sample[k] = sampleItemForSheets(k == 1); it = &sample[k]; }
+            return l.kind == SheetKind::Feedback ? feedbackHtml(*it, p, feedbackInfo(), &l) : reportHtml(*it, p, fps, &l);
+        };
         h.devices = realWindow ? &player.devices() : nullptr;
         h.lib = &lib;
         settingsWin = std::make_unique<SettingsWindow>(std::move(h), pg);
@@ -824,11 +866,11 @@ void MainComponent::checkSpellingThen(const std::vector<Item*>& items, std::func
         if (n > 0) { typos += n; ++sheets; }
     }
     if (typos == 0) { go(); return; }
-    const juce::String msg = juce::String(typos) + (typos == 1 ? " possible typo in " : " possible typos in ") + juce::String(sheets) + (sheets == 1 ? " feedback text." : " feedback texts.")
-                           + "\nThey are underlined in the Grade tab (right-click for suggestions).";
+    const juce::String msg = TF(typos == 1 ? "{1} possible typo" : "{1} possible typos", typos) + " " + TF(sheets == 1 ? "in {1} feedback text." : "in {1} feedback texts.", sheets)
+                           + "\n" + T("They are underlined in the Grade tab (right-click for suggestions).");
     juce::Component::SafePointer<MainComponent> self(this);
-    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle("Spell check")
-                    .withMessage(msg).withButton("Export anyway", 1).withButton("Check first", 0).withAssociatedComponent(this);
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle(T("Spell check"))
+                    .withMessage(msg).withButton(T("Export anyway"), 1).withButton(T("Check first"), 0).withAssociatedComponent(this);
     juce::AlertWindow::showAsync(opts, [self, go, items](int r) {
         if (self == nullptr) return;
         if (r == 1) go();
@@ -854,16 +896,16 @@ void MainComponent::exportMoodle() {
     checkSpellingThen(all, [this] {
         lib.saveDirtyReviews();
         const juce::File start = lib.hasWorksheet() ? lib.worksheetFile().getParentDirectory() : lib.at(0).file.getParentDirectory();
-        chooser = std::make_unique<juce::FileChooser>("MARK: where should the Moodle export go?", start);
+        chooser = std::make_unique<juce::FileChooser>(T("MARK: where should the Moodle export go?"), start);
         juce::Component::SafePointer<MainComponent> self(this);
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [self](const juce::FileChooser& fc) {
             const juce::File dir = fc.getResult();
             if (self == nullptr || !dir.isDirectory()) return;
             const auto r = exportForMoodle(self->lib, self->feedbackInfo(), dir);
-            juce::String m = "Moodle export: " + juce::String(r.students - r.notReady) + " feedback sheets";
-            if (r.worksheetWritten) m << ", worksheet with " << r.graded << " grades";
-            if (r.notInWorksheet > 0) m << " · "_u << r.notInWorksheet << " not in the worksheet";
-            if (r.withoutMoodle > 0) m << " · "_u << r.withoutMoodle << " without a Moodle name";
+            juce::String m = TF("Moodle export: {1} feedback sheets", r.students - r.notReady);
+            if (r.worksheetWritten) m << TF(", worksheet with {1} grades", r.graded);
+            if (r.notInWorksheet > 0) m << " · "_u << TF("{1} not in the worksheet", r.notInWorksheet);
+            if (r.withoutMoodle > 0) m << " · "_u << TF("{1} without a Moodle name", r.withoutMoodle);
             if (r.warning.isNotEmpty()) m << " · "_u << r.warning;
             self->flash = m;
             self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 10000.0;
@@ -877,16 +919,18 @@ void MainComponent::exportFeedbackSheets() {
     auto items = selectedItems();
     if (items.empty()) return;
     checkSpellingThen(items, [this, items] {
-        chooser = std::make_unique<juce::FileChooser>("MARK: where should the feedback sheets go?", items[0]->file.getParentDirectory());
+        chooser = std::make_unique<juce::FileChooser>(T("MARK: where should the feedback sheets go?"), items[0]->file.getParentDirectory());
         juce::Component::SafePointer<MainComponent> self(this);
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [self, items](const juce::FileChooser& fc) {
             const juce::File dir = fc.getResult();
             if (self == nullptr || !dir.isDirectory()) return;
             const Preset& p = self->lib.presets()[(size_t)self->lib.presetIndex()];
             int n = 0;
+            const SheetLayout layout = activeSheetLayout(SheetKind::Feedback);
+            juce::String err;
             for (Item* it : items)
-                if (dir.getChildFile(feedbackFileName(*it, self->feedbackLang, true)).replaceWithText(feedbackHtml(*it, p, self->feedbackInfo()), false, false, "\n")) ++n;
-            self->flash = "Saved " + juce::String(n) + (n == 1 ? " feedback sheet to " : " feedback sheets to ") + dir.getFileName();
+                if (writeSheetFiles(dir.getChildFile(feedbackFileName(*it, self->feedbackLang, true)), feedbackHtml(*it, p, self->feedbackInfo(), &layout), layout, err) > 0) ++n;
+            self->flash = TF(n == 1 ? "Saved {1} feedback sheet to {2}" : "Saved {1} feedback sheets to {2}", n, dir.getFileName());
             self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
             self->repaint();
         });
@@ -900,13 +944,13 @@ void MainComponent::setStudioMode(bool s) {
     if (s) showSideTab(0);
     saveSettings();
     showPage(page);
-    flash = s ? "Studio QC: masters, flags with timecode, markers and QC list" : "Teaching: grades, Moodle and feedback sheets";
+    flash = T(s ? "Studio QC: masters, flags with timecode, markers and QC list" : "Teaching: grades, Moodle and feedback sheets");
     flashUntil = juce::Time::getMillisecondCounterHiRes() + 3000.0;
 }
 
 void MainComponent::cycleTheme() {
     setThemeMode(themeMode == ThemeMode::System ? ThemeMode::Dark : themeMode == ThemeMode::Dark ? ThemeMode::Light : ThemeMode::System);
-    flash = juce::String("Look: ") + (themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light");
+    flash = TF("Look: {1}", T(themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light"));
     flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0;
     repaint();
 }
@@ -926,20 +970,20 @@ void MainComponent::updateMenu() {
     const juce::File dir = UpdateCheck::folder();
     juce::PopupMenu m;
     if (dl == 2) {
-        m.addItem(3, "Install now");
+        m.addItem(3, T("Install now"));
        #if JUCE_MAC
-        m.addItem(4, "Show in Finder");
+        m.addItem(4, T("Show in Finder"));
        #else
-        m.addItem(4, "Show in Explorer");
+        m.addItem(4, T("Show in Explorer"));
        #endif
         m.addSeparator();
     } else {
-        m.addItem(1, "Download and install", direct && dl != 1);
-        m.addItem(2, "Download only (install later)", direct && dl != 1);
+        m.addItem(1, T("Download and install"), direct && dl != 1);
+        m.addItem(2, T("Download only (install later)"), direct && dl != 1);
         m.addSeparator();
     }
-    m.addItem(5, "Download to: " + dir.getFileName() + " ...", dl != 1);
-    m.addItem(6, "What's new (release page)");
+    m.addItem(5, TF("Download to: {1} ...", dir.getFileName()), dl != 1);
+    m.addItem(6, T("What's new (release page)"));
     juce::Component::SafePointer<MainComponent> self(this);
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(), [self, path, dir](int cmd) {
         if (self == nullptr) return;
@@ -948,7 +992,7 @@ void MainComponent::updateMenu() {
         else if (cmd == 4) UpdateCheck::reveal(path);
         else if (cmd == 6) UpdateCheck::openPage(self->updUrl);
         else if (cmd == 5) {
-            self->chooser = std::make_unique<juce::FileChooser>("MARK: choose where updates are downloaded to", dir);
+            self->chooser = std::make_unique<juce::FileChooser>(T("MARK: choose where updates are downloaded to"), dir);
             self->chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
                 [](const juce::FileChooser& fc) { const juce::File f = fc.getResult(); if (f.isDirectory()) UpdateCheck::setFolder(f, true); });
         }
@@ -982,8 +1026,8 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     if (mods.isAltDown()) {
         if (code == '1') { viewWave.triggerClick(); return true; }
         if (code == '2') { viewXray.triggerClick(); return true; }
-        if (code == ']' || ch == ']') { view.setColormap(view.getColormap() + 1); saveSettings(); flash = "Colours: " + Viewer::colormapNames()[view.getColormap()]; flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; return true; }
-        if (code == '[' || ch == '[') { view.setColormap(view.getColormap() - 1); saveSettings(); flash = "Colours: " + Viewer::colormapNames()[view.getColormap()]; flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; return true; }
+        if (code == ']' || ch == ']') { view.setColormap(view.getColormap() + 1); saveSettings(); flash = TF("Colours: {1}", T(Viewer::colormapNames()[view.getColormap()])); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; return true; }
+        if (code == '[' || ch == '[') { view.setColormap(view.getColormap() - 1); saveSettings(); flash = TF("Colours: {1}", T(Viewer::colormapNames()[view.getColormap()])); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; return true; }
         if (code == '+' || code == '=' || code == juce::KeyPress::numberPadAdd) { view.zoomHeight(1.4); return true; }
         if (code == '-' || code == juce::KeyPress::numberPadSubtract) { view.zoomHeight(1.0 / 1.4); return true; }
     }
@@ -1037,37 +1081,37 @@ void MainComponent::addFiles(const juce::Array<juce::File>& files) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-juce::StringArray MainComponent::getMenuBarNames() { return { "File", "View", "Help" }; }
+juce::StringArray MainComponent::getMenuBarNames() { return { T("File"), T("View"), T("Help") }; }
 
 juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
     juce::PopupMenu m;
     const bool have = cur() && cur()->state == Item::State::Ready;
     if (index == 0) {
-        m.addItem(1, "Open files ...  (Cmd O)");
-        m.addItem(2, "Export REAPER markers ...  (Cmd E)", have);
-        m.addItem(3, "Copy findings  (Cmd C)", have);
+        m.addItem(1, T("Open files ...  (Cmd O)"));
+        m.addItem(2, T("Export REAPER markers ...  (Cmd E)"), have);
+        m.addItem(3, T("Copy findings  (Cmd C)"), have);
         m.addSeparator();
-        m.addItem(4, "Export for Moodle ...", lib.size() > 0);
-        m.addItem(5, "Feedback sheets ...", have);
+        m.addItem(4, T("Export for Moodle ..."), lib.size() > 0);
+        m.addItem(5, T("Feedback sheets ..."), have);
        #if !JUCE_MAC
         m.addSeparator();
-        m.addItem(60, "Settings ...  (Ctrl ,)");
+        m.addItem(60, T("Settings ...  (Ctrl ,)"));
        #endif
     } else if (index == 1) {
-        m.addItem(10, "Wave view", true, view.getMode() == Viewer::Mode::Wave);
-        m.addItem(11, "X-ray view", true, view.getMode() == Viewer::Mode::Xray);
+        m.addItem(10, T("Wave view"), true, view.getMode() == Viewer::Mode::Wave);
+        m.addItem(11, T("X-ray view"), true, view.getMode() == Viewer::Mode::Xray);
         juce::PopupMenu cm;
-        for (int i = 0; i < 5; ++i) cm.addItem(20 + i, Viewer::colormapNames()[i], true, view.getColormap() == i);
-        m.addSubMenu("X-ray colours", cm);
+        for (int i = 0; i < 5; ++i) cm.addItem(20 + i, T(Viewer::colormapNames()[i]), true, view.getColormap() == i);
+        m.addSubMenu(T("X-ray colours"), cm);
         juce::PopupMenu sm;
         for (int i = 0; i < 5; ++i) sm.addItem(50 + i, juce::String(100 + 25 * i) + " %", true, std::abs(uiScale - (1.0f + 0.25f * (float)i)) < 0.01f);
-        m.addSubMenu("Interface size  (Cmd + / Cmd -)", sm);
+        m.addSubMenu(T("Interface size  (Cmd + / Cmd -)"), sm);
         m.addSeparator();
-        m.addItem(30, "Look: System", true, themeMode == ThemeMode::System);
-        m.addItem(31, "Look: Dark", true, themeMode == ThemeMode::Dark);
-        m.addItem(32, "Look: Light", true, themeMode == ThemeMode::Light);
+        m.addItem(30, T("Look: System"), true, themeMode == ThemeMode::System);
+        m.addItem(31, T("Look: Dark"), true, themeMode == ThemeMode::Dark);
+        m.addItem(32, T("Look: Light"), true, themeMode == ThemeMode::Light);
     } else {
-        m.addItem(40, "Keyboard shortcuts  (?)");
+        m.addItem(40, T("Keyboard shortcuts  (?)"));
         m.addItem(41, "dmajorsound.com");
     }
     return m;
@@ -1144,8 +1188,8 @@ void MainComponent::resized() {
         // zoom right. Narrow: the marker buttons show only their icons; Marker and Ignore always stay.
         const bool compact = tr.getWidth() < 700;
         const int fw = 36, pw = compact ? 36 : 84, plw = compact ? 92 : 100;
-        prev.setButtonText(compact ? "" : "Prev");
-        next.setButtonText(compact ? "" : "Next");
+        prev.setButtonText(compact ? juce::String() : T("Prev"));
+        next.setButtonText(compact ? juce::String() : T("Next"));
         auto centre = tr.withSizeKeepingCentre(fw + 6 + pw + 6 + plw + 6 + pw + 6 + fw, 32);
         prevFile.setBounds(centre.removeFromLeft(fw)); centre.removeFromLeft(6);
         prev.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
@@ -1205,7 +1249,7 @@ void MainComponent::paint(juce::Graphics& g) {
         const int x1 = page == Page::Review ? viewWave.getX() - 10 : tabStart.getX() - 12;
         if (x1 - x0 > 40) {
             g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-            g.drawText(lib.presets()[(size_t)lib.presetIndex()].name, x0, 0, x1 - x0, 48, juce::Justification::centredLeft, true);
+            g.drawText(T(lib.presets()[(size_t)lib.presetIndex()].name), x0, 0, x1 - x0, 48, juce::Justification::centredLeft, true);
         }
     }
     drawFooter(g);
@@ -1242,9 +1286,9 @@ void MainComponent::drawFooter(juce::Graphics& g) {
         const juce::String v = juce::String(updTag).trimCharactersAtStart("vV");
         double prog = 0.0;
         UpdateCheck::downloadState(&prog, nullptr, nullptr);
-        const juce::String t = updatePhase == 1 ? v + " is out"
-                             : updatePhase == 2 ? "Downloading " + v + " ... " + (prog >= 0 ? juce::String((int)(prog * 100)) + "%" : juce::String())
-                             : updatePhase == 3 ? v + " downloaded" : juce::String("Download failed");
+        const juce::String t = updatePhase == 1 ? TF("{1} is out", v)
+                             : updatePhase == 2 ? TF("Downloading {1} ...", v) + " " + (prog >= 0 ? juce::String((int)(prog * 100)) + "%" : juce::String())
+                             : updatePhase == 3 ? TF("{1} downloaded", v) : T("Download failed");
         const int uw = juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), t) + 14;
         updateArea = in.removeFromRight(uw);
         const bool on = std::fmod(juce::Time::getMillisecondCounterHiRes() / 700.0, 2.0) < 1.0 || updatePhase != 1;
@@ -1253,13 +1297,13 @@ void MainComponent::drawFooter(juce::Graphics& g) {
         g.drawText(t, updateArea.withTrimmedLeft(14), juce::Justification::centredLeft, false);
     }
     in.removeFromRight(16);
-    const juce::String version = "V " MARK_VERSION_STRING " - developed with AI assistance";
+    const juce::String version = "V " MARK_VERSION_STRING + T(" - developed with AI assistance");
     const int vw = juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), version) + 2;
     g.setColour(p.mu);
     g.drawText(version, in.removeFromLeft(vw), juce::Justification::centredLeft, false);
     in.removeFromLeft(16);
     g.setColour(p.ink);
-    g.drawText(flash.isNotEmpty() ? flash : (hint.isNotEmpty() ? hint : juce::String(kDefaultHint)), in, juce::Justification::centredLeft, true);
+    g.drawText(flash.isNotEmpty() ? flash : (hint.isNotEmpty() ? hint : T(kDefaultHint)), in, juce::Justification::centredLeft, true);
 }
 
 void MainComponent::drawStart(juce::Graphics& g) {
@@ -1276,20 +1320,20 @@ void MainComponent::drawStart(juce::Graphics& g) {
     startIconArea = juce::Rectangle<float>(48, 48).withCentre({ drop.getCentreX(), drop.getY() + 46 }).toNearestInt();
     if (icon) icon->drawWithin(g, startIconArea.toFloat(), juce::RectanglePlacement::centred, 1.0f);
     g.setFont(uiFont(10.5f)); g.setColour(p.mu);
-    g.drawText(juce::String("Look: ") + (themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light") + " (click the icon)",
+    g.drawText(TF("Look: {1} (click the icon)", T(themeMode == ThemeMode::System ? "System" : themeMode == ThemeMode::Dark ? "Dark" : "Light")),
                drop.withY((float)startIconArea.getBottom() + 4.0f).withHeight(14.0f), juce::Justification::centred, false);
     g.setFont(uiFont(17.0f, true)); g.setColour(p.ink);
-    g.drawText(studio ? "Drop masters or a folder here" : "Drop student files or a folder here", drop.withY(drop.getY() + 96).withHeight(26), juce::Justification::centred, false);
+    g.drawText(T(studio ? "Drop masters or a folder here" : "Drop student files or a folder here"), drop.withY(drop.getY() + 96).withHeight(26), juce::Justification::centred, false);
     g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-    g.drawText(studio ? "WAV, AIFF, FLAC · stereo or 5.1 (interleaved or split mono) · BWF timecode is used"_u
-                      : "WAV, AIFF, FLAC, MP3, M4A, Moodle ZIP and grading worksheet · a folder brings all files in it"_u,
+    g.drawText(T(studio ? "WAV, AIFF, FLAC · stereo or 5.1 (interleaved or split mono) · BWF timecode is used"
+                        : "WAV, AIFF, FLAC, MP3, M4A, Moodle ZIP and grading worksheet · a folder brings all files in it"),
                drop.withY(drop.getY() + 124).withHeight(20), juce::Justification::centred, true);
     auto row = juce::Rectangle<int>(card.getX() + 24, card.getBottom() - 52, 120, 30);
     g.setFont(uiFont(12.5f, true)); g.setColour(p.ink);
-    g.drawText(studio ? "Delivery spec" : "Exercise preset", row, juce::Justification::centredLeft, false);
+    g.drawText(T(studio ? "Delivery spec" : "Exercise preset"), row, juce::Justification::centredLeft, false);
     if (lib.size() > 0) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
-        g.drawText(juce::String(lib.size()) + (lib.size() == 1 ? " file" : " files") + " in this session · Review shows them"_u,
+        g.drawText(TF(lib.size() == 1 ? "{1} file in this session · Review shows them" : "{1} files in this session · Review shows them", lib.size()),
                    card.withY(card.getBottom() + 12).withHeight(20), juce::Justification::centred, false);
     }
 }
@@ -1303,13 +1347,12 @@ void MainComponent::drawFinish(juce::Graphics& g) {
         drawPanel(g, mc.toFloat(), p.pn);
         auto in = mc.reduced(20, 16);
         g.setFont(uiFont(15.0f, true)); g.setColour(p.ink);
-        g.drawText(lib.hasWorksheet() ? "Moodle · "_u + lib.worksheetFile().getFileName() + " · "_u + juce::String((int)lib.worksheet().rows.size() - 1) + " students"
-                                      : juce::String("Moodle"), in.removeFromTop(26), juce::Justification::centredLeft, true);
+        g.drawText(lib.hasWorksheet() ? "Moodle · "_u + lib.worksheetFile().getFileName() + " · "_u + TF("{1} students", (int)lib.worksheet().rows.size() - 1)   // i18n: no
+                                      : juce::String("Moodle"), in.removeFromTop(26), juce::Justification::centredLeft, true);   // i18n: no
         g.setFont(uiFont(12.5f)); g.setColour(p.mu);
         g.drawFittedText(lib.hasWorksheet()
-            ? "Export writes the grading worksheet with grades and comments (upload it in Moodle: Grading action > Upload grading worksheet) and feedback_files.zip "
-              "(Grading action > Upload multiple feedback files in a zip). Feedback language: " + juce::String(feedbackLang == "de" ? "German" : "English") + " (Settings)."
-            : "Drop Moodle's grading worksheet (CSV) into MARK to send grades and comments back. Without it, Export writes the feedback ZIP and a course overview.",
+            ? T("Export writes the grading worksheet with grades and comments (upload it in Moodle: Grading action > Upload grading worksheet) and feedback_files.zip (Grading action > Upload multiple feedback files in a zip).")
+            : T("Drop Moodle's grading worksheet (CSV) into MARK to send grades and comments back. Without it, Export writes the feedback ZIP and a course overview."),
             in.removeFromTop(48), juce::Justification::topLeft, 2, 1.0f);
         body.removeFromTop(14);
     }
@@ -1320,13 +1363,12 @@ void MainComponent::drawFinish(juce::Graphics& g) {
     Item* it = cur();
     {
         const int n = (int)selectedItems().size();
-        const juce::String title = studio ? "QC exports · "_u : "Markers and reports · "_u;
-        g.drawText(n > 1 ? title + juce::String(n) + " selected files"
+        const juce::String title = T(studio ? "QC exports · " : "Markers and reports · ");
+        g.drawText(n > 1 ? title + TF("{1} selected files", n)
                          : (it ? title + it->file.getFileName() : title.upToFirstOccurrenceOf(" ·"_u, false, false)), in.removeFromTop(26), juce::Justification::centredLeft, true);
     }
     g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-    g.drawFittedText("For the files selected in the list below or in Review (click, Cmd or Shift click for several; Select all). Markers: REAPER's CSV "
-                     "(Region/Marker Manager > Import). QC list: every finding with timecode in / out for a spreadsheet. Report: a web page. All in the file's timecode.",
+    g.drawFittedText(T("For the files selected in the list below or in Review (click, Cmd or Shift click for several; Select all). Markers: REAPER's CSV (Region/Marker Manager > Import). QC list: every finding with timecode in / out for a spreadsheet. Report: a web page or PDF. All in the file's timecode."),
                      in.removeFromTop(48), juce::Justification::topLeft, 2, 1.0f);
 
     body.removeFromTop(14);
@@ -1342,16 +1384,16 @@ void MainComponent::drawFinish(juce::Graphics& g) {
             ++ready;
             if (lib.at(i).qc() == Verdict::Approved) ++ok; else if (lib.at(i).qc() == Verdict::ApprovedWithNotes) ++notes; else ++fix;
         }
-        drawPanelTitle(g, list.removeFromTop(34), studio ? "Masters" : "Batch overview", ready == 0 ? juce::String()
-                       : studio ? juce::String(ok) + " pass · "_u + juce::String(notes) + " with notes · "_u + juce::String(fix) + " fail"
-                                : juce::String(ok) + " approved · "_u + juce::String(notes) + " with notes · "_u + juce::String(fix) + " to correct");
+        drawPanelTitle(g, list.removeFromTop(34), T(studio ? "Masters" : "Batch overview"), ready == 0 ? juce::String()
+                       : studio ? TF("{1} pass · {2} with notes · {3} fail", ok, notes, fix)
+                                : TF("{1} approved · {2} with notes · {3} to correct", ok, notes, fix));
         auto head = list.removeFromTop(26).reduced(12, 0);
         g.setFont(uiFont(11.0f, true)); g.setColour(p.mu);
         const int cw = std::max(200, head.getWidth() - 4 * 110 - 170);
         auto col = [&](juce::Rectangle<int>& r, int w) { return r.removeFromLeft(w); };
-        { auto h = head; g.drawText("File", col(h, cw), juce::Justification::centredLeft, false); g.drawText("Integrated", col(h, 110), juce::Justification::centredRight, false);
-          g.drawText("True peak", col(h, 110), juce::Justification::centredRight, false); g.drawText("Markers", col(h, 110), juce::Justification::centredRight, false);
-          g.drawText(studio ? "Start TC" : "Result", col(h, 110), juce::Justification::centredRight, false);
+        { auto h = head; g.drawText(T("File"), col(h, cw), juce::Justification::centredLeft, false); g.drawText(T("Integrated"), col(h, 110), juce::Justification::centredRight, false);
+          g.drawText(T("True peak"), col(h, 110), juce::Justification::centredRight, false); g.drawText(T("Markers"), col(h, 110), juce::Justification::centredRight, false);
+          g.drawText(T(studio ? "Start TC" : "Result"), col(h, 110), juce::Justification::centredRight, false);
           g.drawText("QC", h, juce::Justification::centredRight, false); }
         finishRows.clear();
         const auto chosen = work.selectedRows();
@@ -1368,15 +1410,15 @@ void MainComponent::drawFinish(juce::Graphics& g) {
             g.drawText(x.moodle.ok ? x.displayName() + "  ·  "_u + x.file.getFileName() : !x.parts.isEmpty() ? x.displayName() : x.file.getFileName(), col(r, cw), juce::Justification::centredLeft, true);
             g.setFont(monoFont(11.5f, false));
             if (x.state == Item::State::Ready) {
-                int act = 0; for (auto& m : x.markers) if (!m.ignored) ++act;
-                g.drawText(x.report.integratedLufs > -900 ? juce::String(x.report.integratedLufs, 1) + " LUFS" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);
-                g.drawText(x.report.truePeakDbtp > -900 ? juce::String(x.report.truePeakDbtp, 1) + " dBTP" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);
+                int act = 0; for (auto& m : x.markers) if (!m.ignored) ++act;   // i18n: no
+                g.drawText(x.report.integratedLufs > -900 ? juce::String(x.report.integratedLufs, 1) + " LUFS" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);   // i18n: no
+                g.drawText(x.report.truePeakDbtp > -900 ? juce::String(x.report.truePeakDbtp, 1) + " dBTP" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);   // i18n: no
                 g.drawText(juce::String(act), col(r, 110), juce::Justification::centredRight, false);
                 if (studio) g.drawText(juce::String(formatTimecode(x.tcStart, fps)), col(r, 110), juce::Justification::centredRight, false);
                 else {
                     const auto& gr = lib.presets()[(size_t)lib.presetIndex()].grading;
                     juce::String res = x.qc() == Verdict::NeedsCorrection ? juce::String("-")
-                                     : gr.mode == Grading::Mode::Grade ? "Grade " + juce::String(x.result.grade) : juce::String(formatNumber(x.result.exercisePoints)) + " pts";
+                                     : gr.mode == Grading::Mode::Grade ? TF("Grade {1}", x.result.grade) : TF("{1} pts", formatNumber(x.result.exercisePoints));
                     if (!x.reviewed) res = "(" + res + ")";
                     g.drawText(res, col(r, 110), juce::Justification::centredRight, false);
                 }
@@ -1385,12 +1427,12 @@ void MainComponent::drawFinish(juce::Graphics& g) {
                 drawChip(g, r.toFloat().removeFromRight(pw).withSizeKeepingCentre(pw, 18.0f), v, verdictColour(x.qc()));
             } else {
                 g.setColour(isSel(i) ? p.selInk : p.mu);
-                g.drawText(x.state == Item::State::Failed ? x.error : juce::String("Analysing ..."), r, juce::Justification::centredRight, true);
+                g.drawText(x.state == Item::State::Failed ? T(x.error) : T("Analysing ..."), r, juce::Justification::centredRight, true);
             }
         }
         if (lib.size() == 0) {
             g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-            g.drawText("No files yet. Start: drop the files of an exercise.", list.removeFromTop(40).reduced(12, 0), juce::Justification::centredLeft, false);
+            g.drawText(T("No files yet. Start: drop the files of an exercise."), list.removeFromTop(40).reduced(12, 0), juce::Justification::centredLeft, false);
         }
     }
     drawPanelOutline(g, listPanel);

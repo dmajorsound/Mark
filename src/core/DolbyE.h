@@ -38,5 +38,7 @@ struct DolbyEStream {
 
 // one programme as MARK's audio (the carrier's timecode and bit depth kept)
 Audio dolbyEProgramme(const DolbyEStream& s, int programme);
+// the same, taking the programme's channels out of `s` (no copy: a long 5.1 master is gigabytes); s.info stays
+Audio takeDolbyEProgramme(DolbyEStream& s, int programme);
 
 } // namespace mark

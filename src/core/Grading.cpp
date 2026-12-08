@@ -1,3 +1,4 @@
+#include "I18n.h"
 #include "Grading.h"
 #include <algorithm>
 #include <cmath>
@@ -29,9 +30,9 @@ const GradeStep& GradeScale::stepFor(double percent) const {
 Grading Grading::standard() {
     Grading g;
     g.criteria = {
-        { "Technical", 40.0, { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" } },
-        { "Sound design", 30.0, {} },
-        { "Overall impression", 30.0, {} },
+        { N("Technical"), 40.0, { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" } },
+        { N("Sound design"), 30.0, {} },
+        { N("Overall impression"), 30.0, {} },
     };
     return g;
 }
@@ -64,14 +65,14 @@ Result computeResult(const Grading& g, const GradeScale& scale, const std::vecto
     r.passed = true;
     if (r.percent + 1e-9 < g.passPercent) {
         r.passed = false;
-        char b[96]; std::snprintf(b, sizeof b, "below the pass limit (%s %% of %s %%)", formatNumber(r.percent).c_str(), formatNumber(g.passPercent).c_str());
+        char b[96]; std::snprintf(b, sizeof b, tr("below the pass limit (%s %% of %s %%)"), formatNumber(r.percent).c_str(), formatNumber(g.passPercent).c_str());
         r.notPassedReasons.push_back(b);
     }
-    if (g.blockingFailFails && qc == Verdict::NeedsCorrection) { r.passed = false; r.notPassedReasons.push_back("needs correction (QC)"); }
+    if (g.blockingFailFails && qc == Verdict::NeedsCorrection) { r.passed = false; r.notPassedReasons.push_back(tr("needs correction (QC)")); }
     if (g.minPercentPerCriterion > 0)
         for (size_t i = 0; i < n; ++i)
             if (g.criteria[i].maxPoints > 0 && 100.0 * r.points[i] / g.criteria[i].maxPoints + 1e-9 < g.minPercentPerCriterion) {
-                r.passed = false; r.notPassedReasons.push_back(g.criteria[i].name + " below the minimum");
+                r.passed = false; r.notPassedReasons.push_back(trf("{1} below the minimum", tr(g.criteria[i].name)));
             }
 
     // grade or exercise points

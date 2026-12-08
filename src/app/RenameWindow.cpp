@@ -1,20 +1,21 @@
 #include "RenameWindow.h"
+#include "Lang.h"
 #include "Theme.h"
 
 namespace mark {
 
-using T = RenameRule::Type;
+using RT = RenameRule::Type;
 
-static const char* typeName(T t) {
+static juce::String typeName(RT t) {
     switch (t) {
-        case T::TrimStart: return "Cut characters at the front";
-        case T::TrimEnd: return "Cut characters at the end";
-        case T::RemoveMoodle: return "Remove Moodle's name and ID";
-        case T::Replace: return "Find and replace";
-        case T::Prefix: return "Add text at the front";
-        case T::Suffix: return "Add text at the end";
-        case T::Number: return "Number the files";
-        case T::Schema: return "Build the name from blocks";
+        case RT::TrimStart: return T("Cut characters at the front");
+        case RT::TrimEnd: return T("Cut characters at the end");
+        case RT::RemoveMoodle: return T("Remove Moodle's name and ID");
+        case RT::Replace: return T("Find and replace");
+        case RT::Prefix: return T("Add text at the front");
+        case RT::Suffix: return T("Add text at the end");
+        case RT::Number: return T("Number the files");
+        case RT::Schema: return T("Build the name from blocks");
     }
     return "";
 }
@@ -38,7 +39,7 @@ std::vector<RenameRule> rulesFromVar(const juce::var& v) {
     if (auto* a = v.getArray())
         for (auto& e : *a) {
             RenameRule r;
-            r.type = (T)juce::jlimit(0, 7, (int)e["type"]);
+            r.type = (RT)juce::jlimit(0, 7, (int)e["type"]);
             r.count = (int)e["count"]; r.digits = e.hasProperty("digits") ? (int)e["digits"] : 2;
             r.atEnd = (bool)e["atEnd"]; r.matchCase = (bool)e["matchCase"]; r.wildcards = (bool)e["wildcards"];
             r.text = e["text"].toString().toStdString(); r.with = e["with"].toString().toStdString();
@@ -57,7 +58,7 @@ void RenameView::loadTemplates() {
         for (auto& t : *a) tpls.push_back({ t["name"].toString(), rulesFromVar(t["rules"]) });
     if (rules.empty()) rules = rulesFromVar(v["last"]);   // the rules of last time
     templates.clear(juce::dontSendNotification);
-    templates.setTextWhenNothingSelected("Templates");
+    templates.setTextWhenNothingSelected(T("Templates"));
     for (size_t i = 0; i < tpls.size(); ++i) templates.addItem(tpls[i].name, (int)i + 1);
     delTpl.setEnabled(false);
 }
@@ -87,10 +88,10 @@ RenameView::RenameView(Library& l, std::vector<int> it) : lib(l), items(std::mov
     for (auto* b : { &saveTpl, &delTpl, &addBtn, &upBtn, &downBtn, &removeBtn, &undoBtn, &renameBtn, &closeBtn }) addAndMakeVisible(*b);
     renameBtn.getProperties().set("primary", true);
     saveTpl.onClick = [this] {
-        auto* w = new juce::AlertWindow("Save as template", "Name of the template (e.g. \"Moodle, 3rd year\")", juce::MessageBoxIconType::NoIcon, this);
+        auto* w = new juce::AlertWindow(T("Save as template"), T("Name of the template (e.g. \"Moodle, 3rd year\")"), juce::MessageBoxIconType::NoIcon, this);
         w->addTextEditor("name", templates.getText().isNotEmpty() ? templates.getText() : juce::String());
-        w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-        w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        w->addButton(T("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+        w->addButton(T("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
         juce::Component::SafePointer<RenameView> self(this);
         w->enterModalState(true, juce::ModalCallbackFunction::create([self, w](int r) {
             if (!self || r != 1) return;
@@ -114,9 +115,9 @@ RenameView::RenameView(Library& l, std::vector<int> it) : lib(l), items(std::mov
     addBtn.getProperties().set("hint", "Rules run from top to bottom; the preview shows the result at once");
     addBtn.onClick = [this] {
         juce::PopupMenu m;
-        for (int t = 0; t <= 7; ++t) m.addItem(t + 1, typeName((T)t));
+        for (int t = 0; t <= 7; ++t) m.addItem(t + 1, typeName((RT)t));
         juce::Component::SafePointer<RenameView> self(this);
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addBtn), [self](int r) { if (self && r > 0) self->addRule((T)(r - 1)); });
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addBtn), [self](int r) { if (self && r > 0) self->addRule((RT)(r - 1)); });
     };
     upBtn.onClick = [this] { if (selected > 0) { std::swap(rules[(size_t)selected], rules[(size_t)selected - 1]); --selected; rebuildEditor(); update(); } };
     downBtn.onClick = [this] { if (selected >= 0 && selected + 1 < (int)rules.size()) { std::swap(rules[(size_t)selected], rules[(size_t)selected + 1]); ++selected; rebuildEditor(); update(); } };
@@ -129,14 +130,16 @@ RenameView::RenameView(Library& l, std::vector<int> it) : lib(l), items(std::mov
     renameBtn.onClick = [this] {
         juce::StringArray errors;
         const int n = lib.renameItems(items, rules, errors);
-        message = errors.isEmpty() ? juce::String(n) + (n == 1 ? " file renamed" : " files renamed") : errors.joinIntoString(" · "_u) + " · nothing was renamed"_u;
+        messageIsError = !errors.isEmpty();
+        message = errors.isEmpty() ? TF(n == 1 ? "{1} file renamed" : "{1} files renamed", n) : errors.joinIntoString(" · "_u) + T(" · nothing was renamed");
         saveTemplates();
         update();
     };
     undoBtn.onClick = [this] {
         juce::StringArray errors;
         const int n = lib.undoRename(errors);
-        message = errors.isEmpty() ? juce::String(n) + (n == 1 ? " file has its old name again" : " files have their old names again") : errors.joinIntoString(" · "_u);
+        messageIsError = !errors.isEmpty();
+        message = errors.isEmpty() ? TF(n == 1 ? "{1} file has its old name again" : "{1} files have their old names again", n) : errors.joinIntoString(" · "_u);
         update();
     };
     closeBtn.onClick = [this] { saveTemplates(); if (onClose) onClose(); };
@@ -153,12 +156,12 @@ RenameView::~RenameView() { saveTemplates(); }
 
 void RenameView::setItems(std::vector<int> it) { items = std::move(it); message.clear(); update(); }
 
-void RenameView::addRule(T t) {
+void RenameView::addRule(RT t) {
     RenameRule r; r.type = t;
-    if (t == T::TrimStart || t == T::TrimEnd) r.count = 4;
-    if (t == T::Number) { r.count = 1; r.digits = 2; r.text = "_"; }
-    if (t == T::Schema) r.text = "{last}_{first}_{name}";
-    if (t == T::Prefix || t == T::Suffix) r.text = "_";
+    if (t == RT::TrimStart || t == RT::TrimEnd) r.count = 4;
+    if (t == RT::Number) { r.count = 1; r.digits = 2; r.text = "_"; }
+    if (t == RT::Schema) r.text = "{last}_{first}_{name}";
+    if (t == RT::Prefix || t == RT::Suffix) r.text = "_";
     rules.insert(rules.begin() + (selected + 1), r);
     selected = selected + 1;
     templates.setSelectedId(0, juce::dontSendNotification);
@@ -169,7 +172,7 @@ void RenameView::update() {
     plans = lib.planRename(items, rules);
     changing = counters = empties = 0;
     for (auto& p : plans) { changing += p.changed; counters += p.collision; empties += p.empty; }
-    renameBtn.setButtonText(changing ? "Rename " + juce::String(changing) + (changing == 1 ? " file" : " files") : juce::String("Rename"));
+    renameBtn.setButtonText(changing ? TF(changing == 1 ? "Rename {1} file" : "Rename {1} files", changing) : T("Rename"));
     renameBtn.setEnabled(changing > 0);
     undoBtn.setEnabled(lib.canUndoRename());
     upBtn.setEnabled(selected > 0);
@@ -204,28 +207,28 @@ void RenameView::rebuildEditor() {
         b->onClick = [b, target, changed] { *target = b->getToggleState(); changed(); };
     };
     switch (r->type) {
-        case T::TrimStart: case T::TrimEnd: number("Characters", &r->count, 0, 999); break;
-        case T::RemoveMoodle: {
-            auto* l = new juce::Label({}, "Takes away what Moodle puts in front of every file (\"Lena Huber_106181_assignsubmission_file_\"). MARK still knows the student.");
+        case RT::TrimStart: case RT::TrimEnd: number(T("Characters"), &r->count, 0, 999); break;
+        case RT::RemoveMoodle: {
+            auto* l = new juce::Label({}, T("Takes away what Moodle puts in front of every file (\"Lena Huber_106181_assignsubmission_file_\"). MARK still knows the student."));
             fields.add(l);
             l->setFont(uiFont(12.5f)); l->setColour(juce::Label::textColourId, pal().mu); l->setMinimumHorizontalScale(1.0f);
             break;
         }
-        case T::Replace:
-            text("Find", &r->text, "Text to find; with wildcards * is any text and ? one character");
-            text("Replace with", &r->with, "Empty: the found text is deleted");
-            toggle("Match case", &r->matchCase);
-            toggle("Wildcards * and ?", &r->wildcards);
+        case RT::Replace:
+            text(T("Find"), &r->text, N("Text to find; with wildcards * is any text and ? one character"));
+            text(T("Replace with"), &r->with, N("Empty: the found text is deleted"));
+            toggle(T("Match case"), &r->matchCase);
+            toggle(T("Wildcards * and ?"), &r->wildcards);
             break;
-        case T::Prefix: case T::Suffix: text("Text", &r->text, ""); break;
-        case T::Number:
-            number("Start at", &r->count, 0, 9999);
-            number("Digits", &r->digits, 1, 6);
-            text("Separator", &r->text, "Between the number and the name, e.g. _ or -");
-            toggle("At the end", &r->atEnd);
+        case RT::Prefix: case RT::Suffix: text(T("Text"), &r->text, ""); break;
+        case RT::Number:
+            number(T("Start at"), &r->count, 0, 9999);
+            number(T("Digits"), &r->digits, 1, 6);
+            text(T("Separator"), &r->text, N("Between the number and the name, e.g. _ or -"));
+            toggle(T("At the end"), &r->atEnd);
             break;
-        case T::Schema: {
-            text("Pattern", &r->text, "Blocks: {last} {first} {id} {name} {n} {date} {folder}");
+        case RT::Schema: {
+            text(T("Pattern"), &r->text, N("Blocks: {last} {first} {id} {name} {n} {date} {folder}"));
             auto* ed = dynamic_cast<juce::TextEditor*>(fields.getLast());
             // the blocks as buttons: a click puts it at the cursor
             for (const char* blk : { "{last}", "{first}", "{id}", "{name}", "{n}", "{date}", "{folder}" }) {
@@ -291,15 +294,18 @@ void RenameView::paint(juce::Graphics& g) {
     const auto& p = pal();
     g.fillAll(p.bg);
     g.setColour(p.ink); g.setFont(uiFont(17.0f, true));
-    g.drawText("Rename files", 16, 12, 200, 32, juce::Justification::centredLeft, false);
+    // the title as wide as it is in MARK's language, the note right after it
+    const juce::String title = T("Rename files");
+    const int tw = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), title);
+    g.drawText(title, 16, 12, tw + 4, 32, juce::Justification::centredLeft, false);
     g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-    g.drawText(juce::String((int)items.size()) + ((int)items.size() == 1 ? " file" : " files") + " · the names on disk change"_u,
-               150, 12, std::max(0, templates.getX() - 160), 32, juce::Justification::centredLeft, true);
+    g.drawText(TF((int)items.size() == 1 ? "{1} file · the names on disk change" : "{1} files · the names on disk change", (int)items.size()),
+               16 + tw + 16, 12, std::max(0, templates.getX() - (16 + tw + 26)), 32, juce::Justification::centredLeft, true);
     // rules
     const auto ra = rulesArea();
     drawPanel(g, ra.toFloat(), p.pn, 8.0f);
     g.setFont(uiFont(12.5f, true)); g.setColour(p.mu);
-    if (rules.empty()) g.drawText("No rules yet: Add rule", ra.reduced(12, 0), juce::Justification::centredLeft, true);
+    if (rules.empty()) g.drawText(T("No rules yet: Add rule"), ra.reduced(12, 0), juce::Justification::centredLeft, true);
     for (int i = 0; i < (int)rules.size(); ++i) {
         auto row = juce::Rectangle<int>(ra.getX() + 4, ra.getY() + 4 + i * 34, ra.getWidth() - 8, 32);
         if (i == selected) { g.setColour(p.sel); g.fillRoundedRectangle(row.toFloat(), 6.0f); }
@@ -326,17 +332,17 @@ void RenameView::paint(juce::Graphics& g) {
     drawPanel(g, pr.toFloat(), p.pn, 8.0f);
     auto head = pr.removeFromTop(30).reduced(12, 0);
     g.setFont(uiFont(12.5f, true)); g.setColour(p.mu);
-    g.drawText("Name now", head.removeFromLeft(head.getWidth() / 2), juce::Justification::centredLeft, false);
-    g.drawText("New name", head, juce::Justification::centredLeft, false);
+    g.drawText(T("Name now"), head.removeFromLeft(head.getWidth() / 2), juce::Justification::centredLeft, false);
+    g.drawText(T("New name"), head, juce::Justification::centredLeft, false);
     // status at the bottom
     auto bottom = getLocalBounds().removeFromBottom(56).reduced(16, 12);
     bottom.removeFromLeft(176); bottom.removeFromRight(186);
     g.setFont(uiFont(12.5f));
     juce::String st = message.isNotEmpty() ? message
-                    : juce::String(changing) + " of " + juce::String((int)plans.size()) + " names change"
-                      + (counters ? " · "_u + juce::String(counters) + " got a counter (same name)" : juce::String())
-                      + (empties ? " · "_u + juce::String(empties) + " would be empty: kept" : juce::String());
-    g.setColour(message.contains("Cannot") ? p.fail : p.mu);
+                    : TF("{1} of {2} names change", changing, (int)plans.size())
+                      + (counters ? " · "_u + TF("{1} got a counter (same name)", counters) : juce::String())
+                      + (empties ? " · "_u + TF("{1} would be empty: kept", empties) : juce::String());
+    g.setColour(messageIsError ? p.fail : p.mu);
     g.drawFittedText(st, bottom, juce::Justification::centredLeft, 2, 1.0f);
 }
 
@@ -348,7 +354,7 @@ void RenameView::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     g.setFont(uiFont(13.0f));
     const int half = (w - 24) / 2;
     // a split mono set: the name of the set, its files keep their channel endings (.L.wav ...)
-    const juce::String set = pl.parts > 0 ? " · set of "_u + juce::String(pl.parts) + " files" : juce::String();
+    const juce::String set = pl.parts > 0 ? " · "_u + TF("set of {1} files", pl.parts) : juce::String();
     g.setColour(pl.changed ? p.mu : p.ink);
     g.drawText(juce::String::fromUTF8(pl.from.c_str()) + set, 12, 0, half - 8, h, juce::Justification::centredLeft, true);
     g.setColour(pl.collision ? p.warn : pl.empty ? p.fail : pl.changed ? p.ink : p.mu);
@@ -365,7 +371,7 @@ void RenameView::mouseDown(const juce::MouseEvent& e) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-RenameWindow::RenameWindow(Library& lib, std::vector<int> items) : juce::DocumentWindow("MARK Rename files", pal().bg, closeButton) {
+RenameWindow::RenameWindow(Library& lib, std::vector<int> items) : juce::DocumentWindow(T("MARK Rename files"), pal().bg, closeButton) {
     setUsingNativeTitleBar(true);
     rv = new RenameView(lib, std::move(items));
     rv->onClose = [this] { setVisible(false); };

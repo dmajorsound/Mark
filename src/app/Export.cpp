@@ -1,3 +1,4 @@
+#include "Lang.h"
 #include "Export.h"
 #include "Theme.h"
 
@@ -8,82 +9,92 @@
 namespace mark {
 
 static juce::String esc(const juce::String& s) {
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");   // i18n: no
 }
 
-static const char* chipColour(Status s) {
-    switch (s) { case Status::Pass: return "#2f7a43"; case Status::Warn: return "#c96f2e"; case Status::Fail: return "#b3372e"; case Status::Info: break; }
-    return "#6b7d8f";
-}
-static const char* chipText(Status s) {
-    switch (s) { case Status::Pass: return "Pass"; case Status::Warn: return "Warn"; case Status::Fail: return "Fail"; case Status::Info: break; }
-    return "Info";
-}
-static const char* verdictColourHex(Verdict v) {
-    switch (v) { case Verdict::Approved: return "#2f7a43"; case Verdict::ApprovedWithNotes: return "#c96f2e"; case Verdict::NeedsCorrection: break; }
-    return "#b3372e";
+static juce::String chipText(Status s) {
+    switch (s) { case Status::Pass: return T("Pass"); case Status::Warn: return T("Warn"); case Status::Fail: return T("Fail"); case Status::Info: break; }
+    return T("Info");
 }
 
-juce::String reportHtml(const Item& it, const Preset& preset, double fps) {
-    juce::String h;
-    h << "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<title>" << esc(it.file.getFileName()) << " - MARK report</title>\n"
-      << "<style>\n"
-         "body{font:14px Mulish,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;color:#1e2124;background:#fff;margin:0;padding:40px 48px;max-width:900px}\n"
-         "h1{font-size:20px;font-weight:600;margin:0 0 4px}\n"
-         ".sub{color:#596067;margin:0 0 18px}\n"
-         ".pill{display:inline-block;color:#fff;border-radius:999px;padding:2px 12px;font-size:12px;font-weight:600}\n"
-         "table{border-collapse:collapse;width:100%;margin:10px 0 26px}\n"
-         "td,th{text-align:left;padding:7px 8px;border-bottom:1px solid #e3e6e9;vertical-align:top}\n"
-         "th{font-size:12px;color:#596067;font-weight:600}\n"
-         ".mono{font-family:'Red Hat Mono',Menlo,Consolas,monospace;font-size:13px}\n"
-         ".hint{color:#596067}\n"
-         "h2{font-size:15px;font-weight:600;margin:24px 0 0}\n"
-         "footer{color:#8a9097;font-size:12px;margin-top:30px}\n"
-         "</style></head><body>\n";
-    h << "<h1>" << esc(it.file.getFileName()) << "</h1>\n";
-    h << "<p class=\"sub\">" << esc(juce::String(preset.name)) << " &middot; " << esc(it.format) << " &middot; "
-      << esc(juce::String(formatTimecode(it.report.durationSec, fps))) << "</p>\n";
-    h << "<p>QC: <span class=\"pill\" style=\"background:" << verdictColourHex(it.qc()) << "\">" << verdictText(it.qc()) << "</span>"
-      << (it.tcStart > 0 ? " &middot; start TC " + esc(juce::String(formatTimecode(it.tcStart, fps))) : juce::String()) << "</p>\n";
+// the report's blocks (the layout in the settings decides which are shown and how they look)
+SheetContent reportContent(const Item& it, const Preset& preset, double fps, const SheetLayout& l) {
+    SheetContent c;
+    c.lang = german() ? "de" : "en";
+    c.title = TF("{1} - QC report", it.file.getFileName());
+    c.values["file"] = it.file.getFileName();
+    c.values["exercise"] = T(juce::String(preset.name));
+    auto col = [&](Status st) { return sheetStatusColour(l, st == Status::Pass ? 0 : st == Status::Warn ? 1 : st == Status::Fail ? 2 : 3); };
+    auto vcol = [&](Verdict v) { return sheetStatusColour(l, v == Verdict::Approved ? 0 : v == Verdict::ApprovedWithNotes ? 1 : 2); };
 
-    h << "<h2>Findings</h2>\n<table><tr><th></th><th>Check</th><th>Value</th><th>Note</th></tr>\n";
-    for (const auto& c : it.checks)
-        h << "<tr><td><span class=\"pill\" style=\"background:" << chipColour(c.status) << "\">" << chipText(c.status) << "</span></td><td>"
-          << esc(juce::String(c.label)) << "</td><td class=\"mono\">" << esc(juce::String(c.value)) << "</td><td class=\"hint\">" << esc(juce::String(c.hint)) << "</td></tr>\n";
-    h << "</table>\n";
-
-    h << "<h2>Markers</h2>\n<table><tr><th>#</th><th>Timecode</th><th>Note</th><th></th></tr>\n";
-    int n = 0, shown = 0;
-    for (const auto& m : it.markers) {
-        ++n;
-        if (m.ignored) continue;
-        ++shown;
-        h << "<tr><td class=\"mono\">" << n << "</td><td class=\"mono\">" << esc(juce::String(formatTimecode(it.tcStart + m.time, fps)));
-        if (m.end > m.time) h << " &ndash; " << esc(juce::String(formatTimecode(it.tcStart + m.end, fps)));
-        h << "</td><td>" << esc(juce::String::fromUTF8(m.text.c_str())) << "</td><td class=\"hint\">" << (m.automatic ? "auto" : "") << "</td></tr>\n";
+    c.blocks["title"] = "<h1>" + esc(it.file.getFileName()) + "</h1>\n<div class=\"sub\">" + esc(T(juce::String(preset.name))) + " &middot; " + esc(it.format)   /* i18n: no */
+                      + " &middot; " + esc(juce::String(formatTimecode(it.report.durationSec, fps))) + "</div>";   // i18n: no
+    c.blocks["status"] = "QC: <span class=\"pill\" style=\"background:" + vcol(it.qc()) + "\">" + juce::String::fromUTF8(verdictText(it.qc())) + "</span>"
+                       + (it.tcStart > 0 ? " &middot; " + T("start TC") + " <span class=\"mono\">" + esc(juce::String(formatTimecode(it.tcStart, fps))) + "</span>" : juce::String());   // i18n: no
+    {
+        const Report& r = it.report;
+        auto db = [](double v, const char* unit) { return v < -900 ? juce::String("&ndash;") : juce::String(v, 1) + " " + unit; };   // i18n: no
+        juce::String h;
+        auto item = [&](const char* label, const juce::String& v) { h << "<span class=\"muted\">" << T(label) << "</span><span class=\"mono\">" << v << "</span>"; };
+        h << "<h2>" << T("Summary") << "</h2>\n<div class=\"grid\">";
+        item(N("Integrated"), db(r.integratedLufs, "LUFS"));
+        item(N("True peak"), db(r.truePeakDbtp, "dBTP"));
+        item(N("Loudness range"), juce::String(r.loudnessRangeLu, 1) + " LU");   // i18n: no
+        item(N("Channels"), juce::String(r.channels));
+        item(N("Sample rate"), juce::String(r.sampleRate / 1000.0, r.sampleRate == 44100.0 ? 1 : 0) + " kHz, " + juce::String(r.bitsPerSample) + " bit");   // i18n: no
+        h << "</div>";
+        c.blocks["summary"] = h;
     }
-    if (shown == 0) h << "<tr><td colspan=\"4\" class=\"hint\">No markers.</td></tr>\n";
-    h << "</table>\n";
-    h << "<footer>MARK " << MARK_VERSION_STRING << " &middot; " << juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M") << " &middot; dmajorsound.com</footer>\n";
-    h << "</body></html>\n";
-    return h;
+    {
+        juce::String h;
+        h << "<h2>" << T("Findings") << "</h2>\n<table><tr><th></th><th>" << T("Check") << "</th><th>" << T("Value") << "</th><th>" << T("Note") << "</th></tr>\n";
+        for (const auto& ch : it.checks)
+            h << "<tr><td><span class=\"pill\" style=\"background:" << col(ch.status) << "\">" << chipText(ch.status) << "</span></td><td>"
+              << esc(juce::String(ch.label)) << "</td><td class=\"mono\">" << esc(juce::String(ch.value)) << "</td><td class=\"hint\">" << esc(juce::String(ch.hint)) << "</td></tr>\n";
+        h << "</table>";
+        c.blocks["findings"] = h;
+    }
+    {
+        juce::String h;
+        h << "<h2>" << T("Markers") << "</h2>\n<table><tr><th>#</th><th>" << T("Timecode") << "</th><th>" << T("Note") << "</th><th></th></tr>\n";
+        int n = 0, shown = 0;
+        for (const auto& m : it.markers) {
+            ++n;
+            if (m.ignored) continue;
+            ++shown;
+            h << "<tr><td class=\"mono\">" << n << "</td><td class=\"mono\">" << esc(juce::String(formatTimecode(it.tcStart + m.time, fps)));
+            if (m.end > m.time) h << " &ndash; " << esc(juce::String(formatTimecode(it.tcStart + m.end, fps)));   // i18n: no
+            h << "</td><td>" << esc(juce::String::fromUTF8(m.text.c_str())) << "</td><td class=\"hint\">" << (m.automatic ? T("auto") : juce::String()) << "</td></tr>\n";
+        }
+        if (shown == 0) h << "<tr><td colspan=\"4\" class=\"hint\">" << T("No markers.") << "</td></tr>\n";
+        h << "</table>";
+        c.blocks["markers"] = h;
+    }
+    if (!it.comment.empty())
+        c.blocks["notes"] = "<h2>" + T("Notes") + "</h2>\n<div class=\"comment\">" + esc(juce::String::fromUTF8(it.comment.c_str())) + "</div>";
+    return c;
+}
+
+juce::String reportHtml(const Item& it, const Preset& preset, double fps, const SheetLayout* layout) {
+    const SheetLayout l = layout ? *layout : activeSheetLayout(SheetKind::Report);
+    return renderSheet(l, reportContent(it, preset, fps, l));
 }
 
 juce::String qcListCsv(const Item& it, double fps) {
     auto q = [](const juce::String& s) { return "\"" + s.replace("\"", "\"\"") + "\""; };
     juce::StringArray rows;
-    rows.add("\"#\",\"Timecode in\",\"Timecode out\",\"Status\",\"Finding\",\"Source\"");
+    rows.add(q("#") + "," + q(T("Timecode in")) + "," + q(T("Timecode out")) + "," + q(T("Status")) + "," + q(T("Finding")) + "," + q(T("Source")));
     int n = 0;
     for (const auto& c : it.checks)
         if (c.status == Status::Warn || c.status == Status::Fail)
-            rows.add(q(juce::String(++n)) + "," + q("whole file") + "," + q("") + "," + q(chipText(c.status)) + ","
-                     + q(juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " - " + juce::String(c.hint))) + "," + q("check"));
+            rows.add(q(juce::String(++n)) + "," + q(T("whole file")) + "," + q("") + "," + q(chipText(c.status)) + ","
+                     + q(juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " - " + juce::String(c.hint))) + "," + q(T("check")));
     for (const auto& m : it.markers) {
         if (m.ignored) continue;
         rows.add(q(juce::String(++n)) + "," + q(juce::String(formatTimecode(it.tcStart + m.time, fps))) + "," + q(m.end > m.time ? juce::String(formatTimecode(it.tcStart + m.end, fps)) : juce::String()) + ","
-                 + q(m.automatic ? chipText(m.status) : "Note") + "," + q(juce::String::fromUTF8(m.text.c_str())) + "," + q(m.automatic ? "analysis" : "by hand"));
+                 + q(m.automatic ? chipText(m.status) : T("Note")) + "," + q(juce::String::fromUTF8(m.text.c_str())) + "," + q(T(m.automatic ? "analysis" : "by hand")));
     }
-    return juce::String(juce::CharPointer_UTF8("\xEF\xBB\xBF")) + rows.joinIntoString("\n") + "\n";
+    return juce::String(juce::CharPointer_UTF8("\xEF\xBB\xBF")) + rows.joinIntoString("\n") + "\n";   // i18n: no
 }
 
 juce::File qcListFileFor(const Item& it, const juce::File& folder) {
@@ -99,20 +110,20 @@ juce::File reportFileFor(const Item& it, const juce::File& folder) {
 
 int exportItems(const std::vector<Item*>& items, const Preset& preset, double fps, ExportWhat what, const juce::File& folder, juce::String& error) {
     int written = 0;
+    const SheetLayout layout = activeSheetLayout(SheetKind::Report);
     for (const Item* it : items) {
         if (!it || it->state != Item::State::Ready) continue;
         if (what == ExportWhat::QcList) {
             if (qcListFileFor(*it, folder).replaceWithText(qcListCsv(*it, fps), false, false, "\n")) ++written;
-            else error = "Could not write " + qcListFileFor(*it, folder).getFileName();
+            else error = TF("Could not write {1}", qcListFileFor(*it, folder).getFileName());
             continue;
         }
         if (what != ExportWhat::Report) {
             if (markersFileFor(*it, folder).replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers, it->tcStart).c_str()), false, false, "\n")) ++written;
-            else error = "Could not write " + markersFileFor(*it, folder).getFileName();
+            else error = TF("Could not write {1}", markersFileFor(*it, folder).getFileName());
         }
         if (what != ExportWhat::Markers) {
-            if (reportFileFor(*it, folder).replaceWithText(reportHtml(*it, preset, fps), false, false, "\n")) ++written;
-            else error = "Could not write " + reportFileFor(*it, folder).getFileName();
+            written += writeSheetFiles(reportFileFor(*it, folder), reportHtml(*it, preset, fps, &layout), layout, error);
         }
     }
     return written;

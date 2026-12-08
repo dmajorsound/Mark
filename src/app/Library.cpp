@@ -1,4 +1,5 @@
 #include "Library.h"
+#include "Lang.h"
 #include "Theme.h"
 #include "Media.h"
 #include "Speech.h"
@@ -40,7 +41,7 @@ juce::String Item::displayName() const {
     if (!parts.isEmpty()) {
         juce::String set;
         Library::channelOfName(file.getFileNameWithoutExtension(), set);
-        return set + (parts.size() == 6 ? " (5.1)" : " (L/R)");
+        return set + (parts.size() == 8 ? " (7.1)" : parts.size() == 6 ? " (5.1)" : " (L/R)");
     }
     return file.getFileNameWithoutExtension();
 }
@@ -51,12 +52,16 @@ int Library::channelOfName(const juce::String& name, juce::String& setName) {
     if (cut <= 0 || cut >= name.length() - 1) return -1;
     const juce::String tag = name.substring(cut + 1).toLowerCase();
     setName = name.substring(0, cut);
+    // slots: L R C LFE, the (side) surrounds Ls/Lss Rs/Rss, the 7.1 rear surrounds Lrs Rrs.
+    // A set with rear names but no side surrounds is a 5.1 named the Pro Tools way (Lsr Rsr): see add().
     if (tag == "l") return 0;
     if (tag == "r") return 1;
     if (tag == "c") return 2;
     if (tag == "lfe" || tag == "sw" || tag == "sub") return 3;
-    if (tag == "ls" || tag == "sl" || tag == "lsr") return 4;
-    if (tag == "rs" || tag == "sr" || tag == "rsr") return 5;
+    if (tag == "ls" || tag == "sl" || tag == "lss" || tag == "sls") return 4;
+    if (tag == "rs" || tag == "sr" || tag == "rss" || tag == "srs") return 5;
+    if (tag == "lrs" || tag == "lsr" || tag == "rls" || tag == "lb" || tag == "bl") return 6;
+    if (tag == "rrs" || tag == "rsr" || tag == "rb" || tag == "br") return 7;
     return -1;
 }
 
@@ -74,13 +79,13 @@ static void decodeDolbyEIn(Audio& out, int programme, juce::String& format) {
     if (out.channels() > 2) {
         juce::StringArray chs;
         for (int c = 0; c < out.channels(); ++c) if (c / 2 != ds.pair) chs.add(juce::String(c + 1));
-        pcmName = "PCM ch " + chs.joinIntoString(" ");
+        pcmName = TF("PCM ch {1}", chs.joinIntoString(" "));
         st.info.programmes.push_back(pcmName.toStdString());
     }
     programme = juce::jlimit(0, (int)st.info.programmes.size() - 1, programme);
     const int bits = out.bitsPerSample;
     if (programme < nprog) {
-        Audio p = dolbyEProgramme(st, programme);
+        Audio p = takeDolbyEProgramme(st, programme);
         p.dolbyE.programmes = st.info.programmes;
         p.bitsPerSample = bits;
         if (p.channels() == 6) p.detectedOrder = 1;   // Dolby E 5.1 is L R C LFE Ls Rs
@@ -91,7 +96,7 @@ static void decodeDolbyEIn(Audio& out, int programme, juce::String& format) {
         out.dolbyE.programme = programme;
         if (out.channels() == 6) { out.detectedOrder = detectSurroundOrder(out); if (out.detectedOrder == 2) filmToSmpte(out); }
     }
-    format << " · Dolby E "_u << juce::String(st.info.config) << " · programme "_u << juce::String(st.info.programmes[(size_t)programme]);
+    format << " · Dolby E "_u << juce::String(st.info.config) << " · "_u << TF("programme {1}", juce::String(st.info.programmes[(size_t)programme]));   // i18n: no
 }
 
 bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& parts, int dolbyProgramme, Audio& out, juce::String& format, juce::String& error) {
@@ -107,13 +112,14 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
         return true;
     }
     // split mono: every file into its slot; missing ones stay silent and are reported
-    static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
+    static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };   // i18n: no
+    static const char* names8[] = { "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs" };   // i18n: no
     out = Audio();
     out.layout = Audio::Layout::SplitMono;
     std::vector<Audio> mono((size_t)parts.size());
     juce::String fmt0;
     for (int i = 0; i < parts.size(); ++i) {
-        if (parts[i] == juce::File()) { if (parts.size() == 6) out.splitMissing.push_back(names6[i]); else out.splitMissing.push_back(i == 0 ? "L" : "R"); continue; }
+        if (parts[i] == juce::File()) { if (parts.size() == 8) out.splitMissing.push_back(names8[i]); else if (parts.size() == 6) out.splitMissing.push_back(names6[i]); else out.splitMissing.push_back(i == 0 ? "L" : "R"); continue; }
         juce::String fm, er;
         if (!decode(parts[i], mono[(size_t)i], fm, er)) { error = parts[i].getFileName() + ": " + er; return false; }
         ++out.splitFiles;
@@ -122,7 +128,7 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
     }
     int64_t len = -1;
     for (auto& m : mono) if (m.channels() > 0) { if (len >= 0 && m.length() != len) out.splitLengthMismatch = true; len = std::max(len, m.length()); }
-    if (len <= 0) { error = "The split files contain no audio."; return false; }
+    if (len <= 0) { error = N("The split files contain no audio."); return false; }
     out.ch.assign((size_t)parts.size(), std::vector<float>((size_t)len, 0.0f));
     for (int i = 0; i < parts.size(); ++i)
         if (mono[(size_t)i].channels() > 0) {
@@ -130,8 +136,8 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
             std::copy(src.begin(), src.end(), out.ch[(size_t)i].begin());
         }
     const juce::String kind = fmt0.upToFirstOccurrenceOf(" ", false, false);
-    const juce::String rest = fmt0.fromFirstOccurrenceOf("· "_u, false, false).replace("PCM ", "");
-    format = kind + " · split mono, "_u + juce::String(out.splitFiles) + " files · "_u + rest;
+    const juce::String rest = fmt0.fromFirstOccurrenceOf("· "_u, false, false).replace("PCM ", "");   // i18n: no
+    format = kind + " · "_u + TF("split mono, {1} files", out.splitFiles) + " · "_u + rest;
     return true;
 }
 
@@ -150,11 +156,11 @@ bool Library::decode(const juce::File& f, Audio& out, juce::String& format, juce
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(f));
-    if (!rd) { error = "This file cannot be read (unknown or damaged format)."; return false; }
+    if (!rd) { error = N("This file cannot be read (unknown or damaged format)."); return false; }
     const int nc = (int)rd->numChannels;
     const juce::int64 n = rd->lengthInSamples;
-    if (nc <= 0 || n <= 0) { error = "The file contains no audio."; return false; }
-    if (n > (juce::int64)rd->sampleRate * 60 * 60 * 4) { error = "The file is longer than 4 hours."; return false; }
+    if (nc <= 0 || n <= 0) { error = N("The file contains no audio."); return false; }
+    if (n > (juce::int64)rd->sampleRate * 60 * 60 * 4) { error = N("The file is longer than 4 hours."); return false; }
     // BWF: the time reference (samples since midnight) is the timecode of the first sample
     {
         const juce::String tr = rd->metadataValues.getValue("TimeReference", rd->metadataValues.getValue(juce::WavAudioFormat::bwavTimeReference, "0"));
@@ -174,13 +180,13 @@ bool Library::decode(const juce::File& f, Audio& out, juce::String& format, juce
         const int len = (int)std::min<juce::int64>(block, n - pos);
         std::vector<float*> dst((size_t)nc);
         for (int c = 0; c < nc; ++c) dst[(size_t)c] = ptr[(size_t)c] + pos;
-        if (!rd->read(dst.data(), nc, pos, len)) { error = "Reading the file failed."; return false; }
+        if (!rd->read(dst.data(), nc, pos, len)) { error = N("Reading the file failed."); return false; }
     }
     juce::String kind = ext == "aif" || ext == "aiff" ? "AIFF" : ext.toUpperCase();
     if (ext == "wave" || ext == "bwf") kind = "WAV";
     juce::String fmt = kind;
-    if (!out.lossy) fmt << (rd->usesFloatingPointData ? " · float "_u : " · PCM "_u) << juce::String(rd->sampleRate / 1000.0, rd->sampleRate == 44100.0 ? 1 : 0) << " kHz " << (int)rd->bitsPerSample << " bit";
-    else fmt << " · "_u << juce::String(rd->sampleRate / 1000.0, rd->sampleRate == 44100.0 ? 1 : 0) << " kHz";
+    if (!out.lossy) fmt << (rd->usesFloatingPointData ? " · float "_u : " · PCM "_u) << juce::String(rd->sampleRate / 1000.0, rd->sampleRate == 44100.0 ? 1 : 0) << " kHz " << (int)rd->bitsPerSample << " bit";   // i18n: no
+    else fmt << " · "_u << juce::String(rd->sampleRate / 1000.0, rd->sampleRate == 44100.0 ? 1 : 0) << " kHz";   // i18n: no
     format = fmt;
     return true;
 }
@@ -216,7 +222,7 @@ std::shared_ptr<Spectro> computeSpectro(const Audio& a, int64_t s0, int64_t s1, 
     s->v.assign((size_t)cols * (size_t)rows, 0);
 
     std::vector<int> used;
-    for (int c = 0; c < nc; ++c) if (!(nc == 6 && c == 3)) used.push_back(c);   // the LFE is left out
+    for (int c = 0; c < nc; ++c) if (!((nc == 6 || nc == 8) && c == 3)) used.push_back(c);   // the LFE is left out
     const float chNorm = 1.0f / (float)std::max<size_t>(1, used.size());
 
     struct Res { int order, size; std::unique_ptr<juce::dsp::FFT> fft; std::vector<float> win, buf; };
@@ -300,7 +306,7 @@ static std::shared_ptr<Spectro> makeSpectro(const Audio& a) {
 // ---------------------------------------------------------------------------------------------------------------------
 struct Library::Job final : juce::ThreadPoolJob {
     Job(Library& l, Item& i, bool analyse, bool keepAudio)
-        : juce::ThreadPoolJob("MARK analysis"), lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), programme(i.dolbyProgramme), doAnalysis(analyse), keep(keepAudio) {}
+        : juce::ThreadPoolJob("MARK analysis")   /* i18n: no */, lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), programme(i.dolbyProgramme), doAnalysis(analyse), keep(keepAudio) {}
     JobStatus runJob() override {
         auto audio = std::make_shared<Audio>();
         juce::String format, error;
@@ -347,7 +353,7 @@ juce::Array<juce::File> Library::unpackZip(const juce::File& zip) {
     const juce::File dest = appDataFolder().getChildFile("Sessions").getChildFile(zip.getFileNameWithoutExtension());
     dest.createDirectory();
     const auto r = z.uncompressTo(dest, true);
-    if (r.failed()) { lastAddMessage = "The ZIP could not be unpacked: " + r.getErrorMessage(); return out; }
+    if (r.failed()) { lastAddMessage = TF("The ZIP could not be unpacked: {1}", r.getErrorMessage()); return out; }
     out.add(dest);
     return out;
 }
@@ -363,8 +369,8 @@ void Library::add(const juce::Array<juce::File>& dropped) {
             Worksheet w;
             if (w.load(f.loadFileAsString().toStdString())) {
                 sheet = std::move(w); sheetFile = f; worksheetLoaded = true;
-                lastAddMessage = "Grading worksheet: " + juce::String((int)sheet.rows.size() - 1) + " students";
-            } else lastAddMessage = f.getFileName() + " is not a Moodle grading worksheet";
+                lastAddMessage = TF("Grading worksheet: {1} students", (int)sheet.rows.size() - 1);
+            } else lastAddMessage = TF("{1} is not a Moodle grading worksheet", f.getFileName());
         }
         else files.add(f);
     }
@@ -372,28 +378,82 @@ void Library::add(const juce::Array<juce::File>& dropped) {
         for (const auto& e : juce::RangedDirectoryIterator(d, true, "*", juce::File::findFiles))
             if (!e.isHidden() && canOpen(e.getFile())) files.add(e.getFile());
             else if (!e.isHidden() && isWorksheet(e.getFile()) && !worksheetLoaded) add({ e.getFile() });
-    // split mono sets (Pro Tools "Mix.L.wav", "Mix.C.wav" ... or "_L", "_C" ...): one entry per set
-    struct Set { juce::Array<juce::File> slot; int count = 0; bool surround = false; };
+    // split mono sets (Pro Tools "Mix.L.wav", "Mix.C.wav" ... or "_L", "_C" ...): one entry per set.
+    // The key of a set: its folder and its name without the channel tag.
+    auto setKey = [](const juce::File& f, int& slot) {
+        juce::String setName;
+        slot = channelOfName(f.getFileNameWithoutExtension(), setName);
+        return f.getParentDirectory().getFullPathName() + "/" + setName.toLowerCase();
+    };
+    struct Set { juce::Array<juce::File> slot; int count = 0; bool fresh = false; };
     std::map<juce::String, Set> sets;
     juce::Array<juce::File> singles;
-    for (const auto& f : files) {
-        if (!canOpen(f)) continue;
-        juce::String setName;
-        const int c = channelOfName(f.getFileNameWithoutExtension(), setName);
-        if (c < 0) { singles.add(f); continue; }
-        auto& st = sets[f.getParentDirectory().getFullPathName() + "/" + setName.toLowerCase()];
-        if (st.slot.isEmpty()) for (int k = 0; k < 6; ++k) st.slot.add(juce::File());
+    auto inList = [this](const juce::File& f) {
+        for (auto& it : items) { if (it->file == f) return true; for (auto& p : it->parts) if (p == f) return true; }
+        return false;
+    };
+    auto put = [](Set& st, int c, const juce::File& f) {
+        if (st.slot.isEmpty()) for (int k = 0; k < 8; ++k) st.slot.add(juce::File());
         if (st.slot[c] == juce::File()) ++st.count;
         st.slot.set(c, f);
-        if (c >= 2) st.surround = true;
+    };
+    for (const auto& f : files) {
+        if (!canOpen(f)) continue;
+        int c = -1;
+        const juce::String key = setKey(f, c);
+        if (c < 0) { singles.add(f); continue; }
+        auto& st = sets[key];
+        put(st, c, f);
+        if (!inList(f)) st.fresh = true;
+    }
+    // files of a set that came in an earlier drop join it: the old entries (the set so far, or a lone file)
+    // leave the list and the set is analysed again as a whole
+    {
+        std::vector<int> absorbed;
+        for (int i = 0; i < size(); ++i) {
+            const Item& it = *items[(size_t)i];
+            juce::Array<juce::File> fs = it.parts;
+            if (fs.isEmpty()) fs.add(it.file);
+            bool joins = false;
+            for (auto& f : fs) {
+                if (f == juce::File()) continue;
+                int c = -1;
+                const juce::String key = setKey(f, c);
+                auto st = sets.find(key);
+                if (c < 0 || st == sets.end() || !st->second.fresh) continue;
+                if (st->second.slot.isEmpty() || st->second.slot[c] == juce::File()) put(st->second, c, f);
+                joins = true;
+            }
+            if (joins) absorbed.push_back(i);
+        }
+        if (!absorbed.empty()) {
+            saveDirtyReviews();
+            const Item* was = current();
+            bool curGone = false;
+            for (int i : absorbed) if (items[(size_t)i].get() == was) curGone = true;
+            for (int k = (int)absorbed.size(); --k >= 0;) {
+                const int i = absorbed[(size_t)k];
+                items[(size_t)i]->removed = true;   // a job may still run on it: it stays alive in the graveyard
+                items[(size_t)i]->audio.reset();
+                removedItems.push_back(std::move(items[(size_t)i]));
+                items.erase(items.begin() + i);
+            }
+            sel = -1;   // the selection: the same item if it is still there, else the new set (below)
+            if (!curGone) for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == was) sel = i;
+        }
     }
     std::vector<std::pair<juce::File, juce::Array<juce::File>>> entries;
     for (auto& f : singles) entries.push_back({ f, {} });
     for (auto& [key, st] : sets) {
         juce::ignoreUnused(key);
+        auto has = [&](int c) { return st.slot[c] != juce::File(); };
+        // rear names without side surrounds: a 5.1 named Lsr / Rsr
+        if (!has(4) && !has(5) && (has(6) || has(7))) { st.slot.set(4, st.slot[6]); st.slot.set(5, st.slot[7]); st.slot.set(6, juce::File()); st.slot.set(7, juce::File()); }
+        const bool rear = has(6) || has(7), surround = rear || has(2) || has(3) || has(4) || has(5);
         juce::Array<juce::File> parts;
-        if (st.surround && st.count >= 3) parts = st.slot;                                   // 5.1 (missing channels are reported)
-        else if (!st.surround && st.count == 2) { parts.add(st.slot[0]); parts.add(st.slot[1]); }   // a split stereo pair
+        if (rear && st.count >= 2) for (int k = 0; k < 8; ++k) parts.add(st.slot[k]);          // 7.1 (missing channels are reported)
+        else if (surround && st.count >= 2) for (int k = 0; k < 6; ++k) parts.add(st.slot[k]); // 5.1
+        else if (!surround) { parts.add(st.slot[0]); parts.add(st.slot[1]); }                   // split stereo (a lone L or R: the other is reported missing)
         if (parts.isEmpty()) { for (auto& f : st.slot) if (f != juce::File()) entries.push_back({ f, {} }); continue; }
         juce::File first; for (auto& f : parts) if (f != juce::File()) { first = f; break; }
         entries.push_back({ first, parts });
@@ -465,13 +525,13 @@ double Library::missingModelMegabytes() {
 // downloads the missing models one after the other (into a .part file, renamed when complete)
 struct Library::ModelDownload : juce::Thread {
     Library& lib; std::shared_ptr<std::atomic<bool>> alive;
-    explicit ModelDownload(Library& l) : juce::Thread("MARK model download"), lib(l), alive(l.alive) {}
+    explicit ModelDownload(Library& l) : juce::Thread("MARK model download")   /* i18n: no */, lib(l), alive(l.alive) {}
     ~ModelDownload() override { stopThread(10000); }
     void post(double p, juce::String text, bool finished, bool ok) {
         auto flag = alive; Library* l = &lib;
         juce::MessageManager::callAsync([=] {
             if (!*flag) return;
-            l->modelDownloadProgress = p; l->modelDownloadText = text;
+            l->modelDownloadProgress = p; l->modelDownloadText = text; l->modelDownloadFailed = finished && !ok;
             if (finished) { l->downloading = false; if (ok) l->startSpeechSearch(); }
             if (l->onChange) l->onChange();
         });
@@ -488,11 +548,11 @@ struct Library::ModelDownload : juce::Thread {
             int status = 0;
             auto in = juce::URL(m.url).createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
                                                               .withConnectionTimeoutMs(20000).withNumRedirectsToFollow(8).withStatusCode(&status));
-            if (!in || (status != 0 && status >= 400)) { post(0, juce::String(m.label) + ": download failed (no connection?)", true, false); return; }
+            if (!in || (status != 0 && status >= 400)) { post(0, TF("{1}: download failed (no connection?)", juce::String(m.label)), true, false); return; }
             const int64_t size = in->getTotalLength();
             {
                 juce::FileOutputStream out(part);
-                if (!out.openedOk()) { post(0, "Cannot write into the Models folder", true, false); return; }
+                if (!out.openedOk()) { post(0, T("Cannot write into the Models folder"), true, false); return; }
                 juce::HeapBlock<char> buf(1 << 16);
                 int64_t got = 0; uint32_t lastPost = 0;
                 while (!threadShouldExit()) {
@@ -504,24 +564,24 @@ struct Library::ModelDownload : juce::Thread {
                         lastPost = juce::Time::getMillisecondCounter();
                         const double mb = (double)got / 1048576.0;
                         const double p = total > 0 ? (done + mb) / total : 0;
-                        post(p, juce::String(m.label) + ": " + juce::String(mb, 0) + " of " + juce::String(m.megabytes, 0) + " MB", false, false);
+                        post(p, TF("{1}: {2} of {3} MB", juce::String(m.label), juce::String(mb, 0), juce::String(m.megabytes, 0)), false, false);
                     }
                 }
                 out.flush();
                 if (threadShouldExit()) { part.deleteFile(); return; }
-                if (size > 0 && got != size) { part.deleteFile(); post(0, juce::String(m.label) + ": download incomplete", true, false); return; }
+                if (size > 0 && got != size) { part.deleteFile(); post(0, TF("{1}: download incomplete", juce::String(m.label)), true, false); return; }
             }
             part.moveFileTo(dir.getChildFile(m.file));
             done += m.megabytes;
         }
-        post(1.0, "Speech models ready", true, true);
+        post(1.0, T("Speech models ready"), true, true);
     }
 };
 
 void Library::downloadSpeechModels() {
     if (downloading || speechModelsReady()) return;
     downloading = true;
-    modelDownloadText = "Starting the download ...";
+    modelDownloadText = T("Starting the download ...");
     modelDownload = std::make_unique<ModelDownload>(*this);
     modelDownload->startThread();
     if (onChange) onChange();
@@ -529,13 +589,13 @@ void Library::downloadSpeechModels() {
 
 // decodes the file again (the audio is not kept for every file) and runs Silero VAD -> Demucs -> Whisper
 struct Library::SpeechJob final : juce::ThreadPoolJob {
-    SpeechJob(Library& l, Item& i) : juce::ThreadPoolJob("MARK voice search"), lib(&l), item(&i), alive(l.alive),
+    SpeechJob(Library& l, Item& i) : juce::ThreadPoolJob("MARK voice search")   /* i18n: no */, lib(&l), item(&i), alive(l.alive),
                                      file(i.file), parts(i.parts), programme(i.dolbyProgramme) {}
     JobStatus runJob() override {
         Audio audio; juce::String format, error;
         auto flag = alive; Library* l = lib; Item* it = item;
         MeResult res;
-        if (!decodeItem(file, parts, programme, audio, format, error)) res.error = "The file could not be read again for the voice search.";
+        if (!decodeItem(file, parts, programme, audio, format, error)) res.error = N("The file could not be read again for the voice search.");
         else {
             SpeechModelPaths m;
             for (const auto& info : speechModels()) {
@@ -588,13 +648,16 @@ void Library::startSpeech(Item& it) {
     if (it.removed) return;
     if (preset < 0 || !presetList[(size_t)preset].meCheck) return;
     if (it.state != Item::State::Ready || it.report.me.done || it.meRunning) return;
-    if (!speechAvailable()) { it.report.me.error = "This build of MARK has no voice search."; apply(it); return; }
+    if (!speechAvailable()) { it.report.me.error = N("This build of MARK has no voice search."); apply(it); return; }
     if (!speechModelsReady()) {
-        it.report.me.error = "The M&E check needs its speech models (" + std::to_string((int)std::lround(missingModelMegabytes())) + " MB): Download in Findings.";
+        it.report.me.error = "speech models needed";   // i18n: no (the check says it in MARK's language)
+        it.report.me.needModels = true;
+        it.report.me.modelMegabytes = missingModelMegabytes();
         apply(it);
         return;
     }
     it.report.me.error.clear();
+    it.report.me.needModels = false;
     it.meRunning = true; it.meProgress = 0; it.meStage = "waiting";
     apply(it);
     for (auto& c : it.checks) if (c.id == "me") c.value = "waiting for the voice search";
@@ -696,12 +759,12 @@ static bool moveAll(const std::vector<std::pair<juce::File, juce::File>>& moves,
     std::vector<juce::File> tmp;
     for (auto& [from, to] : moves) {
         const auto t = from.getSiblingFile(from.getFileName() + ".markrename");
-        if (!from.moveFileTo(t)) { errors.add("Cannot rename " + from.getFileName() + " (open elsewhere, or no permission)"); break; }
+        if (!from.moveFileTo(t)) { errors.add(TF("Cannot rename {1} (open elsewhere, or no permission)", from.getFileName())); break; }
         tmp.push_back(t); done.push_back({ from, to });
     }
     if (done.size() == moves.size()) {
         for (size_t i = 0; i < moves.size(); ++i)
-            if (!tmp[i].moveFileTo(moves[i].second)) { errors.add("Cannot name " + moves[i].second.getFileName()); break; }
+            if (!tmp[i].moveFileTo(moves[i].second)) { errors.add(TF("Cannot name {1}", moves[i].second.getFileName())); break; }
             else tmp[i] = moves[i].second;
     }
     if (errors.isEmpty()) return true;
@@ -814,7 +877,7 @@ void Library::apply(Item& it) {
     // the same automatic marker as before keeps its id, its edited text and "ignored"
     for (auto& m : autos)
         for (const auto& o : oldAutos)
-            if (o.check == m.check && std::abs(o.time - m.time) < 0.02) { m.id = o.id; m.ignored = o.ignored; m.text = o.text; break; }
+            if (o.check == m.check && std::abs(o.time - m.time) < 0.02) { m.id = o.id; m.ignored = o.ignored; m.edited = o.edited; if (o.edited) m.text = o.text; break; }   // MARK's own text: in the current language
     keep.insert(keep.end(), autos.begin(), autos.end());
     std::stable_sort(keep.begin(), keep.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
     it.markers = std::move(keep);
@@ -866,7 +929,7 @@ void Library::saveDirtyReviews() {
 
 // ---- the review on disk: Reviews/<file name>_<hash of the path>.json ----
 juce::File Library::reviewFileFor(const Item& it) const {
-    const juce::String key = it.file.getFileNameWithoutExtension().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-").substring(0, 60)
+    const juce::String key = it.file.getFileNameWithoutExtension().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-").substring(0, 60)   // i18n: no
                            + "_" + juce::String::toHexString(it.file.getFullPathName().hashCode64());
     return appDataFolder().getChildFile("Reviews").getChildFile(key + ".json");
 }
@@ -907,6 +970,7 @@ void Library::saveReview(Item& it) {
         mo->setProperty("id", m.id); mo->setProperty("time", m.time); mo->setProperty("end", m.end);
         mo->setProperty("text", juce::String::fromUTF8(m.text.c_str())); mo->setProperty("status", (int)m.status);
         mo->setProperty("automatic", m.automatic); mo->setProperty("ignored", m.ignored); mo->setProperty("check", juce::String(m.check)); mo->setProperty("value", m.value);
+        mo->setProperty("edited", m.edited);
         ms.add(juce::var(mo));
     }
     o->setProperty("markers", ms);
@@ -956,9 +1020,10 @@ void Library::loadReview(Item& it) {
             m.id = (int)mv["id"]; m.time = (double)mv["time"]; m.end = (double)mv["end"];
             m.text = mv["text"].toString().toStdString(); m.status = (Status)(int)mv["status"];
             m.automatic = (bool)mv["automatic"]; m.ignored = (bool)mv["ignored"]; m.check = mv["check"].toString().toStdString(); m.value = (double)mv["value"];
+            m.edited = (bool)mv["edited"];
             if (m.automatic) {
                 // the automatic marker of the analysis keeps what Bernd changed (text, ignored)
-                for (auto& x : it.markers) if (x.automatic && x.check == m.check && std::abs(x.time - m.time) < 0.02) { x.ignored = m.ignored; x.text = m.text; x.id = m.id; }
+                for (auto& x : it.markers) if (x.automatic && x.check == m.check && std::abs(x.time - m.time) < 0.02) { x.ignored = m.ignored; x.id = m.id; x.edited = m.edited; if (m.edited) x.text = m.text; }
             } else it.markers.push_back(m);
             it.nextMarkerId = std::max(it.nextMarkerId, m.id + 1);
         }

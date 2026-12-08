@@ -14,9 +14,9 @@ on:
         default: ""
 
 env:
-  VERSION: "0.5.0"            # shown in the installers
-  FILEVER: "0.5.0"            # used in the file names
-  PKGVER: "0.5.0"             # numeric version for the macOS package receipts
+  VERSION: "0.5.1"            # shown in the installers
+  FILEVER: "0.5.1"            # used in the file names
+  PKGVER: "0.5.1"             # numeric version for the macOS package receipts
   JUCE_COMMIT: 654bdbc7a9db0dae90849b44abe91f339e9f0768   # JUCE 9.0.6, the version MARK is tested with
   # the M&E voice search (all MIT): whisper.cpp (Silero VAD + Whisper), demucs.cpp, and Eigen 3.4 for demucs.cpp (MPL2)
   WHISPER_TAG: v1.9.6
@@ -81,7 +81,7 @@ jobs:
       - name: Every character is in the built-in fonts
         run: |
           python3 -m pip install --quiet fonttools
-          python3 tools/check_text.py
+          python3 tools/check_text.py && python3 tools/check_i18n.py
 
   macos:
     name: macOS (Apple Silicon + Intel)
@@ -115,13 +115,15 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DFFMPEG_DIR="$GITHUB_WORKSPACE/ffmpeg-mac" -DWHISPER_SRC="$GITHUB_WORKSPACE/whisper-src" -DDEMUCS_SRC="$GITHUB_WORKSPACE/demucs-src" -DEIGEN_SRC="$GITHUB_WORKSPACE/eigen-src"
       - name: Build
-        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests mark_media_tests mark_speech_tests -j 4
+        run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests mark_media_tests mark_speech_tests mark_pdf_test -j 4
       - name: Core and media tests on the Mac
         run: |
           build/mark_core_tests
           curl -fsSL -o de.s337 https://fate-suite.ffmpeg.org/dolby_e/16-11 || true
           if [ -s de.s337 ]; then build/mark_media_tests de.s337; else build/mark_media_tests; fi
           build/mark_speech_tests
+      - name: PDF sheets (WebKit prints a feedback sheet and a long QC report, read back page by page)
+        run: build/mark_pdf_test_artefacts/Release/mark_pdf_test "$RUNNER_TEMP/sheets"
       - name: Check the update download (fetches a released installer like the footer note does)
         if: env.UPDATE_TEST_URL != ''
         run: build/mark_update_test_artefacts/Release/mark_update_test "$UPDATE_TEST_URL" "$RUNNER_TEMP"
@@ -151,6 +153,8 @@ jobs:
             --identifier com.dmajorsound.mark.app --version "$PKGVER" mark-app.pkg
           mkdir -p ui
           cp installer/mac_ui/welcome.html installer/mac_ui/logo.png installer/mac_ui/logo-dark.png installer/mac_ui/icon.png ui/
+          # German pages for a German Mac (the Installer picks de.lproj by the system language)
+          mkdir -p ui/de.lproj && cp installer/mac_ui/de/welcome.html installer/mac_ui/logo.png installer/mac_ui/logo-dark.png installer/mac_ui/icon.png ui/de.lproj/
           tiffutil -cathidpicheck installer/mac_ui/background.png installer/mac_ui/background@2x.png -out ui/background.tiff
           tiffutil -cathidpicheck installer/mac_ui/background-darkAqua.png installer/mac_ui/background-darkAqua@2x.png -out ui/background-darkAqua.tiff
           sed "s/VERSION/$PKGVER/g" installer/mac_ui/distribution.xml > distribution.xml
@@ -159,6 +163,7 @@ jobs:
           pkgbuild --nopayload --scripts installer/mac_uninstall --identifier com.dmajorsound.mark.uninstall \
             --version "$PKGVER" mark-uninstall-component.pkg
           cp installer/mac_ui/uninstall.html ui/
+          mkdir -p ui/de.lproj && cp installer/mac_ui/de/uninstall.html ui/de.lproj/
           sed "s/VERSION/$PKGVER/g" installer/mac_ui/uninstall.xml > uninstall.xml
           productbuild --distribution uninstall.xml --resources ui --package-path . "MARK_${FILEVER}_uninstaller_mac.pkg"
           # disk image like OLAAF: installer, the Privacy & Security shortcut and the uninstaller in one window

@@ -134,6 +134,7 @@ public:
     bool downloadingModels() const { return downloading; }
     juce::String modelDownloadText;                   // "Whisper small: 42 %" / "Download failed ..."
     double modelDownloadProgress = 0.0;
+    bool modelDownloadFailed = false;                 // the last download stopped with an error
     void startSpeechSearch();                         // every file of an M&E preset that has not been searched
 
     // ---- batch renaming (before the analysis): the files on disk get the new names ----

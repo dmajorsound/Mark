@@ -2,6 +2,13 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.1:
+- MARK in German and English: Settings › General › Language (German is the start language). Everything switches at once: windows, menus, hints, findings, automatic markers, feedback sheets, QC reports and lists, spell check. The installer follows the Mac's language.
+- Settings › Sheets: lay out the feedback sheet and the QC report (blocks, order, half width, fonts, sizes, colours, logo, header and footer, paper), save templates, write HTML and/or PDF.
+- Dolby E: decoded frame by frame (0.5.0 could give silence on long masters); "decoded but silent" is reported as a fail.
+- Split mono sets: 7.1 (L R C LFE Lss Rss Lrs/Lsr Rrs/Rsr), files dropped later join their set, a lone L or R file is reported with the missing side.
+- Picture: TC offset field (e.g. 01:00:00:00 or -00:00:00:12) and -1 s / +1 s next to -1 fr / +1 fr.
+
 New in 0.5:
 - Rename files (Start page, or right-click in the file list): rules in order - cut at the front / end, find and replace (wildcards), Moodle's name and ID off, text at the front / end, numbering, a name from blocks ({last} {first} {id} {name} {n} {date} {folder}) - with a live preview, counters for equal names, templates and Undo. The files on disk are renamed; the student from Moodle stays known.
 - Remove files from the list: Delete / Backspace in the file list, or right-click.

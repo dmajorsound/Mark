@@ -2,13 +2,13 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: must be set before project(); ignored on other systems. Universal (Apple Silicon + Intel).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-project(MARK VERSION 0.5.0 LANGUAGES C CXX)
+project(MARK VERSION 0.5.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ---- the core: plain C++, no JUCE (the same code on macOS and Windows) ----
-add_library(mark_core STATIC src/core/Analysis.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp src/core/Rename.cpp)
+add_library(mark_core STATIC src/core/I18n.cpp src/core/Analysis.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp src/core/Rename.cpp)
 target_include_directories(mark_core PUBLIC src/core)
 set_target_properties(mark_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -113,18 +113,19 @@ add_subdirectory(${JUCE_DIR} juce EXCLUDE_FROM_ALL)
 juce_add_binary_data(MarkData NAMESPACE MarkData HEADER_NAME MarkData.h
   SOURCES resources/fonts/Mulish-400.ttf resources/fonts/Mulish-600.ttf
           resources/fonts/RedHatMono-400.ttf resources/fonts/RedHatMono-500.ttf
-          resources/MARK_icon.svg resources/MARK_icon.png resources/dm_logo.png resources/dm_logo_white.png)
+          resources/MARK_icon.svg resources/MARK_icon.png resources/dm_logo.png resources/dm_logo_white.png
+          resources/i18n/de.txt)
 set_target_properties(MarkData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(MARK_APP_SOURCES
   src/app/Theme.cpp src/app/Library.cpp src/app/Player.cpp src/app/Viewer.cpp src/app/Panels.cpp
-  src/app/MainComponent.cpp src/app/Export.cpp src/app/Feedback.cpp src/app/GradePanel.cpp src/app/Settings.cpp src/app/Picture.cpp src/app/RenameWindow.cpp src/app/Meters.cpp src/app/UpdateCheck.cpp)
+  src/app/MainComponent.cpp src/app/Export.cpp src/app/Feedback.cpp src/app/GradePanel.cpp src/app/Settings.cpp src/app/Picture.cpp src/app/RenameWindow.cpp src/app/Meters.cpp src/app/UpdateCheck.cpp src/app/SheetLayout.cpp src/app/SheetEditor.cpp src/app/Lang.cpp)
 
 # the spell check: the system's checker on the Mac (AppKit), a stub elsewhere for now
 if(APPLE)
-  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_mac.mm)
+  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_mac.mm src/app/Pdf_mac.mm)   # PDF sheets: WebKit prints them
 else()
-  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_other.cpp)
+  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_other.cpp src/app/Pdf_other.cpp)
 endif()
 
 set(MARK_DEFS
@@ -152,6 +153,9 @@ target_sources(MARK PRIVATE src/app/Main.cpp ${MARK_APP_SOURCES})
 target_compile_definitions(MARK PRIVATE ${MARK_DEFS})
 target_link_libraries(MARK PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+if(APPLE)
+  target_link_libraries(MARK PRIVATE "-framework WebKit")
+endif()
 if(APPLE AND FFMPEG_DIR)
   # FFmpeg's libraries travel inside the app (Contents/Frameworks), see .github/workflows/build.yml
   set_property(TARGET MARK APPEND PROPERTY BUILD_RPATH "@executable_path/../Frameworks")
@@ -160,8 +164,16 @@ endif()
 # the visual check: renders every page into PNG files (runs under a virtual display on Linux)
 juce_add_console_app(mark_snapshot PRODUCT_NAME "mark_snapshot")
 target_sources(mark_snapshot PRIVATE tests/snapshot.cpp ${MARK_APP_SOURCES})
-target_compile_definitions(mark_snapshot PRIVATE ${MARK_DEFS} JUCE_MODAL_LOOPS_PERMITTED=1)
+target_compile_definitions(mark_snapshot PRIVATE ${MARK_DEFS} JUCE_MODAL_LOOPS_PERMITTED=1 MARK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mark_snapshot PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES} PUBLIC juce::juce_recommended_config_flags)
+if(APPLE)
+  target_link_libraries(mark_snapshot PRIVATE "-framework WebKit")
+  # the PDF self-test on the Mac build (tests/pdf_test.cpp): writes a sheet as PDF and reads it back
+  juce_add_console_app(mark_pdf_test PRODUCT_NAME "mark_pdf_test")
+  target_sources(mark_pdf_test PRIVATE tests/pdf_test.cpp ${MARK_APP_SOURCES})
+  target_compile_definitions(mark_pdf_test PRIVATE ${MARK_DEFS})
+  target_link_libraries(mark_pdf_test PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES} "-framework WebKit" "-framework PDFKit" PUBLIC juce::juce_recommended_config_flags)
+endif()
 
 # the build's self-test of the update download (tests/update_download.cpp): the same code as in the app
 juce_add_console_app(mark_update_test PRODUCT_NAME "mark_update_test")

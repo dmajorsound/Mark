@@ -47,7 +47,7 @@ static void kWeighting(double fs, Biquad& shelf, Biquad& hp) {
 
 // channel weights: L R C = 1, surrounds 1.41 (+1.5 dB), LFE not counted
 static double channelWeight(int c, int n) {
-    if (n == 6) { if (c == 3) return 0.0; if (c >= 4) return 1.41; }
+    if (n == 6 || n == 8) { if (c == 3) return 0.0; if (c >= 4) return 1.41; }   // 5.1 and 7.1 (L R C LFE Ls Rs [Lrs Rrs])
     if (n == 5 && c >= 3) return 1.41;
     return 1.0;
 }
@@ -294,14 +294,17 @@ Report analyze(const Audio& a) {
     r.layout = a.layout; r.detectedOrder = a.detectedOrder; r.splitMissing = a.splitMissing;
     r.splitLengthMismatch = a.splitLengthMismatch; r.splitFiles = a.splitFiles;
     for (int c = 0; c < std::min(nc, 8); ++c) r.channelPeakDb[c] = gainToDb(chPeak[(size_t)c]);
-    if (nc == 6) {
+    if (nc == 6 || nc == 8) {
         r.lfeHighRatio = highShare(a.ch[3], fs);
         Audio dm; dm.sampleRate = fs; dm.bitsPerSample = a.bitsPerSample;
         dm.ch.assign(2, std::vector<float>((size_t)n));
         const float k = 0.70710678f;   // -3 dB for centre and surrounds, LFE left out (ITU-R BS.775)
         for (int64_t i = 0; i < n; ++i) {
-            dm.ch[0][(size_t)i] = a.ch[0][(size_t)i] + k * a.ch[2][(size_t)i] + k * a.ch[4][(size_t)i];
-            dm.ch[1][(size_t)i] = a.ch[1][(size_t)i] + k * a.ch[2][(size_t)i] + k * a.ch[5][(size_t)i];
+            float l = a.ch[0][(size_t)i] + k * a.ch[2][(size_t)i] + k * a.ch[4][(size_t)i];
+            float rr = a.ch[1][(size_t)i] + k * a.ch[2][(size_t)i] + k * a.ch[5][(size_t)i];
+            if (nc == 8) { l += k * a.ch[6][(size_t)i]; rr += k * a.ch[7][(size_t)i]; }   // 7.1: the rear surrounds too
+            dm.ch[0][(size_t)i] = l;
+            dm.ch[1][(size_t)i] = rr;
         }
         const Report d = analyze(dm);
         r.downmixTruePeakDbtp = d.truePeakDbtp;

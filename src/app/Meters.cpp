@@ -1,3 +1,4 @@
+#include "Lang.h"
 #include "Meters.h"
 #include "Theme.h"
 #include <cmath>
@@ -65,8 +66,8 @@ void Meters::paint(juce::Graphics& g) {
         const float y = yOf(db);
         g.drawText(juce::String((int)db), juce::Rectangle<float>(scale.getX() - 4.0f, y - 6.0f, scale.getWidth(), 12.0f), juce::Justification::centredRight, false);
     }
-    static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
-    static const char* names8[] = { "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs" };
+    static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };   // i18n: no
+    static const char* names8[] = { "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs" };   // i18n: no
     const float bw = 14.0f, gap = 3.0f;
     for (int c = 0; c < channels && c < (int)level.size(); ++c) {
         const float x = area.getX() + 4.0f + c * (bw + gap);

@@ -2,6 +2,7 @@
 // The Grade tab of the right column: QC verdict, criteria points (MARK's suggestion until Bernd types a value),
 // late days, the result (grade or points, passed or not) and the feedback text with the spell check.
 #include "Library.h"
+#include "Lang.h"
 #include "SpellCheck.h"
 #include "Theme.h"
 
@@ -45,9 +46,9 @@ private:
         juce::TextButton qcButtons[3];
         juce::OwnedArray<juce::TextEditor> points;
         juce::TextEditor late;
-        juce::TextButton waive { "Waive" };
+        juce::TextButton waive { T("Waive") };
         SpellEditor comment;
-        juce::TextButton fixTypos { "Fix typos" };   // autocorrect the feedback text (Cmd+Z takes it back)
+        juce::TextButton fixTypos { T("Fix typos") };   // autocorrect the feedback text (Cmd+Z takes it back)
         juce::String fixNote;                        // "4 corrections" for a moment
         juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel;
         std::vector<juce::Rectangle<int>> critRows;

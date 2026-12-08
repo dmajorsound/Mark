@@ -1,3 +1,4 @@
+#include "I18n.h"
 #include "Markers.h"
 #include <algorithm>
 #include <cmath>
@@ -14,16 +15,16 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
         Marker m; m.automatic = true; m.time = e.start; m.value = e.value;
         switch (e.kind) {
             case Event::Kind::Clipping:
-                m.text = e.count > 1 ? "Clipping (" + std::to_string(e.count) + "x)" : "Clipping";
+                m.text = e.count > 1 ? trf("Clipping ({1}x)", e.count) : std::string(tr("Clipping"));
                 m.value = e.count;
                 m.status = Status::Fail; m.check = "clip"; m.end = e.end > e.start + 0.05 ? e.end : 0.0; break;
             case Event::Kind::SilenceGap:
                 if (!p.checkSilenceGaps) continue;
-                m.text = fmt1("Dropout %.1f s", e.end - e.start);
+                m.text = fmt1(tr("Dropout %.1f s"), e.end - e.start);
                 m.value = e.end - e.start;
                 m.status = Status::Warn; m.check = "gaps"; m.end = e.end; break;
             case Event::Kind::OutOfPhase:
-                m.text = fmt1("Out of phase (%.2f)", e.value);
+                m.text = fmt1(tr("Out of phase (%.2f)"), e.value);
                 m.status = Status::Warn; m.check = "phase"; m.end = e.end; break;
             default: continue;
         }
@@ -35,7 +36,7 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
         for (const auto& c : r.events) if (c.kind == Event::Kind::Clipping && e.start <= c.end + 0.5 && e.end >= c.start - 0.5) clipped = true;
         if (clipped) continue;
         Marker m; m.automatic = true; m.time = e.start; m.value = e.value; m.end = e.end > e.start + 0.05 ? e.end + 0.01 : 0.0;
-        m.text = fmt1("True peak %+.1f dBTP", std::ceil(e.value * 10.0 - 1e-9) / 10.0 + 0.0);
+        m.text = fmt1(tr("True peak %+.1f dBTP"), std::ceil(e.value * 10.0 - 1e-9) / 10.0 + 0.0);
         if (m.text == "True peak -0.0 dBTP") m.text = "True peak +0.0 dBTP";   // rounded up: -0.96 shows -0.9, not -1.0
         m.status = e.value > p.truePeakWarn ? Status::Fail : Status::Warn;
         m.check = "tp";
@@ -48,8 +49,8 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
             if (st == Status::Pass) continue;
             Marker m; m.automatic = true; m.time = h.t0; m.end = h.t1; m.status = st; m.check = "me";
             m.value = h.confidence;
-            m.text = h.kind == SpeechHit::Kind::Words ? std::string(h.maybeSung ? "Speech or singing: \"" : "Speech: \"") + h.text + "\""
-                                                      : std::string("Voices (walla, no clear words)");
+            m.text = h.kind == SpeechHit::Kind::Words ? trf(h.maybeSung ? "Speech or singing: \"{1}\"" : "Speech: \"{1}\"", h.text)
+                                                      : std::string(tr("Voices (walla, no clear words)"));
             out.push_back(m);
         }
     // ---- hints (Info): the places worth a listen, not faults ----
@@ -64,11 +65,11 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
         // the loudest moment and the highest true peak (when that is not already marked as too high)
         if (!st.empty()) {
             const size_t k = (size_t)(std::max_element(st.begin(), st.end()) - st.begin());
-            hint(centre(k), -1.0, fmt1("Loudest moment %.1f LUFS short-term", st[k]), "hint");
+            hint(centre(k), -1.0, fmt1(tr("Loudest moment %.1f LUFS short-term"), st[k]), "hint");
         }
         if (!r.truePeak10ms.empty() && r.truePeakDbtp <= p.truePeakMax) {
             const size_t f = (size_t)(std::max_element(r.truePeak10ms.begin(), r.truePeak10ms.end()) - r.truePeak10ms.begin());
-            hint((double)f * 0.01, -1.0, fmt1("Highest true peak %+.1f dBTP", std::ceil(r.truePeak10ms[f] * 10.0 - 1e-9) / 10.0), "hint");
+            hint((double)f * 0.01, -1.0, fmt1(tr("Highest true peak %+.1f dBTP"), std::ceil(r.truePeak10ms[f] * 10.0 - 1e-9) / 10.0), "hint");
         }
         // loud and quiet passages: short-term 8 LU over the target for 2 s or more, or 12 LU under it for 5 s or more
         // (not for an M&E: it has no target). Quiet means sound, not silence (above -60 LUFS).
@@ -83,8 +84,8 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
                     while (e < st.size() && in(e)) { ext = loud ? std::max(ext, st[e]) : std::min(ext, st[e]); ++e; }
                     const double len = (double)(e - k) * 0.1;
                     if (len >= (loud ? 2.0 : 5.0)) {
-                        hint(centre(k), centre(e - 1), loud ? fmt1("Loud passage, %+.0f LU over the target", ext - p.targetLufs)
-                                                         : fmt1("Quiet passage, %.0f LU under the target", p.targetLufs - ext), "hint");
+                        hint(centre(k), centre(e - 1), loud ? fmt1(tr("Loud passage, %+.0f LU over the target"), ext - p.targetLufs)
+                                                         : fmt1(tr("Quiet passage, %.0f LU under the target"), p.targetLufs - ext), "hint");
                         ++count;
                     }
                     k = e;
@@ -94,10 +95,10 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
             passages(false);
         }
         // silence at the start / end
-        if (r.headSilenceSec >= 0.5 && r.headSilenceSec < r.durationSec) hint(0.0, r.headSilenceSec, fmt1("Silence at the start: %.1f s", r.headSilenceSec), "hint");
-        else if (r.headSilenceSec < 0.01) hint(0.0, -1.0, "Sound from the first sample (no silence before)", "hint");
-        if (r.tailSilenceSec >= 0.5 && r.tailSilenceSec < r.durationSec) hint(r.durationSec - r.tailSilenceSec, r.durationSec, fmt1("Silence at the end: %.1f s", r.tailSilenceSec), "hint");
-        else if (r.tailSilenceSec < 0.01) hint(std::max(0.0, r.durationSec - 0.5), -1.0, "Sound up to the last sample (cut off?)", "hint");
+        if (r.headSilenceSec >= 0.5 && r.headSilenceSec < r.durationSec) hint(0.0, r.headSilenceSec, fmt1(tr("Silence at the start: %.1f s"), r.headSilenceSec), "hint");
+        else if (r.headSilenceSec < 0.01) hint(0.0, -1.0, tr("Sound from the first sample (no silence before)"), "hint");
+        if (r.tailSilenceSec >= 0.5 && r.tailSilenceSec < r.durationSec) hint(r.durationSec - r.tailSilenceSec, r.durationSec, fmt1(tr("Silence at the end: %.1f s"), r.tailSilenceSec), "hint");
+        else if (r.tailSilenceSec < 0.01) hint(std::max(0.0, r.durationSec - 0.5), -1.0, tr("Sound up to the last sample (cut off?)"), "hint");
         // loudness jumps: the short-term level 10 LU higher or lower than 3 s before (a hard cut between scenes),
         // at most one per 3 s. The moment itself: the 100 ms step with the biggest change - for a rise the window's
         // end has just reached the louder sound, for a drop its start has just left the loud part.
@@ -110,7 +111,7 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
                 for (size_t j = k - 29; j <= k; ++j) { const float sj = (st[j] - st[j - 1]) * (d > 0 ? 1.0f : -1.0f); if (sj > step) { step = sj; best = j; } }
                 const double t = d > 0 ? (double)best * 0.1 + 3.0 : (double)(best - 1) * 0.1;
                 if (t - lastJump < 3.0) continue;
-                hint(t, -1.0, fmt1(d > 0 ? "Loudness jump +%.0f LU" : "Loudness drop %.0f LU", d), "hint");
+                hint(t, -1.0, fmt1(tr(d > 0 ? "Loudness jump +%.0f LU" : "Loudness drop %.0f LU"), d), "hint");
                 lastJump = t; ++count;
                 k += 30;   // past this jump
             }
@@ -118,7 +119,7 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
     }
     for (double t : r.dolbyE.badTimes) {
         Marker m; m.automatic = true; m.time = t; m.status = Status::Fail; m.check = "data";
-        m.text = "Dolby E frame not decoded";
+        m.text = tr("Dolby E frame not decoded");
         out.push_back(m);
     }
     std::sort(out.begin(), out.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });

@@ -1,4 +1,5 @@
 #include "Viewer.h"
+#include "Lang.h"
 #include "Panels.h"
 #include <cmath>
 #include <map>
@@ -6,7 +7,7 @@
 namespace mark {
 
 // ---- colour presets of the spectrogram ----
-juce::StringArray Viewer::colormapNames() { return { "X-ray", "Classic", "Thermal", "Phosphor", "Viridis" }; }
+juce::StringArray Viewer::colormapNames() { return { N("X-ray"), N("Classic"), N("Thermal"), N("Phosphor"), N("Viridis") }; }   // shown with T()
 
 static juce::Colour mapColour(int map, float v) {   // v 0..1
     struct Stop { float p; juce::uint32 c; };
@@ -182,8 +183,9 @@ void Viewer::drawWave(juce::Graphics& g, juce::Rectangle<float> r, float gx) con
             g.fillRect(lane.getX() + (float)x, y0, 1.0f, std::max(1.0f, y1 - y0));
         }
         if (nc > 1) {
-            static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
-            const juce::String nm = nc == 2 ? juce::String(c == 0 ? "L" : "R") : (nc == 6 ? juce::String(names6[c]) : juce::String(c + 1));
+            static const char* names6[] = { "L", "R", "C", "LFE", "Ls", "Rs" };   // i18n: no
+            static const char* names8[] = { "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs" };   // 7.1: side, then rear surrounds   // i18n: no
+            const juce::String nm = nc == 2 ? juce::String(c == 0 ? "L" : "R") : nc == 6 ? juce::String(names6[c]) : nc == 8 ? juce::String(names8[c]) : juce::String(c + 1);
             g.setFont(monoFont(10.5f, false)); g.setColour(p.viewerText);
             g.drawText(nm, juce::Rectangle<float>(gx, mid - 6.0f, lane.getX() - gx - 6.0f, 12.0f), juce::Justification::centredRight, false);
         }
@@ -234,7 +236,7 @@ void Viewer::drawLoudness(juce::Graphics& g, juce::Rectangle<float> r, float gx)
 // The sharp view: when the overview has fewer columns than the screen shows, the visible range (plus a margin to
 // scroll into) is analysed again at screen resolution in the background. Only the newest request is worked on.
 struct Viewer::Detail : juce::Thread {
-    Detail() : juce::Thread("MARK spectrogram") { startThread(juce::Thread::Priority::low); }
+    Detail() : juce::Thread("MARK spectrogram")   /* i18n: no */ { startThread(juce::Thread::Priority::low); }
     ~Detail() override { generation++; signalThreadShouldExit(); notify(); stopThread(4000); }
     void request(std::shared_ptr<const Audio> a, int64_t s0, int64_t s1, int cols, std::function<void(std::shared_ptr<const Spectro>)> done) {
         const juce::ScopedLock sl(lock);
@@ -332,7 +334,7 @@ void Viewer::drawSpectro(juce::Graphics& g, juce::Rectangle<float> r, float gx) 
     if (!item || !item->spectro || item->spectro->cols == 0) {
         g.setColour(p.viewerLine); g.drawRect(r, 1.0f);
         g.setFont(uiFont(12.0f)); g.setColour(p.viewerText);
-        g.drawText(item && item->state == Item::State::Analysing ? "Analysing ..." : "", r, juce::Justification::centred, false);
+        g.drawText(item && item->state == Item::State::Analysing ? T("Analysing ...") : juce::String(), r, juce::Justification::centred, false);
         return;
     }
     if (detailFor != item) { detailSpec.reset(); detailImg = {}; }
@@ -381,30 +383,30 @@ void Viewer::paint(juce::Graphics& g) {
             g.drawText(verdictLabel(v, studio), line2r, juce::Justification::topLeft, true);
         } else {
             g.setColour(p.viewerText);
-            g.drawText(item->state == Item::State::Failed ? juce::String("Cannot read the file") : juce::String("Analysing ..."), line2r, juce::Justification::topLeft, true);
+            g.drawText(T(item->state == Item::State::Failed ? "Cannot read the file" : "Analysing ..."), line2r, juce::Justification::topLeft, true);
         }
         g.setColour(p.mint);
         // right corner: two single lines, each cut with "..." when narrow (never wrapped into the ruler)
-        juce::String fmt = item->format, line2 = juce::String(fps, 0) + " fps · "_u + juce::String(formatTimecode(rp.durationSec, fps));
+        juce::String fmt = item->format, line2 = juce::String(fps, 0) + " fps · "_u + juce::String(formatTimecode(rp.durationSec, fps));   // i18n: no
         if (rp.dolbyE.decoded) {
             // the carrier on the first line, the decoded programme on the second
             const auto& d = rp.dolbyE;
-            fmt = fmt.upToFirstOccurrenceOf(" · Dolby E"_u, false, false) + " · Dolby E "_u + juce::String(d.config);
+            fmt = fmt.upToFirstOccurrenceOf(" · Dolby E"_u, false, false) + " · Dolby E "_u + juce::String(d.config);   // i18n: no
             const juce::String prog = d.programme < (int)d.programmes.size() ? juce::String(d.programmes[(size_t)d.programme]) : juce::String();
-            line2 = "programme " + juce::String(d.programme + 1) + " (" + prog + ") · "_u + line2;
+            line2 = TF("programme {1} ({2})", d.programme + 1, prog) + " · "_u + line2;
         } else if (rp.channels > 0)
-            fmt << " · "_u << (rp.channels == 1 ? "mono" : rp.channels == 2 ? "stereo" : rp.channels == 6 ? "5.1" : juce::String(rp.channels) + " ch");
+            fmt << " · "_u << (rp.channels == 1 ? T("mono") : rp.channels == 2 ? T("stereo") : rp.channels == 6 ? juce::String("5.1") : rp.channels == 8 ? juce::String("7.1") : TF("{1} ch", rp.channels));
         const auto right = top.withTrimmedLeft(halfW + 12.0f);
         g.drawText(fmt, right.withHeight(17.0f), juce::Justification::topRight, true);
         g.drawText(line2, right.withTrimmedTop(17.0f).withHeight(17.0f), juce::Justification::topRight, true);
         const double zoom = duration() / vlen;
-        g.drawText("TC " + juce::String(formatTimecode(item->tcStart + play, fps)) + " · zoom "_u + (zoom < 1.05 ? juce::String("1:1") : juce::String(zoom, 1) + "x"),
+        g.drawText("TC " + juce::String(formatTimecode(item->tcStart + play, fps)) + " · "_u + TF("zoom {1}", zoom < 1.05 ? juce::String("1:1") : juce::String(zoom, 1) + "x"),   // i18n: no
                    bottom.withWidth(halfW), juce::Justification::centredLeft, false);
         if (item->state == Item::State::Ready)
-            g.drawText(juce::String(rp.integratedLufs > -900 ? rp.integratedLufs : -99.0, 1) + " LUFS · LRA "_u + juce::String(rp.loudnessRangeLu, 1) + " · TP "_u + juce::String(rp.truePeakDbtp > -900 ? rp.truePeakDbtp : -99.0, 1),
+            g.drawText(juce::String(rp.integratedLufs > -900 ? rp.integratedLufs : -99.0, 1) + " LUFS · LRA "_u   /* i18n: no */ + juce::String(rp.loudnessRangeLu, 1) + " · TP "_u + juce::String(rp.truePeakDbtp > -900 ? rp.truePeakDbtp : -99.0, 1),
                        bottom.withTrimmedLeft(halfW + 12.0f), juce::Justification::centredRight, false);
     } else {
-        g.drawText("No file", top.withHeight(14.0f), juce::Justification::topLeft, false);
+        g.drawText(T("No file"), top.withHeight(14.0f), juce::Justification::topLeft, false);
     }
 
     drawRuler(g, l.ruler);
@@ -477,7 +479,7 @@ void Viewer::paint(juce::Graphics& g) {
     if (item && (item->state == Item::State::Analysing || item->state == Item::State::Queued)) {
         const auto c = l.panel.getCentre();
         g.setFont(uiFont(14.0f, true)); g.setColour(p.viewerText);
-        g.drawText("Analysing " + item->file.getFileName() + " ...", juce::Rectangle<float>(l.panel.getWidth() - 40.0f, 22.0f).withCentre({ c.x, c.y - 18.0f }),
+        g.drawText(TF("Analysing {1} ...", item->file.getFileName()), juce::Rectangle<float>(l.panel.getWidth() - 40.0f, 22.0f).withCentre({ c.x, c.y - 18.0f }),
                    juce::Justification::centred, true);
         auto bar = juce::Rectangle<float>(std::min(320.0f, l.panel.getWidth() - 80.0f), 6.0f).withCentre({ c.x, c.y + 10.0f });
         g.setColour(p.viewerLine); g.fillRoundedRectangle(bar, 3.0f);

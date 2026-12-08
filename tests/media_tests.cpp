@@ -1,5 +1,6 @@
 // MARK media tests: the Dolby E frame header, the SMPTE 337 burst extraction and (with FFmpeg and a real stream)
 // the decoding.  usage: mark_media_tests [raw s337m stream] [reference s16le pcm of FFmpeg's decoder]
+#include <cstdlib>
 #include "Media.h"
 #include <cmath>
 #include <cstdio>
@@ -103,6 +104,31 @@ int main(int argc, char** argv) {
         }
         Audio p = dolbyEProgramme(st, 0);
         check(p.channels() == (st.size.empty() ? 0 : st.size[0]) && p.dolbyE.decoded, "programme 1 as MARK audio");
+        // a long master (the sample repeated to MARK_LONG_MINUTES, default 20): 0.5.0 resampled it in one call,
+        // which failed on long files and left silence. Every minute must carry sound.
+        if (ok) {
+            const char* env = std::getenv("MARK_LONG_MINUTES");
+            const double minutes = env ? std::atof(env) : 20.0;
+            const int64_t one = (car.length() / 1920) * 1920;   // whole frames of the sample
+            const int64_t total = (int64_t)(minutes * 60.0 * 48000.0) / one * one;
+            Audio lng; lng.sampleRate = 48000; lng.bitsPerSample = car.bitsPerSample;
+            lng.ch.assign(2, std::vector<float>((size_t)total));
+            for (int c = 0; c < 2; ++c)
+                for (int64_t i = 0; i < total; i += one) std::copy(car.ch[(size_t)c].begin(), car.ch[(size_t)c].begin() + one, lng.ch[(size_t)c].begin() + i);
+            car = Audio();
+            DolbyEStream ls; std::string lerr;
+            const bool lok = decodeDolbyE(lng, ds.pair, ds.bits, ls, lerr);
+            int silentMinutes = 0;
+            if (lok)
+                for (int64_t m0 = 0; m0 + 48000 * 60 <= total; m0 += 48000 * 60) {
+                    double e = 0;
+                    for (int64_t i = m0; i < m0 + 48000 * 60; ++i) e += (double)ls.all.ch[0][(size_t)i] * ls.all.ch[0][(size_t)i];
+                    if (e < 1e-6) ++silentMinutes;
+                }
+            std::printf("long master: %.1f min, %s, %d frames, %d bad, %d silent minutes %s\n", total / 48000.0 / 60.0, lok ? "decoded" : "failed",
+                        ls.info.frames, ls.info.badFrames, silentMinutes, lerr.c_str());
+            check(lok && silentMinutes == 0, "long master: sound in every minute");
+        }
     }
     std::printf(failures ? "%d FAILED\n" : "all media tests passed\n", failures);
     return failures ? 1 : 0;

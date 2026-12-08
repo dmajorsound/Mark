@@ -1,6 +1,7 @@
 #pragma once
-// The Settings window (Cmd ,): General, Audio, Grade scale, Presets. Everything is saved at once.
+// The Settings window (Cmd ,): General, Audio, Grade scale, Presets, Sheets. Everything is saved at once.
 #include "Library.h"
+#include "SheetLayout.h"
 #include "Theme.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -8,7 +9,7 @@ namespace mark {
 
 // what the settings change in the app (MainComponent fills these in)
 struct SettingsHost {
-    std::function<juce::String()> getFeedbackLang; std::function<void(const juce::String&)> setFeedbackLang;
+    std::function<int()> getLanguage;              std::function<void(int)> setLanguage;     // 0 Deutsch, 1 English
     std::function<juce::String()> getTeacher;      std::function<void(const juce::String&)> setTeacher;
     std::function<juce::String()> getCourse;       std::function<void(const juce::String&)> setCourse;
     std::function<double()> getFps;                std::function<void(double)> setFps;
@@ -18,6 +19,7 @@ struct SettingsHost {
     std::function<double()> getDefaultTc;          std::function<void(double)> setDefaultTc;   // seconds
     std::function<void()> presetsChanged;          // saved to disk, the app updates
     std::function<void()> scaleChanged;
+    std::function<juce::String(const SheetLayout&)> sheetHtml;   // the preview: the current file (or an example) in a layout
     juce::AudioDeviceManager* devices = nullptr;
     Library* lib = nullptr;
 };
@@ -35,6 +37,7 @@ public:
     SettingsWindow(SettingsHost host, int page = 0);
     void closeButtonPressed() override { setVisible(false); }
     void showPage(int page);
+    void rebuild();   // after a change of language: the page again, the tabs and the title
 };
 
 } // namespace mark

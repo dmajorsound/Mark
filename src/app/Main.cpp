@@ -1,5 +1,6 @@
 // MARK - QC, feedback and grading of student sound submissions. dmajorsound.
 #include "MainComponent.h"
+#include "Lang.h"
 #include "MarkData.h"
 
 namespace mark {
@@ -26,6 +27,7 @@ public:
     const juce::String getApplicationVersion() override { return MARK_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override { return false; }
     void initialise(const juce::String& cmd) override {
+        initLanguageFromSettings();   // before any window: their texts are made in MARK's language
         window = std::make_unique<MainWindow>();
         open(cmd);
     }

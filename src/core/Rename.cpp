@@ -1,3 +1,4 @@
+#include "I18n.h"
 #include "Rename.h"
 #include <algorithm>
 #include <cctype>
@@ -140,14 +141,14 @@ std::vector<RenamePlan> planRenames(const std::vector<RenameRule>& rules, const 
 std::string describe(const RenameRule& r) {
     auto q = [](const std::string& s) { return "\"" + s + "\""; };
     switch (r.type) {
-        case RenameRule::Type::TrimStart: return "Cut " + std::to_string(r.count) + " at the front";
-        case RenameRule::Type::TrimEnd: return "Cut " + std::to_string(r.count) + " at the end";
-        case RenameRule::Type::RemoveMoodle: return "Remove Moodle's name and ID";
-        case RenameRule::Type::Replace: return "Replace " + q(r.text) + " with " + q(r.with);
-        case RenameRule::Type::Prefix: return "Add " + q(r.text) + " at the front";
-        case RenameRule::Type::Suffix: return "Add " + q(r.text) + " at the end";
-        case RenameRule::Type::Number: return std::string("Number from ") + pad(r.count, r.digits) + (r.atEnd ? " at the end" : " at the front");
-        case RenameRule::Type::Schema: return "Name as " + r.text;
+        case RenameRule::Type::TrimStart: return trf("Cut {1} at the front", r.count);
+        case RenameRule::Type::TrimEnd: return trf("Cut {1} at the end", r.count);
+        case RenameRule::Type::RemoveMoodle: return tr("Remove Moodle's name and ID");
+        case RenameRule::Type::Replace: return trf("Replace {1} with {2}", q(r.text), q(r.with));
+        case RenameRule::Type::Prefix: return trf("Add {1} at the front", q(r.text));
+        case RenameRule::Type::Suffix: return trf("Add {1} at the end", q(r.text));
+        case RenameRule::Type::Number: return trf(r.atEnd ? "Number from {1} at the end" : "Number from {1} at the front", pad(r.count, r.digits));
+        case RenameRule::Type::Schema: return trf("Name as {1}", r.text);
     }
     return {};
 }

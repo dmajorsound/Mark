@@ -15,6 +15,7 @@ namespace mark {
 
 class ProjectView : public juce::Component, private juce::Timer {
 public:
+    int toolsInset = 0;   // room at the right of the header for MainComponent's fold / zoom buttons
     ProjectView();
     ~ProjectView() override;
     void setItem(Item* it, double fps);

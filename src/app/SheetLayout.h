@@ -85,6 +85,7 @@ struct SheetContent {
     juce::String title;                       // <title>
     std::map<juce::String, juce::String> blocks;   // the generated part of each block (without its heading)
     std::map<juce::String, juce::String> values;   // for the placeholders: course, teacher, file, exercise
+    bool appendix = true;                     // false: the blocks after "appendix" are left out (the preset says)
 };
 // the whole page: CSS from the style, the blocks in the layout's order
 juce::String renderSheet(const SheetLayout& l, const SheetContent& c);

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: must be set before project(); ignored on other systems. Universal (Apple Silicon + Intel).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-project(MARK VERSION 0.5.3 LANGUAGES C CXX)
+project(MARK VERSION 0.5.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -119,7 +119,7 @@ set_target_properties(MarkData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(MARK_APP_SOURCES
   src/app/Theme.cpp src/app/Library.cpp src/app/Player.cpp src/app/Viewer.cpp src/app/Panels.cpp
-  src/app/MainComponent.cpp src/app/Export.cpp src/app/Feedback.cpp src/app/GradePanel.cpp src/app/Settings.cpp src/app/Picture.cpp src/app/RenameWindow.cpp src/app/Meters.cpp src/app/UpdateCheck.cpp src/app/SheetLayout.cpp src/app/SheetEditor.cpp src/app/Lang.cpp src/app/ProjectView.cpp src/app/QuickSetup.cpp)
+  src/app/MainComponent.cpp src/app/Export.cpp src/app/Feedback.cpp src/app/GradePanel.cpp src/app/Settings.cpp src/app/Picture.cpp src/app/RenameWindow.cpp src/app/Meters.cpp src/app/UpdateCheck.cpp src/app/SheetLayout.cpp src/app/SheetEditor.cpp src/app/Lang.cpp src/app/ProjectView.cpp src/app/QuickSetup.cpp src/app/Texts.cpp)
 
 # the spell check: the system's checker on the Mac (AppKit), a stub elsewhere for now
 if(APPLE)

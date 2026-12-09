@@ -88,7 +88,38 @@ private:
         void mouseExit(const juce::MouseEvent&) override { over = false; repaint(); }
         void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(horizontal ? e.getDistanceFromDragStartY() : e.getDistanceFromDragStartX()); }
         void mouseUp(const juce::MouseEvent&) override { if (onEnd) onEnd(); }
-    } workDivider, findDivider, markerDivider { true }, projectDivider { true };
+    } workDivider, findDivider, markerDivider { true }, projectDivider { true }, meterDivider;
+    int metersW = 0;   // the meter column's width (dragged); 0 = as wide as the meters want
+
+    // ---- the panels of the Review page: each can be folded (to a strip) and zoomed (Z: the panel under the mouse
+    //      fills the window under the header; Z again brings the layout back) ----
+    enum PanelId { pWork, pMeters, pView, pProject, pMarkers, pRight, kPanels };
+    bool collapsed[kPanels] {};
+    int zoomed = -1;
+    juce::Component* panelComponent(int id);
+    int panelUnderMouse();
+    void toggleCollapsed(int id);
+    void toggleZoom(int id);
+    // a folded panel: a strip with its name and an arrow (side columns: upright; stacked panels: a title bar)
+    struct Strip : juce::Component {
+        juce::String title; bool upright = true;
+        std::function<void()> onOpen;
+        bool over = false;
+        void paint(juce::Graphics& g) override;
+        void mouseEnter(const juce::MouseEvent&) override { over = true; repaint(); }
+        void mouseExit(const juce::MouseEvent&) override { over = false; repaint(); }
+        void mouseUp(const juce::MouseEvent& e) override { if (e.mouseWasClicked() && onOpen) onOpen(); }
+    } strips[kPanels];
+    // the two small buttons in a panel's title bar: fold, zoom
+    struct PanelTools : juce::Component {
+        std::function<void()> onFold, onZoom;
+        bool zoomedState = false, upright = true;
+        int over = -1;
+        void paint(juce::Graphics& g) override;
+        void mouseMove(const juce::MouseEvent& e) override { const int o = e.x < getWidth() / 2 ? 0 : 1; if (o != over) { over = o; repaint(); } }
+        void mouseExit(const juce::MouseEvent&) override { over = -1; repaint(); }
+        void mouseUp(const juce::MouseEvent& e) override { if (!e.mouseWasClicked()) return; if (e.x < getWidth() / 2) { if (onFold) onFold(); } else if (onZoom) onZoom(); }
+    } tools[kPanels];
     int projectH = 170;   // the REAPER project panel's height (dragged)
     int pictureSnap = 1;   // picture window: clip snap 0 off, 1 frames, 2 seconds
     int workW = 236, findW = 318, markersH = 200, dragStartW = 0;
@@ -128,7 +159,7 @@ private:
             juce::Path clip; clip.addRoundedRectangle(getLocalBounds().toFloat(), 10.0f); g.reduceClipRegion(clip);
             drawPanelTitle(g, getLocalBounds().removeFromTop(34), "", "");
             g.setFont(uiFont(11.5f)); g.setColour(p.mu);
-            g.drawText(note, getLocalBounds().removeFromTop(34).withTrimmedLeft(tabG.getRight() + 8).withTrimmedRight(10), juce::Justification::centredRight, true);
+            g.drawText(note, getLocalBounds().removeFromTop(34).withTrimmedLeft(tabG.getRight() + 8).withTrimmedRight(10 + kTitleTools), juce::Justification::centredRight, true);
         }
         void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
         void resized() override {
@@ -184,6 +215,10 @@ public:
     void showExportDone(const juce::String& message, const juce::File& folder);
     // finish: save, empty the list, delete MARK's temporary files (the unpacked ZIPs) and the crash session
     void finishReview();
+    void setFocus(bool on);   // Ctrl 0: only the waveform, the markers and the findings / grading
+    // the panels (0 files, 1 meters, 2 waveform, 3 REAPER project, 4 markers, 5 findings): fold / zoom, for the tests
+    void foldForTests(int id) { toggleCollapsed(id); }
+    void zoomForTests(int id) { toggleZoom(id); }
 private:
     FeedbackInfo feedbackInfo() const;
     void exportMoodle();
@@ -195,6 +230,8 @@ private:
     MarkerList markers { lib };
     juce::TextButton tabStart { T("Start") }, tabReview { T("Review") }, tabFinish { T("Finish") };
     juce::TextButton viewWave { T("Wave") }, viewXray { T("X-ray") }, pictureBtn { T("Picture") }, stereoBtn { T("Stereo") };
+    // focus: only the waveform, the markers and the findings / grading (meters, scopes and the REAPER project hidden)
+    juce::TextButton focusBtn { T("Focus") };
     juce::TextButton help { "?" };
     juce::TextButton prevFile, prev { T("Prev") }, playBtn { T("Play") }, next { T("Next") }, nextFile;
     juce::TextButton zoomOut { T("-") }, zoomIn { T("+") }, addMarker { T("Marker") }, ignore { T("Ignore") };

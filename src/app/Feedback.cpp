@@ -1,5 +1,6 @@
 #include "Lang.h"
 #include "Feedback.h"
+#include "Texts.h"
 #include <cstring>
 #include "Export.h"
 #include "Theme.h"
@@ -174,35 +175,76 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
         h << "</ul>";
         c.blocks[id] = h;
     };
-    juce::StringArray fix, listen, tips, fine;
+    juce::StringArray fix, listen, hints, tips, fine;
     for (const auto& ch : it.checks) {
         const auto t = checkText(ch, it, p, de);
         if (ch.status == Status::Fail) fix.add(esc(t.label) + (t.hint.isNotEmpty() ? " <span class=\"muted\">&middot; " + esc(t.hint) + "</span>" : juce::String()));
         else if (ch.status == Status::Warn) listen.add(esc(t.label) + (t.hint.isNotEmpty() ? " <span class=\"muted\">&middot; " + esc(t.hint) + "</span>" : juce::String()));
         else if (ch.status == Status::Pass) fine.add(esc(t.label));
     }
-    for (const auto& m : it.markers) {
-        if (m.ignored || m.check == "hint") continue;   // hint markers are for the teacher's orientation, not the student's sheet
+    auto tcOf = [&](const Marker& m) {
         juce::String tc = "<span class=\"tc\">" + esc(juce::String(formatTimecode(it.tcStart + m.time, info.fps)));
         if (m.end > m.time) tc << " &ndash; " << esc(juce::String(formatTimecode(it.tcStart + m.end, info.fps)));
-        tc << "</span>";
-        const juce::String line = tc + esc(markerText(m, de));
+        return tc + "</span>";
+    };
+    for (const auto& m : it.markers) {
+        if (m.ignored || m.check == "hint") continue;   // hint markers are for the teacher's orientation, not the student's sheet
+        const juce::String line = tcOf(m) + esc(markerText(m, de));
         if (!m.automatic) tips.add(line);
         else if (m.status == Status::Fail) fix.add(line);
+        else if (m.status == Status::Info) hints.add(line);   // music and speech hints: to listen to, not faults
         else listen.add(line);
     }
     listSection("fix", fix);
+    if (!hints.isEmpty()) {   // after the warnings, kindly worded: listen to it, it is not a fault
+        if (!listen.isEmpty()) listen.add("<div class=\"sep\">" + (de ? "Zum Anhören (Hinweise, kein Fehler):"_u : juce::String("To listen to (hints, not faults):")) + "</div>");
+        else listen.add("<div class=\"sep\">" + (de ? "Hör dir diese Stellen an (Hinweise, kein Fehler):"_u : juce::String("Listen to these places (hints, not faults):")) + "</div>");
+        listen.addArray(hints);
+    }
     listSection("listen", listen);
+
+    // ---- what matters most: up to three points (fails first, then warnings), each with why and how ----
+    {
+        juce::String h;
+        int n = 0;
+        for (Status want : { Status::Fail, Status::Warn }) {
+            for (const auto& ch : it.checks) {
+                if (ch.status != want || n >= 3) continue;
+                const auto t = checkText(ch, it, p, de);
+                const CheckHelp help = checkHelp(de ? "de" : "en", juce::String(ch.id));
+                // where to start listening: the first marker of the check (true peak: the highest one)
+                const Marker* first = nullptr;
+                for (const auto& m : it.markers) {
+                    if (m.check != ch.id || m.ignored) continue;
+                    if (!first || (ch.id == "tp" && m.value > first->value)) first = &m;
+                    if (ch.id != "tp") break;
+                }
+                h << "<div class=\"pt\"><div class=\"no\">" << ++n << "</div><div>";
+                h << "<div class=\"what\">" << (first ? tcOf(*first) : juce::String()) << esc(t.label)
+                  << (t.hint.isNotEmpty() ? " <span class=\"muted\" style=\"font-weight:400\">&middot; " + esc(t.hint) + "</span>" : juce::String()) << "</div>";
+                if (help.why.isNotEmpty()) h << "<div class=\"why\"><b>" << (de ? "Warum: " : "Why: ") << "</b>" << esc(help.why) << "</div>";
+                if (help.how.isNotEmpty()) h << "<div class=\"how\"><b>" << (de ? "So geht's in REAPER: " : "How in REAPER: ") << "</b>" << esc(help.how) << "</div>";
+                h << "</div></div>\n";
+            }
+        }
+        if (n == 0) h << "<div class=\"muted\">" << (de ? "Technisch ist alles im Rahmen der Vorgaben." : "Technically everything is within the spec.") << "</div>";
+        c.blocks["top3"] = h;
+    }
+    c.appendix = p.sheetAppendix;
     listSection("tips", tips);
     if (!fine.isEmpty()) c.blocks["fine"] = "<div class=\"muted\">" + fine.joinIntoString(" &middot; ") + "</div>";
 
     // the criteria
     if (qc != Verdict::NeedsCorrection && !g.criteria.empty()) {
+        // one row per criterion: name, a plain bar, the points
         juce::String h;
-        h << "<table><tr><th>" << (de ? "Kriterium" : "Criterion") << "</th><th style=\"text-align:right\">" << (de ? "Punkte" : "Points") << "</th></tr>\n";
-        for (size_t i = 0; i < g.criteria.size() && i < res.points.size(); ++i)
-            h << "<tr><td>" << esc(criterionName(g.criteria[i].name, de)) << "</td><td class=\"n mono\">" << num(res.points[i], de) << " / " << num(g.criteria[i].maxPoints, de) << "</td></tr>\n";
-        h << "<tr><td><b>" << (de ? "Gesamt" : "Total") << "</b></td><td class=\"n mono\"><b>" << num(res.total, de) << " / " << num(res.totalMax, de) << "</b></td></tr>\n</table>";
+        h << "<div class=\"crit\">\n";
+        for (size_t i = 0; i < g.criteria.size() && i < res.points.size(); ++i) {
+            const double frac = g.criteria[i].maxPoints > 0 ? juce::jlimit(0.0, 1.0, res.points[i] / g.criteria[i].maxPoints) : 0.0;
+            h << "<div>" << esc(criterionName(g.criteria[i].name, de)) << "</div><div class=\"bar\"><span style=\"width:" << juce::String(frac * 100.0, 1) << "%\"></span></div>"
+              << "<div class=\"n\">" << num(res.points[i], de) << " / " << num(g.criteria[i].maxPoints, de) << "</div>\n";
+        }
+        h << "<div class=\"tot\">" << (de ? "Gesamt" : "Total") << "</div><div class=\"tot\"></div><div class=\"n tot\">" << num(res.total, de) << " / " << num(res.totalMax, de) << "</div>\n</div>";
         c.blocks["criteria"] = h;
     }
     c.blocks["reaper"] = "<div class=\"small muted\">" + juce::String(de ? "Die Marker kannst du in REAPER importieren: View &rsaquo; Region/Marker Manager &rsaquo; Import (die CSV-Datei im selben Ordner)."

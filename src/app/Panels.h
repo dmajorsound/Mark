@@ -15,6 +15,8 @@ juce::String verdictLabel(Verdict v, bool studio);
 void drawPanelOutline(juce::Graphics& g, juce::Rectangle<int> r);
 
 // panel title bar: 34 px, title left, a note right
+// the fold / zoom buttons (MainComponent) sit at the right of a panel's title bar: the note keeps clear of them
+constexpr int kTitleTools = 48;
 void drawPanelTitle(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title, const juce::String& note);
 
 class WorkList : public juce::Component, private juce::ListBoxModel, private juce::Timer {
@@ -69,7 +71,8 @@ private:
     bool showsProgramme() const;
     bool showsModels() const;
     // the rows: the findings that count, then (if any) "n ignored · show", then the ignored ones (when shown)
-    struct Row { const Check* check = nullptr; bool ignored = false, toggle = false; };
+    // toggle: the row that shows / hides the ignored findings; passes: the row that opens the passed checks
+    struct Row { const Check* check = nullptr; bool ignored = false, toggle = false, passes = false; };
     std::vector<Row> rows() const;
     juce::Rectangle<int> xButton(juce::Rectangle<int> row) const { return row.removeFromRight(34).withSizeKeepingCentre(24, 24); }
     juce::Rectangle<int> rowRect(int r) const;
@@ -82,9 +85,20 @@ private:
     Library& lib;
     int hover = -1, scroll = 0, lastRow = -1, nextPlace = 0;
     bool showIgnored = false, overX = false;
+    bool showPasses = false;   // the passed checks are folded into one row (open: they show)
+    bool folded(const Check& c) const;
 public:
     bool embedded = false;   // inside the right column with tabs: no own panel and title
 };
+
+// marker groups for the filter: the automatic technical checks, the music cut hints, the speech hints, the own markers
+enum MarkerKind { kTechnical = 1, kMusic = 2, kSpeech = 4, kOwn = 8, kAllMarkers = 15 };
+inline int markerKind(const Marker& m) {
+    if (!m.automatic) return kOwn;
+    if (m.check == "music") return kMusic;
+    if (m.check == "sense") return kSpeech;
+    return kTechnical;
+}
 
 class MarkerList : public juce::Component, private juce::ListBoxModel, private juce::TextEditor::Listener, private juce::KeyListener {
 public:
@@ -100,6 +114,8 @@ public:
     std::function<void(int)> onSelect;     // marker id
     std::function<void()> onChanged;       // text edited
     std::function<void(int)> onDelete;     // Alt+click on a row: marker id
+    std::function<void(int)> onFilter;     // the filter changed (MarkerKind bits) - the waveform shows the same
+    int filter() const { return kind; }
     double fps = 25.0;
 private:
     int getNumRows() override;
@@ -118,6 +134,13 @@ private:
     juce::TextEditor editor;
     int editId = -1;
     bool updating = false;
+    // the filter: All / Technical / Music / Speech / Own (only the groups this file has)
+    int kind = kAllMarkers;
+    juce::OwnedArray<juce::TextButton> chips;
+    std::vector<int> shown;                // list row -> index in the item's markers
+    void rebuildShown();
+    void layoutChips();
+    int markerIndex(int row) const { return row >= 0 && row < (int)shown.size() ? shown[(size_t)row] : -1; }
 };
 
 } // namespace mark

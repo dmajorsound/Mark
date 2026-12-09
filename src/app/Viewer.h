@@ -27,6 +27,9 @@ public:
     bool studio = false;
     void setTarget(double lufs);   // the preset's loudness target (dashed line)
     // the preset's parameters that are not active: their values are left out of the header line
+    // the marker filter of the marker list (MarkerKind bits, Panels.h): only these markers show
+    void setMarkerFilter(int kinds) { markerFilter = kinds; repaint(); }
+    int markerFilter = 15;
     void setInactive(std::vector<std::string> ids) { inactive = std::move(ids); repaint(); }
     std::vector<std::string> inactive;
 

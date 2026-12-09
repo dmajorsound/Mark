@@ -1,4 +1,5 @@
 #include "Settings.h"
+#include "Texts.h"
 #include "Lang.h"
 #include "SheetEditor.h"
 #include "Panels.h"
@@ -103,6 +104,7 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
     o->setProperty("hintMarkers", p.hintMarkers);
     o->setProperty("musicCheck", p.musicCheck); o->setProperty("senseCheck", p.senseCheck);
+    o->setProperty("sheetAppendix", p.sheetAppendix);
     o->setProperty("grading", gradingToVar(p.grading));
     juce::Array<juce::var> off;
     for (auto& id : p.disabledChecks) off.add(juce::String(id));
@@ -126,6 +128,7 @@ Preset presetFromVar(const juce::var& v) {
     if (v.hasProperty("meCheck")) p.meCheck = (bool)v["meCheck"];
     if (v.hasProperty("hintMarkers")) p.hintMarkers = (bool)v["hintMarkers"];
     p.musicCheck = (bool)v["musicCheck"]; p.senseCheck = (bool)v["senseCheck"];
+    if (v.hasProperty("sheetAppendix")) p.sheetAppendix = (bool)v["sheetAppendix"];
     p.meSensitivity = juce::jlimit(0, 2, (int)num(v, "meSensitivity", 1));
     if (v["grading"].isObject()) p.grading = gradingFromVar(v["grading"]);
     if (auto* off = v["disabledChecks"].getArray()) for (auto& x : *off) p.disabledChecks.push_back(x.toString().toStdString());
@@ -369,6 +372,84 @@ struct AudioPage : juce::Component {
     void resized() override { if (sel) sel->setBounds(getLocalBounds().reduced(16, 12)); }
 };
 
+// ---- Texts: the phrases for the feedback comment, why / how per check for the sheet (German and English) ----
+struct TextsPage : juce::Component, private juce::Timer {
+    juce::TextButton langDe { "Deutsch" }, langEn { "English" };   // i18n: no (language names)
+    juce::TextEditor phrasesEd, helpEd;
+    juce::TextButton resetPhrases { T("Back to the standard") }, resetHelp { T("Back to the standard") };
+    juce::String lang = german() ? "de" : "en";
+    bool loading = false, dirtyPhrases = false, dirtyHelp = false;
+    explicit TextsPage(SettingsHost&) {
+        for (auto* b : { &langDe, &langEn }) {
+            b->setClickingTogglesState(false);
+            addAndMakeVisible(*b);
+        }
+        langDe.setConnectedEdges(juce::Button::ConnectedOnRight); langEn.setConnectedEdges(juce::Button::ConnectedOnLeft);
+        langDe.onClick = [this] { flush(); lang = "de"; load(); };
+        langEn.onClick = [this] { flush(); lang = "en"; load(); };
+        for (auto* e : { &phrasesEd, &helpEd }) {
+            e->setMultiLine(true, true);
+            e->setReturnKeyStartsNewLine(true);
+            e->setScrollbarsShown(true);
+            e->setFont(uiFont(12.5f));
+            e->setIndents(10, 8);
+            addAndMakeVisible(*e);
+        }
+        phrasesEd.onTextChange = [this] { if (!loading) { dirtyPhrases = true; startTimer(800); } };
+        helpEd.onTextChange = [this] { if (!loading) { dirtyHelp = true; startTimer(800); } };
+        resetPhrases.onClick = [this] { resetTexts(lang, true, false); load(); };
+        resetHelp.onClick = [this] { resetTexts(lang, false, true); load(); };
+        addAndMakeVisible(resetPhrases); addAndMakeVisible(resetHelp);
+        load();
+    }
+    ~TextsPage() override { flush(); }
+    void load() {
+        loading = true;
+        phrasesEd.setText(phrasesAsText(lang), false);
+        helpEd.setText(helpAsText(lang), false);
+        phrasesEd.setCaretPosition(0); helpEd.setCaretPosition(0);   // from the top
+        loading = false;
+        dirtyPhrases = dirtyHelp = false;
+        langDe.setToggleState(lang == "de", juce::dontSendNotification);
+        langEn.setToggleState(lang == "en", juce::dontSendNotification);
+    }
+    void flush() {
+        stopTimer();
+        if (dirtyPhrases) setPhrasesFromText(lang, phrasesEd.getText());
+        if (dirtyHelp) setHelpFromText(lang, helpEd.getText());
+        dirtyPhrases = dirtyHelp = false;
+    }
+    void timerCallback() override { flush(); }
+    juce::Rectangle<int> colL, colR;
+    void paint(juce::Graphics& g) override {
+        const auto& p = pal();
+        auto head = [&](juce::Rectangle<int> c, const juce::String& title, const juce::String& note) {
+            g.setFont(uiFont(14.0f, true)); g.setColour(p.ink);
+            g.drawText(title, c.removeFromTop(26), juce::Justification::centredLeft, true);
+            g.setFont(uiFont(12.0f)); g.setColour(p.mu);
+            g.drawFittedText(note, c.removeFromTop(36), juce::Justification::topLeft, 2);
+        };
+        head(colL, T("Phrases for the feedback"), T("[Group] starts a group: General or a criterion name as in the preset. Then one sentence per line. In the grading: Phrases."));
+        head(colR, T("Why and how to fix it (on the sheet)"), T("[id] starts a check. \"Why:\" and \"How:\" are printed under each point of the feedback sheet."));
+    }
+    void resized() override {
+        auto r = getLocalBounds().reduced(24, 14);
+        auto top = r.removeFromTop(30);
+        langDe.setBounds(top.removeFromLeft(96));
+        langEn.setBounds(top.removeFromLeft(96));
+        r.removeFromTop(14);
+        colL = r.removeFromLeft((r.getWidth() - 24) * 2 / 5);
+        r.removeFromLeft(24);
+        colR = r;
+        for (auto [c, ed, rs] : { std::tuple { colL, &phrasesEd, &resetPhrases }, std::tuple { colR, &helpEd, &resetHelp } }) {
+            auto x = c.withTrimmedTop(66);
+            rs->setBounds(x.removeFromBottom(30).removeFromLeft(180));
+            x.removeFromBottom(10);
+            ed->setBounds(x);
+        }
+    }
+};
+
 // ---- Grade scale ----
 struct ScalePage : juce::Component {
     SettingsHost& h;
@@ -563,7 +644,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             struct CheckGrid : juce::Component {
                 juce::OwnedArray<juce::ToggleButton> boxes;
                 void resized() override {
-                    const int cols = 2, cw = std::min(480, getWidth() / cols);
+                    const int cols = boxes.size() == 1 ? 1 : 2, cw = cols == 1 ? std::min(getWidth(), 720) : std::min(480, getWidth() / cols);
                     for (int i = 0; i < boxes.size(); ++i) boxes[i]->setBounds((i % cols) * cw, (i / cols) * 32, cw - 12, 30);
                 }
             };
@@ -606,6 +687,14 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             addExtra(T("Music cut (beat jumps, loop seam)"), T("Finds beats that jump at a cut and checks whether the music loops cleanly (beat, click, level at the seam)."), P->musicCheck);
             addExtra(T("Speech: sense and grammar (DE, EN)"), T("Whisper writes down every sentence, a small language model on this computer judges sense and grammar. Needs about 3 GB of models, downloaded once."), P->senseCheck);
             form->tall(extra, 40);
+            // the feedback sheet: page 1 short (comment, what matters most, tips, points), page 2 all measurements
+            auto* sheet = form->own(new CheckGrid());
+            auto* ab = sheet->boxes.add(new juce::ToggleButton(T("Feedback sheet: appendix with all measurements (page 2)")));
+            sheet->addAndMakeVisible(ab);
+            ab->setToggleState(P->sheetAppendix, juce::dontSendNotification);
+            ab->getProperties().set("hint", T("Page 1 stays short: your comment, what matters most (with why and how), your markers, the points. Page 2: every measurement."));
+            ab->onClick = [ab, P, ch] { P->sheetAppendix = ab->getToggleState(); ch(); };
+            form->tall(sheet, 40);
         }
         form->section(T("Delivery"));
         const int rateIdx = P->sampleRate <= 0 ? 0 : P->sampleRate < 46000 ? 1 : P->sampleRate < 90000 ? 2 : 3;
@@ -766,7 +855,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
 
 struct SettingsContent : juce::Component {
     SettingsHost host;
-    juce::TextButton tabs[5];
+    juce::TextButton tabs[6];
     std::unique_ptr<juce::Component> page;
     int current = -1;
     explicit SettingsContent(SettingsHost h) : host(std::move(h)) {
@@ -778,10 +867,10 @@ struct SettingsContent : juce::Component {
                 const int c = sp->current; sp->current = -1; sp->show(c);   // rebuild for the new mode
             });
         };
-        static const char* names[] = { N("General"), N("Audio"), N("Grade scale"), N("Presets"), N("Sheets") };
-        for (int i = 0; i < 5; ++i) {
+        static const char* names[] = { N("General"), N("Audio"), N("Grade scale"), N("Presets"), N("Sheets"), N("Texts") };
+        for (int i = 0; i < 6; ++i) {
             tabs[i].setButtonText(T(names[i]));
-            tabs[i].setConnectedEdges((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 4 ? juce::Button::ConnectedOnRight : 0));
+            tabs[i].setConnectedEdges((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 5 ? juce::Button::ConnectedOnRight : 0));
             tabs[i].onClick = [this, i] { show(i); };
             addAndMakeVisible(tabs[i]);
         }
@@ -792,13 +881,14 @@ struct SettingsContent : juce::Component {
         if (i == 2 && studio()) i = 0;   // no grade scale in Studio QC
         if (i == current) return;
         current = i;
-        for (int k = 0; k < 5; ++k) tabs[k].setToggleState(k == i, juce::dontSendNotification);
+        for (int k = 0; k < 6; ++k) tabs[k].setToggleState(k == i, juce::dontSendNotification);
         page.reset();
         if (i == 0) page = std::make_unique<GeneralPage>(host);
         else if (i == 1) page = std::make_unique<AudioPage>(host);
         else if (i == 2) page = std::make_unique<ScalePage>(host);
         else if (i == 3) page = std::make_unique<PresetsPage>(host);
-        else page = makeSheetsPage(host);
+        else if (i == 4) page = makeSheetsPage(host);
+        else page = std::make_unique<TextsPage>(host);
         addAndMakeVisible(*page);
         resized();
     }
@@ -810,8 +900,8 @@ struct SettingsContent : juce::Component {
         const bool st = studio();
         tabs[2].setVisible(!st);
         tabs[1].setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
-        auto top = getLocalBounds().removeFromTop(56).withSizeKeepingCentre((st ? 4 : 5) * 120, 32);
-        for (int k = 0; k < 5; ++k) if (tabs[k].isVisible()) tabs[k].setBounds(top.removeFromLeft(120));
+        auto top = getLocalBounds().removeFromTop(56).withSizeKeepingCentre((st ? 5 : 6) * 120, 32);
+        for (int k = 0; k < 6; ++k) if (tabs[k].isVisible()) tabs[k].setBounds(top.removeFromLeft(120));
         if (page) page->setBounds(getLocalBounds().withTrimmedTop(57));
     }
 };
@@ -831,8 +921,8 @@ SettingsWindow::SettingsWindow(SettingsHost host, int pg) : juce::DocumentWindow
 void SettingsWindow::rebuild() {
     setName(T("MARK Settings"));
     if (auto* c = dynamic_cast<SettingsContent*>(getContentComponent())) {
-        static const char* names[] = { N("General"), N("Audio"), N("Grade scale"), N("Presets"), N("Sheets") };
-        for (int i = 0; i < 5; ++i) c->tabs[i].setButtonText(T(names[i]));
+        static const char* names[] = { N("General"), N("Audio"), N("Grade scale"), N("Presets"), N("Sheets"), N("Texts") };
+        for (int i = 0; i < 6; ++i) c->tabs[i].setButtonText(T(names[i]));
         const int keep = c->current; c->current = -1; c->show(keep);
     }
 }

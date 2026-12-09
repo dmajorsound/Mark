@@ -139,7 +139,7 @@ def unwrapped(files):
     for path in files:
         rel = os.path.relpath(path, ROOT)
         # Feedback.cpp writes the student's sheet in both languages itself; SheetLayout.cpp is mostly CSS
-        if not rel.startswith("src/app") or rel.endswith(("Pdf_other.cpp", "SpellCheck_other.cpp", "Lang.h", "Feedback.cpp", "SheetLayout.cpp")):
+        if not rel.startswith("src/app") or rel.endswith(("Pdf_other.cpp", "SpellCheck_other.cpp", "Lang.h", "Feedback.cpp", "SheetLayout.cpp", "Texts.cpp")):
             continue
         text = open(path, encoding="utf-8").read()
         # blank out the wrapped calls, then look at what is left

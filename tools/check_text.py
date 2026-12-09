@@ -26,6 +26,8 @@ def call_spans(text):
 for p in sorted(glob.glob("src/app/*.cpp") + glob.glob("src/app/*.h") + glob.glob("src/core/*.cpp")):
     whole = open(p, encoding="utf-8").read()
     spans = call_spans(whole)
+    # a file that reads all its literals as UTF-8 itself says so (Texts.cpp: juce::String::fromUTF8 for every text)
+    allUtf8 = "text-check: every literal is read as UTF-8" in whole
     offset = 0
     for n, line in enumerate(whole.split("\n"), 1):
         for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"(_u)?', line):
@@ -35,7 +37,7 @@ for p in sorted(glob.glob("src/app/*.cpp") + glob.glob("src/app/*.h") + glob.glo
                 pos = offset + m.start()
                 # T("...") / TF / tr / trf / N read their text as UTF-8 themselves
                 wrapped = any(a <= pos <= b for a, b in spans)
-                if not u and not wrapped and "/core/" not in p:
+                if not u and not wrapped and not allUtf8 and "/core/" not in p:
                     print(f"{p}:{n}: non-ASCII text without _u: {text}"); bad += 1
                 for c in text:
                     if ord(c) > 127 and ord(c) not in common:

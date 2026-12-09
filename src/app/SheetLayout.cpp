@@ -16,11 +16,13 @@ const std::vector<SheetBlockInfo>& sheetBlocks(SheetKind k) {
         { "status",   N("QC result"),         N("Approved / notes / needs correction") },
         { "result",   N("Grade"),             N("Grade or points, passed, percent") },
         { "comment",  N("Your comment"),      N("The feedback text") },
-        { "fix",      N("To fix"),            N("Fails and fault markers") },
-        { "listen",   N("Timecodes to check"), N("Warnings and note markers") },
+        { "top3",     N("The most important"), N("Up to three points, each with why and how to fix it in REAPER") },
         { "tips",     N("Tips"),              N("Your own markers") },
+        { "criteria", N("Criteria"),          N("Points per criterion, as bars") },
+        { "appendix", N("Appendix (page 2)"), N("A new page for all measurements; the preset can leave it out") },
+        { "fix",      N("To fix"),            N("Fails and fault markers") },
+        { "listen",   N("Timecodes to check"), N("Warnings, note markers and hints to listen to") },
         { "fine",     N("Positive file parameters"), N("What passed") },
-        { "criteria", N("Criteria"),          N("Points per criterion") },
         { "reaper",   N("REAPER hint"),       N("How to import the markers") },
         { "footer",   N("Footer"),            N("Footer text") },
     };
@@ -69,6 +71,8 @@ juce::String sheetDefaultTitle(SheetKind k, const juce::String& id, bool de) {
         if (id == "tips") return de ? "Tipps" : "Tips";
         if (id == "fine") return de ? "Erfüllte Dateiparameter"_u : juce::String("Positive file parameters");
         if (id == "criteria") return de ? "Kriterien" : "Criteria";
+        if (id == "top3") return de ? "Das Wichtigste" : "What matters most";
+        if (id == "appendix") return de ? "Anhang: alle Messwerte" : "Appendix: all measurements";
         return {};
     }
     if (id == "title") return "{file}";
@@ -145,7 +149,16 @@ SheetLayout sheetLayoutFromVar(const juce::var& v) {
         for (auto& b : sheetBlocks(k)) {
             bool there = false;
             for (auto& x : bl) if (x.id == b.id) there = true;
-            if (!there) { SheetBlock sb; sb.id = b.id; sb.on = false; bl.push_back(sb); }
+            if (there) continue;
+            SheetBlock sb; sb.id = b.id; sb.on = false;
+            // 0.5.4: "The most important" (on, after the comment) and the appendix page (on, before "To fix")
+            auto at = [&](const char* id, bool after) {
+                for (size_t i = 0; i < bl.size(); ++i) if (bl[i].id == id) return bl.begin() + (long)i + (after ? 1 : 0);
+                return bl.end();
+            };
+            if (b.id == "top3") { sb.on = true; bl.insert(at("comment", true), sb); continue; }
+            if (b.id == "appendix") { sb.on = true; bl.insert(at("fix", false), sb); continue; }
+            bl.push_back(sb);
         }
         l.blocks = bl;
     }
@@ -315,6 +328,16 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
       << ".header .text{color:var(--muted);font-size:" << sz(l.sizeSmall) << ";white-space:pre-wrap}\n"
       << ".footer{color:var(--muted);font-size:" << sz(l.sizeSmall) << ";border-top:1px solid var(--line);padding-top:8px;white-space:pre-wrap}\n"
       << ".grid{display:grid;grid-template-columns:auto 1fr;gap:2px 18px}\n"
+      // "The most important": numbered points, why and how under each
+      << ".pt{display:grid;grid-template-columns:22px 1fr;gap:0 10px;padding:8px 0;border-bottom:1px solid var(--line);break-inside:avoid}\n"
+      << ".pt .no{font-family:" << family(l.fontHeading, false) << ";font-weight:600;color:var(--muted)}\n"
+      << ".pt .what{font-weight:600}.pt .why,.pt .how{color:var(--muted);margin-top:2px}.pt .how b,.pt .why b{color:var(--text);font-weight:600}\n"
+      // criteria as bars
+      << ".crit{display:grid;grid-template-columns:minmax(120px,38%) 1fr auto;gap:6px 14px;align-items:center}\n"
+      << ".bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden}.bar>span{display:block;height:100%;background:var(--accent)}\n"
+      << ".crit .n{font-family:" << family(l.fontMono, true) << ";font-size:" << sz(l.sizeSmall + 0.5) << ";text-align:right;white-space:nowrap}\n"
+      << ".crit .tot{font-weight:600;border-top:1px solid var(--line);padding-top:6px}\n"
+      << ".sep{color:var(--muted);font-size:" << sz(l.sizeSmall) << ";margin:10px 0 2px}\n"
       << "</style></head><body>\n";
 
     // the header and footer blocks come from the style; the rest from the content
@@ -364,10 +387,31 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
     // blocks side by side while they fit in one row (2/3 + 1/3, 1/2 + 1/2, 1/3 x 3); a full-width block stands alone
     struct Part { juce::String html, style; double frac; };
     std::vector<Part> parts;
+    bool inAppendix = false;
+    size_t appendixAt = SIZE_MAX;
     for (auto& b : l.blocks) {
         if (!b.on) continue;
+        if (b.id == "appendix") {
+            inAppendix = true;
+            if (!c.appendix) continue;
+            // the heading on a new page (only kept when something follows, see below)
+            const bool de = c.lang == "de";
+            const juce::String title = fill(b.title.isNotEmpty() ? b.title : sheetDefaultTitle(l.kind, b.id, de), c).trim();
+            const juce::String own = fill(b.text, c).trim();
+            appendixAt = parts.size();
+            parts.push_back({ "<h2>" + esc(title) + "</h2>" + (own.isNotEmpty() ? "<div class=\"own muted\">" + esc(own) + "</div>" : juce::String()),
+                              " style=\"break-before:page;page-break-before:always;border-top:2px solid var(--accent);padding-top:10px\"", 1.0 });
+            continue;
+        }
+        if (inAppendix && !c.appendix && b.id != "footer") continue;   // the preset leaves the appendix out
         const juce::String x = block(b);
         if (x.trim().isNotEmpty()) parts.push_back({ x, blockStyle(b), blockFraction(b.width) });
+    }
+    // an appendix heading with nothing after it (but the footer) goes
+    if (appendixAt != SIZE_MAX) {
+        bool content = false;
+        for (size_t i = appendixAt + 1; i < parts.size(); ++i) if (!parts[i].html.contains("class=\"footer\"")) content = true;
+        if (!content) parts.erase(parts.begin() + (long)appendixAt);
     }
     for (size_t i = 0; i < parts.size();) {
         if (parts[i].frac >= 0.999) { h << "<div class=\"blk\"" << parts[i].style << ">" << parts[i].html << "</div>\n"; ++i; continue; }

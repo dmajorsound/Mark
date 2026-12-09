@@ -233,7 +233,7 @@ juce::String ProjectView::tc(double sec, bool sign) const {
 }
 
 void ProjectView::resized() {
-    auto h = getLocalBounds().removeFromTop(kHeader).reduced(10, 4);
+    auto h = getLocalBounds().removeFromTop(kHeader).reduced(10, 4).withTrimmedRight(toolsInset);
     closeBtn.setBounds(h.removeFromRight(26)); h.removeFromRight(10);
     const int aw = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), autoBtn.getButtonText()) + 24;
     autoBtn.setBounds(h.removeFromRight(aw)); h.removeFromRight(8);

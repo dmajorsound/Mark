@@ -1,4 +1,5 @@
 #include "GradePanel.h"
+#include "Texts.h"
 #include "Lang.h"
 #include "Panels.h"
 
@@ -144,6 +145,10 @@ GradePanel::GradePanel(Library& l) : lib(l) {
         juce::Timer::callAfterDelay(4000, [sp = juce::Component::SafePointer<GradePanel>(this)] { if (sp) { sp->content.fixNote.clear(); sp->content.repaint(); } });
     };
     content.addAndMakeVisible(content.fixTypos);
+    content.phrasesBtn.getProperties().set("hint", "Ready sentences for the feedback, grouped by criterion: a click puts one in at the cursor (edit them in Settings > Texts)"_u);
+    content.phrasesBtn.setWantsKeyboardFocus(false);
+    content.phrasesBtn.onClick = [this] { showPhrases(); };
+    content.addAndMakeVisible(content.phrasesBtn);
     getProperties().set("hint", "Grade · QC, points per criterion (empty = MARK's suggestion), late days, feedback text"_u);
 }
 
@@ -202,6 +207,7 @@ void GradePanel::refresh() {
     if (content.comment.getText() != text) content.comment.setText(text, false);
     content.comment.setEnabled(ready);
     content.fixTypos.setEnabled(ready && spell::available());
+    content.phrasesBtn.setEnabled(ready);
     content.comment.recheck();
     loading = false;
     for (auto* c : { (juce::TextEditor*)&content.late, (juce::TextEditor*)&content.comment }) c->applyFontToAllText(c == &content.late ? monoFont(12.5f) : uiFont(12.5f));
@@ -244,7 +250,7 @@ bool GradePanel::Content::pointsMode() const {
 }
 
 int GradePanel::Content::preferredHeight(int) const {
-    return 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 24 + 150 + 12;
+    return 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 30 + 150 + 36 + 12;
 }
 
 void GradePanel::Content::resized() {
@@ -285,9 +291,13 @@ void GradePanel::Content::resized() {
     resultBox = r.removeFromTop(76);
     r.removeFromTop(14);
     commentLabel = r.removeFromTop(30);
-    fixTypos.setBounds(commentLabel.removeFromRight(96).withSizeKeepingCentre(96, 24));
-    commentLabel.removeFromRight(8);
-    comment.setBounds(r.withTrimmedBottom(12).withHeight(std::max(150, r.getHeight() - 12)));
+    // the comment, and under it its two helpers (the label row keeps its room for "2 typos?")
+    auto ed = r.withTrimmedBottom(12).withHeight(std::max(150, r.getHeight() - 12));
+    auto tools = ed.removeFromBottom(30);
+    ed.removeFromBottom(6);
+    comment.setBounds(ed);
+    phrasesBtn.setBounds(tools.removeFromLeft(110).withSizeKeepingCentre(110, 26));
+    fixTypos.setBounds(tools.removeFromRight(110).withSizeKeepingCentre(110, 26));
 }
 
 void GradePanel::Content::paint(juce::Graphics& g) {
@@ -372,6 +382,51 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         }
         label(cl, T("Feedback"));
     }
+}
+
+// the phrases menu: "General" first, then this preset's criteria in their order, then the other groups
+void GradePanel::showPhrases() {
+    const juce::String lang = feedbackLanguage ? feedbackLanguage() : juce::String("en");
+    const auto& groups = phrases(lang);
+    const int pi = lib.presetIndex();
+    std::vector<const PhraseGroup*> order;
+    auto add = [&](const PhraseGroup* g) { if (g && std::find(order.begin(), order.end(), g) == order.end()) order.push_back(g); };
+    auto find = [&](const juce::String& name) -> const PhraseGroup* {
+        for (auto& g : groups) if (sameGroup(g.name, name)) return &g;
+        return nullptr;
+    };
+    add(find("General"));   // i18n: no (the group's key)
+    if (pi >= 0 && pi < (int)lib.presets().size())
+        for (auto& c : lib.presets()[(size_t)pi].grading.criteria) add(find(juce::String::fromUTF8(c.name.c_str())));
+    for (auto& g : groups) add(&g);
+    juce::PopupMenu m;
+    std::vector<juce::String> texts;
+    for (auto* g : order) {
+        if (g->lines.isEmpty()) continue;
+        m.addSectionHeader(g->name.equalsIgnoreCase("General") ? T("General") : g->name);   // i18n: no (Bernd's group names)
+        for (auto& x : g->lines) {
+            texts.push_back(x);
+            m.addItem((int)texts.size(), x.length() > 90 ? x.substring(0, 87) + "..." : x);
+        }
+    }
+    if (texts.empty()) m.addItem(-2, T("No phrases yet"), false);
+    m.addSeparator();
+    m.addItem(-1, T("Edit the phrases ..."));
+    juce::Component::SafePointer<GradePanel> self(this);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&content.phrasesBtn), [self, texts](int r) {
+        if (!self) return;
+        if (r == -1) { if (self->onEditPhrases) self->onEditPhrases(); return; }
+        if (r < 1 || r > (int)texts.size()) return;
+        auto& ed = self->content.comment;
+        // on a line of its own when the text so far does not end with a line break
+        const juce::String before = ed.getText().substring(0, ed.getCaretPosition());
+        juce::String ins = texts[(size_t)r - 1];
+        if (before.isNotEmpty() && !before.endsWithChar('\n')) ins = (before.endsWithChar(' ') ? "" : " ") + ins;
+        ed.grabKeyboardFocus();
+        ed.insertTextAtCaret(ins);
+        ed.recheck();
+        if (ed.onEdited) ed.onEdited();
+    });
 }
 
 } // namespace mark

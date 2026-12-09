@@ -2,6 +2,14 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.4:
+- Findings: fails, warnings and hints first; passed checks and plain measurements folded into one row ("6 passed - 3 values - show"). Status as a dot and a word (OK, Warning, Fail, Hint) instead of coloured pills, also in the file list.
+- Focus (Ctrl 0 or the button): only the waveform, the markers and the findings / grading.
+- Every panel can be folded to a strip (the line button at the top right; a click on the strip opens it again) and zoomed over the window (the corners button, or Z with the mouse over it; Z again: back). The meter column can be dragged wider or narrower. The folds are kept.
+- Markers: filter All / Technical / Music / Speech / Own (list and waveform); your own markers stand out (bar in the list, square in the waveform).
+- Phrases: ready sentences per criterion under the feedback text, a click puts one in; edit them in Settings > Texts (German and English, with starting texts).
+- Feedback sheet: page 1 short - comment, "What matters most" (up to three points, each with why and how to fix it in REAPER), your markers, the criteria as bars. Page 2: all measurements (per preset: off). Music and speech hints are worded as places to listen to, not faults. The why / how texts are editable in Settings > Texts.
+
 New in 0.5.3:
 - Start: a quick selection of what is evaluated (tiles), no preset loaded by itself; or pick a saved exercise preset.
 - Presets: folders (by class or kind of delivery); every parameter has a checkbox (active / not active). A parameter that is not active is left out completely: no finding, no marker, no points, not on the sheet or the QC report. Help text for the criteria (points, automatic check).

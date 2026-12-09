@@ -19,7 +19,7 @@ struct ShortcutsOverlay : juce::Component {
     void paint(juce::Graphics& g) override {
         const auto& p = pal();
         g.fillAll(juce::Colours::black.withAlpha(0.45f));
-        auto card = getLocalBounds().withSizeKeepingCentre(std::min(1000, getWidth() - 40), std::min(560, getHeight() - 40));
+        auto card = getLocalBounds().withSizeKeepingCentre(std::min(1000, getWidth() - 40), std::min(620, getHeight() - 40));
         drawPanel(g, card.toFloat(), p.pn);
         auto in = card.reduced(24, 18);
         g.setFont(uiFont(16.0f, true)); g.setColour(p.ink);
@@ -38,12 +38,12 @@ struct ShortcutsOverlay : juce::Component {
             { T("T  or  +"), T("Zoom in (time)") }, { T("R  or  -"), T("Zoom out (time)") }, { opt + " +  /  " + opt + " -", T("Zoom the height") },
             { T("Comma / Period"), T("Previous / next marker") }, { opt + " 1 / " + opt + " 2", T("Wave view / X-ray view") },
             { opt + " ]  /  " + opt + " [", T("Next / previous colour preset") }, { T("Shift 1 / 2 / 3"), T("Start / Review / Finish") },
-            { T("Up / Down"), T("Previous / next file") }, { "S", T("Stereo downmix (headphones)") }, { T("Ctrl 9"), T("Picture window") } };
+            { T("Up / Down"), T("Previous / next file") }, { "S", T("Stereo downmix (headphones)") }, { T("Ctrl 9"), T("Picture window") }, { "Z", T("Zoom the panel under the mouse") } };
         const std::vector<std::pair<juce::String, juce::String>> right = {
             { "M", T("Marker at the playhead") }, { T("Tab"), T("Writing a marker: on to the next") }, { "E", T("Edit the marker text") }, { "I", T("Ignore / use the marker") },
             { opt + T(" click"), T("Delete a marker (automatic: ignore)") }, { T("Delete"), T("Marker away · in the file list: files off") },
             { cmd + " O", T("Open files") }, { cmd + " E", T("Export REAPER markers") }, { cmd + " C", T("Copy the findings as text") },
-            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") }, { "V / P", T("REAPER: volume / pan envelopes") }, { "?", T("This list") } };
+            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") }, { "V / P", T("REAPER: volume / pan envelopes") }, { T("Ctrl 0"), T("Focus: waveform, markers, grading") }, { "?", T("This list") } };
         auto colL = in.removeFromLeft(in.getWidth() / 2 - 10);
         in.removeFromLeft(20);
         auto drawCol = [&](juce::Rectangle<int> col, const std::vector<std::pair<juce::String, juce::String>>& rows) {
@@ -113,6 +113,9 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     setup(stereoBtn, "Headphones: hear 5.1 / 7.1 / Dolby E as the ITU stereo downmix (centre and surrounds -3 dB, no LFE). S"_u);
     stereoBtn.setClickingTogglesState(true);
     stereoBtn.onClick = [this] { player.setStereoDownmix(stereoBtn.getToggleState()); saveSettings(); };
+    setup(focusBtn, "Focus: only the waveform, the markers and the grading. Meters, scopes and the REAPER project hide. Ctrl 0"_u);
+    focusBtn.setClickingTogglesState(true);
+    focusBtn.onClick = [this] { setFocus(focusBtn.getToggleState()); };
     setup(pictureBtn, "Picture reference · a video, or clips on a reel, in sync with the playhead. Ctrl 9"_u);
     pictureBtn.onClick = [this] { showPicture(!(pictureWin && pictureWin->isVisible())); };
     setup(help, "Help · all keyboard shortcuts. Press ?"_u);
@@ -198,6 +201,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     right.tabG.onClick = [this] { showSideTab(1); };
     addAndMakeVisible(right);
     grade.feedbackLanguage = [this] { return feedbackLang; };
+    grade.onEditPhrases = [this] { openSettings(5); };   // Settings > Texts
     grade.onChanged = [this] { work.refresh(); findings.refresh(); right.repaint(); view.repaint(); };
     addAndMakeVisible(markers);
     markers.fps = fps;
@@ -228,6 +232,24 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     addChildComponent(projectDivider);
     projectDivider.onDrag = [this](int dy) { if (dragStartW == 0) dragStartW = project.getHeight(); projectH = juce::jlimit(90, 600, dragStartW - dy); resized(); };
     projectDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
+    // the meter column: drag its edge to make it wider or narrower (double-click: back to its own width)
+    meterDivider.getProperties().set("hint", "Drag to make the meters wider or narrower");
+    addChildComponent(meterDivider);
+    meterDivider.onDrag = [this](int dx) { if (dragStartW == 0) dragStartW = meters.getWidth(); metersW = juce::jlimit(90, 520, dragStartW + dx); resized(); };
+    meterDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
+    // fold and zoom for every panel; the folded strips
+    static const char* stripNames[kPanels] = { N("Files"), N("Meters"), "", N("REAPER project"), N("Markers"), N("Findings") };   // i18n: no (the "" is the waveform)
+    for (int i = 0; i < kPanels; ++i) {
+        strips[i].title = stripNames[i][0] ? T(stripNames[i]) : juce::String();
+        strips[i].upright = i == pWork || i == pRight || i == pMeters;
+        strips[i].onOpen = [this, i] { toggleCollapsed(i); };
+        strips[i].getProperties().set("hint", T("Folded: click to open it again"));
+        addChildComponent(strips[i]);
+        tools[i].onFold = [this, i] { toggleCollapsed(i); };
+        tools[i].onZoom = [this, i] { toggleZoom(i); };
+        tools[i].getProperties().set("hint", T("Fold this panel away (left) or zoom it over the window (right, or Z with the mouse over it)"));
+        addChildComponent(tools[i]);
+    }
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
     findings.onProgramme = [this](int p) { lib.setDolbyProgramme(lib.selected(), p); };
     findings.onIgnore = [this](const std::string& id, bool ignore) {
@@ -236,6 +258,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     findings.onJumpToMarker = [this](int id) {
         if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) { seek(m.time); view.setSelectedMarker(id); markers.select(id); }
     };
+    markers.onFilter = [this](int k) { view.setMarkerFilter(k); };
     markers.onSelect = [this](int id) {
         view.setSelectedMarker(id);
         // the playhead goes there at once, also while playing (playback goes on from the marker)
@@ -308,6 +331,9 @@ void MainComponent::loadSettings() {
     lib.setPreset(juce::jlimit(0, (int)lib.presets().size() - 1, s->getIntValue("preset", 0)));
     view.setMode(s->getIntValue("view", 1) == 0 ? Viewer::Mode::Wave : Viewer::Mode::Xray);
     stereoBtn.setToggleState(s->getBoolValue("stereoDownmix", false), juce::dontSendNotification);
+    focusBtn.setToggleState(s->getBoolValue("focus", false), juce::dontSendNotification);
+    { const int mask = s->getIntValue("foldedPanels", 0); for (int i = 0; i < kPanels; ++i) collapsed[i] = (mask >> i) & 1 && i != pView; }
+    metersW = s->getIntValue("metersW", 0);
     view.setWaveShare((float)s->getDoubleValue("waveShare", -1.0));
     pictureSnap = s->getIntValue("pictureSnap", 1);   // clip snap in the picture window: frames by default
     if (const auto sp = s->getValue("sharedPicture"); sp.isNotEmpty()) lib.sharedReel = Reel::fromVar(juce::JSON::parse(sp));
@@ -357,6 +383,9 @@ void MainComponent::saveSettings() {
     s->setValue("teacher", teacher);
     s->setValue("mode", studio ? "studio" : "teaching");
     s->setValue("stereoDownmix", stereoBtn.getToggleState());
+    s->setValue("focus", focusBtn.getToggleState());
+    { int mask = 0; for (int i = 0; i < kPanels; ++i) if (collapsed[i]) mask |= 1 << i; s->setValue("foldedPanels", mask); }
+    s->setValue("metersW", metersW);
     s->setValue("waveShare", view.getWaveShare());
     s->setValue("pictureSnap", pictureSnap);
     s->setValue("sharedPicture", lib.sharedReel ? juce::JSON::toString(lib.sharedReel->toVar(), true) : juce::String());
@@ -452,6 +481,110 @@ void MainComponent::updateRightNote() {
     right.repaint();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// panels: fold to a strip, zoom over the window
+
+juce::Component* MainComponent::panelComponent(int id) {
+    switch (id) {
+        case pWork: return &work; case pMeters: return &meters; case pView: return &view;
+        case pProject: return &project; case pMarkers: return &markers; case pRight: return &right;
+        default: return nullptr;
+    }
+}
+
+int MainComponent::panelUnderMouse() {
+    const auto pos = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().toInt();
+    for (int i = 0; i < kPanels; ++i) {
+        auto* c = panelComponent(i);
+        if (c && c->isShowing() && c->getScreenBounds().contains(pos)) return i;
+    }
+    // the transport row belongs to the waveform
+    for (juce::Component* t : { (juce::Component*)&playBtn, (juce::Component*)&timeDisplay, (juce::Component*)&prev, (juce::Component*)&next })
+        if (t->isShowing() && t->getScreenBounds().expanded(0, 6).contains(pos)) return pView;
+    return -1;
+}
+
+void MainComponent::toggleCollapsed(int id) {
+    if (id < 0 || id >= kPanels || id == pView) return;
+    if (zoomed >= 0) zoomed = -1;   // folding from a zoomed panel: back to the layout
+    collapsed[id] = !collapsed[id];
+    saveSettings();
+    resized();
+    repaint();
+}
+
+void MainComponent::toggleZoom(int id) {
+    if (zoomed >= 0) zoomed = -1;
+    else if (id >= 0 && id < kPanels) { zoomed = id; collapsed[id] = false; }
+    resized();
+    repaint();
+}
+
+void MainComponent::Strip::paint(juce::Graphics& g) {
+    const auto& p = pal();
+    drawPanel(g, getLocalBounds().toFloat(), over ? p.btnHi : p.tb);
+    g.setColour(p.ln); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 10.0f, 1.0f);
+    g.setColour(over ? p.ink : p.mu);
+    // the arrow points where the panel opens to
+    juce::Path a;
+    if (upright) {
+        const float cx = getWidth() * 0.5f, cy = 18.0f;
+        a.startNewSubPath(cx - 2.5f, cy - 5.0f); a.lineTo(cx + 2.5f, cy); a.lineTo(cx - 2.5f, cy + 5.0f);
+        if (getX() > getParentWidth() / 2) a.applyTransform(juce::AffineTransform::rotation(juce::MathConstants<float>::pi, cx, cy));   // the right column opens to the left
+    } else {
+        const float cx = 18.0f, cy = getHeight() * 0.5f;
+        a.startNewSubPath(cx - 5.0f, cy - 2.5f); a.lineTo(cx, cy + 2.5f); a.lineTo(cx + 5.0f, cy - 2.5f);
+        a.applyTransform(juce::AffineTransform::rotation(juce::MathConstants<float>::pi, cx, cy));   // opens upwards
+    }
+    g.strokePath(a, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setFont(uiFont(12.0f, true));
+    if (upright) {
+        // the name upright, read from bottom to top
+        juce::Graphics::ScopedSaveState st(g);
+        g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, getWidth() * 0.5f, getHeight() * 0.5f));
+        const auto r = juce::Rectangle<float>((float)getHeight(), (float)getWidth()).withCentre({ getWidth() * 0.5f, getHeight() * 0.5f });
+        g.drawText(title, r.reduced(40.0f, 0.0f), juce::Justification::centredRight, true);
+    } else {
+        g.drawText(title, getLocalBounds().withTrimmedLeft(34).reduced(4, 0), juce::Justification::centredLeft, true);
+    }
+}
+
+void MainComponent::PanelTools::paint(juce::Graphics& g) {
+    const auto& p = pal();
+    auto r = getLocalBounds().toFloat();
+    for (int k = 0; k < 2; ++k) {
+        const auto b = r.removeFromLeft(r.getWidth() / (2 - k)).reduced(1.0f);
+        if (over == k) { g.setColour(p.ink.withAlpha(0.10f)); g.fillRoundedRectangle(b, 5.0f); }
+        g.setColour(over == k ? p.ink : p.mu);
+        const auto c = b.getCentre();
+        juce::Path s;
+        if (k == 0) {   // fold: a line (like a minimised window)
+            s.startNewSubPath(c.x - 5.0f, c.y + 3.5f); s.lineTo(c.x + 5.0f, c.y + 3.5f);
+        } else if (!zoomedState) {   // zoom: four corners outwards
+            const float d = 5.0f, l = 3.0f;
+            for (auto [sx, sy] : { std::pair { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } }) {
+                s.startNewSubPath(c.x + sx * d, c.y + sy * (d - l)); s.lineTo(c.x + sx * d, c.y + sy * d); s.lineTo(c.x + sx * (d - l), c.y + sy * d);
+            }
+        } else {   // zoomed: four corners inwards (back)
+            const float d = 5.0f, l = 3.0f;
+            for (auto [sx, sy] : { std::pair { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } }) {
+                s.startNewSubPath(c.x + sx * (d - l), c.y + sy * (d - l) - sy * l); s.lineTo(c.x + sx * (d - l), c.y + sy * (d - l)); s.lineTo(c.x + sx * (d - l) + sx * l, c.y + sy * (d - l));
+            }
+        }
+        g.strokePath(s, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+}
+
+void MainComponent::setFocus(bool on) {
+    focusBtn.setToggleState(on, juce::dontSendNotification);
+    meters.setVisible(page == Page::Review && !on);
+    project.setVisible(page == Page::Review && showsProject());
+    projectDivider.setVisible(page == Page::Review && showsProject());
+    saveSettings();
+    resized();
+    repaint();
+}
+
 void MainComponent::showPage(Page p) {
     page = p;
     tabStart.setToggleState(p == Page::Start, juce::dontSendNotification);
@@ -461,8 +594,9 @@ void MainComponent::showPage(Page p) {
     for (juce::Component* c : { (juce::Component*)&view, (juce::Component*)&work, (juce::Component*)&right, (juce::Component*)&markers,
                                 (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&workDivider, (juce::Component*)&findDivider, (juce::Component*)&markerDivider, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
                                 (juce::Component*)&zoomIn, (juce::Component*)&addMarker, (juce::Component*)&ignore,
-                                (juce::Component*)&viewWave, (juce::Component*)&viewXray, (juce::Component*)&pictureBtn, (juce::Component*)&stereoBtn, (juce::Component*)&meters })
+                                (juce::Component*)&viewWave, (juce::Component*)&viewXray, (juce::Component*)&pictureBtn, (juce::Component*)&stereoBtn, (juce::Component*)&focusBtn })
         c->setVisible(review);
+    meters.setVisible(review && !focusBtn.getToggleState());
     project.setVisible(review && showsProject());
     projectDivider.setVisible(review && showsProject());
     chooseBtn.setVisible(p == Page::Start);
@@ -1287,6 +1421,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     }
     // Ctrl 9 (on the Mac the Control key): the picture window
     if (mods.isCtrlDown() && (code == '9' || ch == '9')) { showPicture(!(pictureWin && pictureWin->isVisible())); return true; }
+    if (mods.isCtrlDown() && (code == '0' || ch == '0')) { setFocus(!focusBtn.getToggleState()); return true; }
     if (mods.isCommandDown()) {
         if (code == 'O') { chooseFiles(); return true; }
         if (code == 'E') { exportMarkers(); return true; }
@@ -1331,6 +1466,10 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     if ((lc == 'v' || lc == 'p') && project.isVisible() && project.handleKey(k)) return true;
     if (lc == 's' && !mods.isCommandDown()) { stereoBtn.triggerClick(); return true; }
     if (lc == 'w' && !mods.isCommandDown()) { seek(0.0); return true; }   // to the start, like Home
+    if (lc == 'z' && !mods.isCommandDown() && page == Page::Review) {   // zoom the panel under the mouse; Z again: back
+        toggleZoom(zoomed >= 0 ? zoomed : panelUnderMouse());
+        return true;
+    }
     if (ch == ',') { jumpFinding(-1); return true; }
     if (ch == '.') { jumpFinding(1); return true; }
     if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { stepFile(code == juce::KeyPress::upKey ? -1 : 1); return true; }
@@ -1476,6 +1615,8 @@ void MainComponent::resized() {
     header.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(uiFont(18.0f, true), "MARK") + 2);
     help.setBounds(header.removeFromRight(30));
     header.removeFromRight(10);
+    focusBtn.setBounds(header.removeFromRight(76));
+    header.removeFromRight(10);
     tabFinish.setBounds(header.removeFromRight(84));
     tabReview.setBounds(header.removeFromRight(84));
     tabStart.setBounds(header.removeFromRight(84));
@@ -1491,60 +1632,136 @@ void MainComponent::resized() {
     stereoBtn.setBounds(header.removeFromLeft(84));
 
     auto body = r.reduced(10);
+    // the fold / zoom parts are only on the Review page (laid out below)
+    for (int i = 0; i < kPanels; ++i) { strips[i].setVisible(false); tools[i].setVisible(false); }
+    meterDivider.setVisible(false);
     if (page == Page::Review) {
+        // transport: time left; previous file, Prev / Play / Next marker, next file in the middle; Marker / Ignore and
+        // zoom right. Narrow: the marker buttons show only their icons; Marker and Ignore always stay.
+        auto layoutTransport = [&](juce::Rectangle<int> tr) {
+            const bool compact = tr.getWidth() < 700;
+            const int fw = 36, pw = compact ? 36 : 84, plw = compact ? 92 : 100;
+            prev.setButtonText(compact ? juce::String() : T("Prev"));
+            next.setButtonText(compact ? juce::String() : T("Next"));
+            auto centre = tr.withSizeKeepingCentre(fw + 6 + pw + 6 + plw + 6 + pw + 6 + fw, 32);
+            prevFile.setBounds(centre.removeFromLeft(fw)); centre.removeFromLeft(6);
+            prev.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
+            playBtn.setBounds(centre.removeFromLeft(plw)); centre.removeFromLeft(6);
+            next.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
+            nextFile.setBounds(centre.removeFromLeft(fw));
+            timeDisplay.setBounds(tr.withRight(prevFile.getX() - 8));
+            auto rt = tr.withTrimmedLeft(nextFile.getRight() - tr.getX() + 10);
+            const int mw = compact ? 74 : 84, iw = compact ? 68 : 78;
+            const bool roomMarkers = rt.getWidth() >= mw + 6 + iw;
+            const bool roomZoom = rt.getWidth() >= mw + 6 + iw + 10 + 72;
+            if (roomMarkers) { ignore.setBounds(rt.removeFromRight(iw)); rt.removeFromRight(6); addMarker.setBounds(rt.removeFromRight(mw)); rt.removeFromRight(10); }
+            if (roomZoom) { zoomIn.setBounds(rt.removeFromRight(36)); zoomOut.setBounds(rt.removeFromRight(36)); }
+            ignore.setVisible(roomMarkers); addMarker.setVisible(roomMarkers);
+            zoomIn.setVisible(roomZoom); zoomOut.setVisible(roomZoom);
+        };
+        const bool focus = focusBtn.getToggleState();
+        const bool proj = showsProject();
+        // first everything off; what is shown is switched on below
+        for (juce::Component* c : { (juce::Component*)&work, (juce::Component*)&right, (juce::Component*)&markers, (juce::Component*)&meters,
+                                    (juce::Component*)&project, (juce::Component*)&workDivider, (juce::Component*)&findDivider,
+                                    (juce::Component*)&markerDivider, (juce::Component*)&projectDivider })
+            c->setVisible(false);
+        for (juce::Component* c : { (juce::Component*)&view, (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile,
+                                    (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
+                                    (juce::Component*)&zoomIn, (juce::Component*)&addMarker, (juce::Component*)&ignore })
+            c->setVisible(true);
+        // the fold / zoom buttons at the top right of a panel (inside its title bar)
+        auto placeTools = [&](int id, juce::Rectangle<int> panel) {
+            tools[id].zoomedState = zoomed == id;
+            tools[id].setBounds(panel.getRight() - 52, panel.getY() + 6, 44, 22);
+            tools[id].setVisible(true);
+            tools[id].toFront(false);
+        };
+        auto strip = [&](int id, juce::Rectangle<int> b) { strips[id].setBounds(b); strips[id].setVisible(true); };
+        if (zoomed >= 0 && !(zoomed == pProject && !proj) && !(zoomed == pMeters && focus)) {
+            // ---- one panel over the whole window under the header (the waveform keeps its transport) ----
+            juce::Component* c = panelComponent(zoomed);
+            auto area = body;
+            if (zoomed == pView) {
+                auto tr = area.removeFromBottom(32);
+                area.removeFromBottom(10);
+                layoutTransport(tr);
+            } else {
+                for (juce::Component* t : { (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&timeDisplay,
+                                            (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut, (juce::Component*)&zoomIn,
+                                            (juce::Component*)&addMarker, (juce::Component*)&ignore, (juce::Component*)&view })
+                    t->setVisible(false);
+            }
+            c->setBounds(area);
+            c->setVisible(true);
+            if (zoomed != pView) placeTools(zoomed, area);
+            if (shortcuts) shortcuts->setBounds(getLocalBounds());
+            return;
+        }
+        zoomed = -1;
         // column widths: dragged by the user (the gaps are handles), kept so the middle has at least 520 px
         const int minMid = 610;
         workW = juce::jlimit(170, 460, workW);
         findW = juce::jlimit(280, 520, findW);
-        int over = workW + findW + 20 + minMid - body.getWidth();
-        int wW = workW, fW = findW;
-        if (over > 0) { const int cutF = std::min(over / 2 + over % 2, fW - 280); fW -= cutF; over -= cutF; wW -= std::min(over, wW - 170); }
-        work.setBounds(body.removeFromLeft(wW));
-        workDivider.setBounds(body.removeFromLeft(10));
-        right.setBounds(body.removeFromRight(fW));
-        findDivider.setBounds(body.removeFromRight(10));
+        const int stripW = 30;
+        int wW = collapsed[pWork] ? stripW : workW, fW = collapsed[pRight] ? stripW : findW;
+        int over = wW + fW + 20 + minMid - body.getWidth();
+        if (over > 0 && !collapsed[pRight]) { const int cutF = std::min(over / 2 + over % 2, fW - 280); fW -= cutF; over -= cutF; }
+        if (over > 0 && !collapsed[pWork]) wW -= std::min(over, wW - 170);
+        if (collapsed[pWork]) { strip(pWork, body.removeFromLeft(stripW)); body.removeFromLeft(10); }
+        else {
+            work.setBounds(body.removeFromLeft(wW)); work.setVisible(true);
+            workDivider.setBounds(body.removeFromLeft(10)); workDivider.setVisible(true);
+            placeTools(pWork, work.getBounds());
+        }
+        if (collapsed[pRight]) { strip(pRight, body.removeFromRight(stripW)); body.removeFromRight(10); }
+        else {
+            right.setBounds(body.removeFromRight(fW)); right.setVisible(true);
+            findDivider.setBounds(body.removeFromRight(10)); findDivider.setVisible(true);
+            placeTools(pRight, right.getBounds());
+        }
         auto mid = body;
         // marker list height: dragged by the user; the viewer keeps at least 260 px
-        const int mh = juce::jlimit(90, std::max(90, mid.getHeight() - 42 - 260 - 20), markersH);   // markersH stays as dragged
-        markers.setBounds(mid.removeFromBottom(mh));
-        markerDivider.setBounds(mid.removeFromBottom(10));
+        if (collapsed[pMarkers]) { strip(pMarkers, mid.removeFromBottom(34)); mid.removeFromBottom(10); }
+        else {
+            const int mh = juce::jlimit(90, std::max(90, mid.getHeight() - 42 - 260 - 20), markersH);   // markersH stays as dragged
+            markers.setBounds(mid.removeFromBottom(mh)); markers.setVisible(true);
+            markerDivider.setBounds(mid.removeFromBottom(10)); markerDivider.setVisible(true);
+            placeTools(pMarkers, markers.getBounds());
+        }
         auto tr = mid.removeFromBottom(32);
         mid.removeFromBottom(10);
         // the REAPER project (if the file has one) between the viewer and the transport, on the viewer's time axis
-        const bool proj = showsProject();
-        project.setVisible(proj); projectDivider.setVisible(proj);
         juce::Rectangle<int> projR;
+        bool projOpen = false;
         if (proj) {
-            // the dragged height, fitted to the window (kept as dragged: a small window does not shrink it for good)
-            const int ph = juce::jlimit(90, std::max(90, mid.getHeight() - 240 - 10), projectH);
-            projR = mid.removeFromBottom(ph);
-            projectDivider.setBounds(mid.removeFromBottom(10));
+            if (collapsed[pProject]) { strip(pProject, mid.removeFromBottom(34)); mid.removeFromBottom(10); }
+            else {
+                // the dragged height, fitted to the window (kept as dragged: a small window does not shrink it for good)
+                const int ph = juce::jlimit(90, std::max(90, mid.getHeight() - 240 - 10), projectH);
+                projR = mid.removeFromBottom(ph);
+                projectDivider.setBounds(mid.removeFromBottom(10)); projectDivider.setVisible(true);
+                projOpen = true;
+            }
         }
-        meters.setBounds(mid.removeFromLeft(meters.preferredWidth(mid.getHeight())));
-        mid.removeFromLeft(8);
+        const int leftX = mid.getX();
+        if (!focus) {
+            if (collapsed[pMeters]) { strip(pMeters, mid.removeFromLeft(stripW)); mid.removeFromLeft(8); }
+            else {
+                const int want = metersW > 0 ? juce::jlimit(90, 520, metersW) : meters.preferredWidth(mid.getHeight());
+                meters.setBounds(mid.removeFromLeft(std::min(want, mid.getWidth() - 300))); meters.setVisible(true);
+                meterDivider.setBounds(mid.removeFromLeft(8)); meterDivider.setVisible(true);
+                placeTools(pMeters, meters.getBounds().withTrimmedTop(-2));
+            }
+        }
         view.setBounds(mid);
-        if (proj) project.setBounds(projR.withLeft(meters.getX()));   // under the meters too: room for the track headers
-        // transport: time left; previous file, Prev / Play / Next marker, next file in the middle; Marker / Ignore and
-        // zoom right. Narrow: the marker buttons show only their icons; Marker and Ignore always stay.
-        const bool compact = tr.getWidth() < 700;
-        const int fw = 36, pw = compact ? 36 : 84, plw = compact ? 92 : 100;
-        prev.setButtonText(compact ? juce::String() : T("Prev"));
-        next.setButtonText(compact ? juce::String() : T("Next"));
-        auto centre = tr.withSizeKeepingCentre(fw + 6 + pw + 6 + plw + 6 + pw + 6 + fw, 32);
-        prevFile.setBounds(centre.removeFromLeft(fw)); centre.removeFromLeft(6);
-        prev.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
-        playBtn.setBounds(centre.removeFromLeft(plw)); centre.removeFromLeft(6);
-        next.setBounds(centre.removeFromLeft(pw)); centre.removeFromLeft(6);
-        nextFile.setBounds(centre.removeFromLeft(fw));
-        timeDisplay.setBounds(tr.withRight(prevFile.getX() - 8));
-        auto right = tr.withTrimmedLeft(nextFile.getRight() - tr.getX() + 10);
-        const int mw = compact ? 74 : 84, iw = compact ? 68 : 78;
-        const bool roomMarkers = right.getWidth() >= mw + 6 + iw;
-        const bool roomZoom = right.getWidth() >= mw + 6 + iw + 10 + 72;
-        if (roomMarkers) { ignore.setBounds(right.removeFromRight(iw)); right.removeFromRight(6); addMarker.setBounds(right.removeFromRight(mw)); right.removeFromRight(10); }
-        if (roomZoom) { zoomIn.setBounds(right.removeFromRight(36)); zoomOut.setBounds(right.removeFromRight(36)); }
-        ignore.setVisible(roomMarkers); addMarker.setVisible(roomMarkers);
-        zoomIn.setVisible(roomZoom); zoomOut.setVisible(roomZoom);
+        if (projOpen) {
+            project.toolsInset = 52;   // its header leaves room for the fold / zoom buttons
+            project.setBounds(projR.withLeft(leftX));   // under the meters too: room for the track headers
+            project.setVisible(true);
+            placeTools(pProject, project.getBounds());
+        }
+        layoutTransport(tr);
     } else if (page == Page::Start) {
         auto card = body.withSizeKeepingCentre(std::min(640, body.getWidth() - 40), startCardHeight());
         chooseBtn.setBounds(card.getCentreX() - 80, card.getY() + 196, 160, 32);
@@ -1785,7 +2002,7 @@ namespace mark {
 // the project panel shows when the selected file has a REAPER project (Review page)
 bool MainComponent::showsProject() const {
     const Item* it = const_cast<Library&>(lib).current();
-    return page == Page::Review && it && it->rpp != nullptr;
+    return page == Page::Review && it && it->rpp != nullptr && !focusBtn.getToggleState();   // focus: hidden
 }
 } // namespace mark
 

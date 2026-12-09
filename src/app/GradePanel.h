@@ -36,6 +36,7 @@ public:
     std::function<void()> onChanged;              // a value changed (worklist and footer update)
     std::function<juce::String()> feedbackLanguage;
     SpellEditor& commentEditor() { return content.comment; }
+    std::function<void()> onEditPhrases;          // "Edit the phrases ..." in the phrases menu: Settings > Texts
 
 private:
     struct Content : juce::Component {
@@ -52,11 +53,13 @@ private:
         juce::TextButton waive { T("Waive") };
         SpellEditor comment;
         juce::TextButton fixTypos { T("Fix typos") };   // autocorrect the feedback text (Cmd+Z takes it back)
+        juce::TextButton phrasesBtn { T("Phrases") };   // ready sentences per criterion (Settings > Texts)
         juce::String fixNote;                        // "4 corrections" for a moment
         juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel, totalRow;
         std::vector<juce::Rectangle<int>> critRows;
     };
     void rebuildCriteria();
+    void showPhrases();
     void changed();
     Library& lib;
     juce::Viewport viewport;

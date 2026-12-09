@@ -432,7 +432,7 @@ int main(int argc, char** argv) {
             }
         }
         mc.openSettings(0);
-        for (int pg = 0; pg < 5; ++pg) {
+        for (int pg = 0; pg < 6; ++pg) {   // 5: Texts
             mc.openSettings(pg);
             if (auto* w = mc.settingsWindowForTests()) {
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
@@ -707,6 +707,19 @@ int main(int argc, char** argv) {
                     mc.seekTo(16.3);
                     mc.resized();
                     shot(mc, out, "24_music_speech");
+                    mc.setFocus(true);   // Ctrl 0: waveform, markers, grading only
+                    shot(mc, out, "28_focus");
+                    mc.setFocus(false);
+                    // folded: the file list and the findings as strips; then the markers zoomed over the window (Z)
+                    mc.foldForTests(0); mc.foldForTests(5); mc.foldForTests(1);
+                    shot(mc, out, "29_folded");
+                    mc.foldForTests(0); mc.foldForTests(5); mc.foldForTests(1);
+                    mc.zoomForTests(4);
+                    shot(mc, out, "30_zoom_markers");
+                    mc.zoomForTests(4);
+                    mc.zoomForTests(2);
+                    shot(mc, out, "31_zoom_waveform");
+                    mc.zoomForTests(2);
                     int music = 0, sense = 0;
                     for (auto& m : it->markers) { if (m.check == "music") ++music; if (m.check == "sense") ++sense; }
                     std::printf("music and speech: %d music markers, %d speech markers\n", music, sense);

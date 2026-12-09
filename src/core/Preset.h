@@ -61,6 +61,7 @@ struct Preset {
     // extra analyses, switched on per preset (hints only: Info markers, no points off)
     bool musicCheck = false;          // music cut: beat jumps, loop seam (check id "music")
     bool senseCheck = false;          // speech: sense and grammar of every sentence, German and English (check id "sense")
+    bool sheetAppendix = true;        // the feedback sheet: page 2 with all measurements
     // grading: criteria, grade or points, pass rules, late penalty
     Grading grading = Grading::standard();
     // what is evaluated: the checks left out of this preset (ids as in Check::id; their markers go too)

@@ -104,6 +104,7 @@ std::vector<Viewer::Placed> Viewer::placeMarkers(const juce::Rectangle<float>& l
     if (!item) return out;
     float last[2] = { -1e9f, -1e9f };
     for (const auto& m : item->markers) {
+        if (!(markerKind(m) & markerFilter)) continue;   // filtered out in the marker list
         const float x = xOf(m.time, lane);
         if (x < lane.getX() - 8 || x > lane.getRight() + 8) continue;
         // the row with the most room behind the previous marker (its text can be longer there)
@@ -425,6 +426,7 @@ void Viewer::paint(juce::Graphics& g) {
         g.saveState();
         g.reduceClipRegion(content.toNearestInt());
         for (const auto& m : item->markers) {
+            if (!(markerKind(m) & markerFilter)) continue;
             const juce::Colour c = m.ignored ? p.viewerText.withAlpha(0.5f) : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
             const float x = xOf(m.time, content);
             if (m.end > m.time) {
@@ -449,7 +451,11 @@ void Viewer::paint(juce::Graphics& g) {
             if (pm.row < 0) { g.setColour(c); g.fillRect(pm.x - 0.5f, l.lane.getBottom() - 5.0f, 1.0f, 5.0f); continue; }
             const float cy = l.lane.getY() + 11.0f + (float)pm.row * 22.0f;
             const auto circle = juce::Rectangle<float>(19.0f, 19.0f).withCentre({ pm.x, cy });
-            if (m->id == selId) { g.setColour(c); g.fillEllipse(circle); g.setColour(p.viewer); }
+            // own markers: a rounded square (the shape tells them apart, not only the colour); automatic ones: a circle
+            if (!m->automatic) {
+                if (m->id == selId) { g.setColour(c); g.fillRoundedRectangle(circle, 4.0f); g.setColour(p.viewer); }
+                else { g.setColour(p.viewer); g.fillRoundedRectangle(circle, 4.0f); g.setColour(c); g.drawRoundedRectangle(circle.reduced(0.75f), 4.0f, 1.8f); }
+            } else if (m->id == selId) { g.setColour(c); g.fillEllipse(circle); g.setColour(p.viewer); }
             else { g.setColour(p.viewer); g.fillEllipse(circle); g.setColour(c); g.drawEllipse(circle.reduced(0.75f), 1.5f); }
             g.setFont(monoFont(10.0f, true));
             g.drawText(juce::String(numbers[m->id]), circle, juce::Justification::centred, false);

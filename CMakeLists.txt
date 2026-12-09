@@ -2,13 +2,13 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: must be set before project(); ignored on other systems. Universal (Apple Silicon + Intel).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-project(MARK VERSION 0.5.4 LANGUAGES C CXX)
+project(MARK VERSION 0.5.5 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ---- the core: plain C++, no JUCE (the same code on macOS and Windows) ----
-add_library(mark_core STATIC src/core/I18n.cpp src/core/Analysis.cpp src/core/Music.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp src/core/Rename.cpp src/core/Rpp.cpp)
+add_library(mark_core STATIC src/core/I18n.cpp src/core/Analysis.cpp src/core/Music.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp src/core/Rename.cpp src/core/Rpp.cpp src/core/Fingerprint.cpp)
 target_include_directories(mark_core PUBLIC src/core)
 set_target_properties(mark_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -119,7 +119,7 @@ set_target_properties(MarkData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(MARK_APP_SOURCES
   src/app/Theme.cpp src/app/Library.cpp src/app/Player.cpp src/app/Viewer.cpp src/app/Panels.cpp
-  src/app/MainComponent.cpp src/app/Export.cpp src/app/Feedback.cpp src/app/GradePanel.cpp src/app/Settings.cpp src/app/Picture.cpp src/app/RenameWindow.cpp src/app/Meters.cpp src/app/UpdateCheck.cpp src/app/SheetLayout.cpp src/app/SheetEditor.cpp src/app/Lang.cpp src/app/ProjectView.cpp src/app/QuickSetup.cpp src/app/Texts.cpp)
+  src/app/MainComponent.cpp src/app/Export.cpp src/app/Feedback.cpp src/app/GradePanel.cpp src/app/Settings.cpp src/app/Picture.cpp src/app/RenameWindow.cpp src/app/Meters.cpp src/app/UpdateCheck.cpp src/app/SheetLayout.cpp src/app/SheetEditor.cpp src/app/Lang.cpp src/app/ProjectView.cpp src/app/QuickSetup.cpp src/app/Texts.cpp src/app/Recorder.cpp src/app/History.cpp)
 
 # the spell check: the system's checker on the Mac (AppKit), a stub elsewhere for now
 if(APPLE)
@@ -146,7 +146,8 @@ juce_add_gui_app(MARK
   BUNDLE_ID com.dmajorsound.mark
   VERSION ${PROJECT_VERSION}
   ICON_BIG resources/MARK_icon.png
-  MICROPHONE_PERMISSION_ENABLED FALSE
+  MICROPHONE_PERMISSION_ENABLED TRUE
+  MICROPHONE_PERMISSION_TEXT "MARK records your voice notes at the markers and your dictated feedback. The recordings stay on this Mac."
   DOCUMENT_EXTENSIONS wav aif aiff flac mp3 m4a
   HARDENED_RUNTIME_ENABLED FALSE)
 target_sources(MARK PRIVATE src/app/Main.cpp ${MARK_APP_SOURCES})

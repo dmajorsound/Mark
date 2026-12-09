@@ -7,6 +7,8 @@
 #include "../src/core/Markers.h"
 #include "../src/core/Preset.h"
 #include "../src/core/Rename.h"
+#include "../src/core/Fingerprint.h"
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -301,6 +303,87 @@ int main() {
         check(ok2 && rppColourToRgb(it2.colour) == 0x0000ff && rppColourToRgb(16576) == -1, "item colour; no colour");
         check(ok2 && p2.rendersRegions && p2.regionForFile("Ex3_Scene B.wav") == 1 && p2.regionForFile("Ex3_Scene_A.wav") == 0 && p2.regionForFile("x.wav") == -1, "the region of each rendered file");
         check(near(rppFadeGain(RppFade{ 1.0, 0, 0.0 }, 0.5), 0.5, 1e-9) && rppFadeGain(RppFade{ 1.0, 1, 0.0 }, 0.5) > 0.6, "fade shapes");
+        // a track with only a pre-FX volume envelope (VOLENV) and one with VOLENV before VOLENV2
+        const std::string rpp3 =
+            "<REAPER_PROJECT 0.1 \"7.27\" 1\n"
+            "  <TRACK\n    NAME A\n    <VOLENV\n      ACT 1 -1\n      VIS 1 1 1\n      PT 0 1 0\n      PT 5 0.5 0\n    >\n  >\n"
+            "  <TRACK\n    NAME B\n    <VOLENV\n      PT 0 1 0\n    >\n    <VOLENV2\n      VIS 0 1 1\n      PT 0 0.7 0\n      PT 1 0.8 0\n      PT 2 0.9 0\n    >\n  >\n>\n";
+        RppProject p3;
+        const bool ok3 = parseRpp(rpp3, p3, err);
+        check(ok3 && p3.tracks.size() == 2 && p3.tracks[0].volEnv.points.size() == 2 && p3.tracks[0].volEnv.visible, "pre-FX volume envelope when there is no other");
+        check(ok3 && p3.tracks[1].volEnv.points.size() == 3 && !p3.tracks[1].volEnv.visible, "VOLENV2 replaces a pre-FX envelope read before it");
+        // the take's channel mode: the active take's, 0 when not set
+        const std::string rpp4 =
+            "<REAPER_PROJECT 0.1 \"7.27\" 1\n  <TRACK\n"
+            "    <ITEM\n      POSITION 0\n      LENGTH 1\n      NAME a\n      CHANMODE 3\n      <SOURCE WAVE\n        FILE \"a.wav\"\n      >\n    >\n"
+            "    <ITEM\n      POSITION 2\n      LENGTH 1\n      NAME b\n      CHANMODE 2\n      <SOURCE WAVE\n        FILE \"b.wav\"\n      >\n"
+            "      TAKE SEL\n      NAME c\n      <SOURCE WAVE\n        FILE \"c.wav\"\n      >\n    >\n  >\n>\n";
+        RppProject p4;
+        const bool ok4 = parseRpp(rpp4, p4, err);
+        check(ok4 && p4.tracks.size() == 1 && p4.tracks[0].items.size() == 2 && p4.tracks[0].items[0].chanMode == 3 && p4.tracks[0].items[1].chanMode == 0, "take channel mode (mono left; the selected take has none)");
+        // REAPER's track heights and what its arrange view hides: a hidden track, the children of a collapsed folder
+        const std::string rpp5 =
+            "<REAPER_PROJECT 0.1 \"7.27\" 1\n"
+            "  <TRACK\n    NAME F\n    TRACKHEIGHT 120 0 0 0 0 0 0\n    ISBUS 1 1\n    BUSCOMP 0 2 0 0 0\n  >\n"
+            "  <TRACK\n    NAME C\n    ISBUS 2 -1\n  >\n"
+            "  <TRACK\n    NAME H\n    SHOWINMIX 1 0.6667 0.5 0 0.5 0 0 0\n  >\n"
+            "  <TRACK\n    NAME V\n  >\n>\n";
+        RppProject p5;
+        const bool ok5 = parseRpp(rpp5, p5, err);
+        check(ok5 && p5.tracks.size() == 4 && p5.tracks[0].height == 120 && !p5.tracks[0].hidden && p5.tracks[1].hidden && p5.tracks[2].hidden && !p5.tracks[3].hidden && p5.tracks[3].height == 0, "track heights; hidden tracks and collapsed folders");
+    }
+    // ---- the project against its render ----
+    {
+        const std::string rpp6 =
+            "<REAPER_PROJECT 0.1 \"7.27\" 1\n"
+            "  <TRACK\n    NAME A\n    <ITEM\n      POSITION 1\n      LENGTH 2\n      NAME a1\n    >\n    <ITEM\n      POSITION 40\n      LENGTH 2\n      NAME a2\n    >\n  >\n"
+            "  <TRACK\n    NAME B\n    MUTESOLO 1 0 0\n    <ITEM\n      POSITION 5\n      LENGTH 2\n      NAME b1\n    >\n  >\n"
+            "  <TRACK\n    NAME C\n    <ITEM\n      POSITION 6\n      LENGTH 1\n      MUTE 1 0\n      NAME c1\n    >\n  >\n>\n";
+        RppProject p6; std::string err6;
+        const bool ok6 = parseRpp(rpp6, p6, err6);
+        const auto notes = rppRenderNotes(p6, 2.0, 30.0);   // the render: project 2 s to 32 s
+        int after = 0, before = 0, muted = 0, solo = 0;
+        for (auto& x : notes) { after += x.kind == "after"; before += x.kind == "before"; muted += x.kind == "muted"; solo += x.kind == "solo"; }
+        check(ok6 && after == 1 && muted == 2 && solo == 0 && before == 0, "render notes: an item after the end, muted track and muted item");
+        p6.tracks[0].soloed = true;
+        int solo2 = 0, after2 = 0; for (auto& x : rppRenderNotes(p6, 2.0, 30.0)) { solo2 += x.kind == "solo"; after2 += x.kind == "after"; }
+        check(solo2 == 1 && after2 == 1, "render notes: a soloed track");
+        const auto n3 = rppRenderNotes(p6, 4.0, 30.0);   // starts at 4 s: a1 (1-3 s) is before it
+        int before3 = 0; for (auto& x : n3) before3 += x.kind == "before";
+        check(before3 == 1, "render notes: an item before the start");
+    }
+    // ---- duplicates: the same audio quieter, trimmed and with noise is found; other audio is not ----
+    {
+        std::mt19937 rng(7);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        Audio a; a.sampleRate = 48000; a.ch.assign(2, std::vector<float>(48000 * 20));
+        // a "mix": noise bursts with changing colour, like sounds
+        float lp = 0;
+        for (size_t i = 0; i < a.ch[0].size(); ++i) {
+            const double t = (double)i / 48000.0;
+            const float env = (float)(0.3 + 0.3 * std::sin(t * 2.1) * std::sin(t * 0.7));
+            const float k = (float)(0.05 + 0.9 * (0.5 + 0.5 * std::sin(t * 1.3)));
+            lp += k * (nd(rng) - lp);
+            a.ch[0][i] = env * lp + 0.1f * (float)std::sin(2 * 3.14159 * (440 + 200 * std::sin(t)) * t);
+            a.ch[1][i] = a.ch[0][i];
+        }
+        Audio b = a;   // -6 dB, 2.3 s cut off at the start, a little noise
+        for (auto& c : b.ch) { c.erase(c.begin(), c.begin() + (long)(48000 * 2.3)); for (auto& v : c) v = 0.5f * v + 0.003f * nd(rng); }
+        Audio d = a;   // other audio of the same kind
+        lp = 0;
+        for (size_t i = 0; i < d.ch[0].size(); ++i) {
+            const double t = (double)i / 48000.0;
+            const float k = (float)(0.05 + 0.9 * (0.5 + 0.5 * std::sin(t * 0.9 + 1)));
+            lp += k * (nd(rng) - lp);
+            d.ch[0][i] = d.ch[1][i] = (float)(0.3 + 0.3 * std::sin(t * 1.7)) * lp;
+        }
+        const auto fa = audioFingerprint(a), fb = audioFingerprint(b), fd = audioFingerprint(d);
+        const auto mab = compareFingerprints(fa, fb), mad = compareFingerprints(fa, fd);
+        std::printf("      fingerprint: same %.3f at %.2f s, other %.3f\n", mab.similarity, mab.offsetSec, mad.similarity);
+        check(mab.similarity >= kDuplicateSimilarity && std::abs(mab.offsetSec - 2.3) < 0.1, "duplicate: quieter, trimmed, noisy copy found with its offset");
+        check(mad.similarity < kDuplicateSimilarity, "duplicate: other audio is not a duplicate");
+        Audio q = a; for (auto& c : q.ch) std::fill(c.begin(), c.end(), 0.0f);
+        check(compareFingerprints(audioFingerprint(q), audioFingerprint(q)).similarity == 0.0, "duplicate: two silent files are not compared");
     }
     // ---- Moodle ----
     {

@@ -61,12 +61,14 @@ WorkList::WorkList(Library& l) : lib(l) {
     search.onEscapeKey = [this] { search.clear(); rebuildShown(); refresh(); unfocusAllComponents(); };
     search.onReturnKey = [this] { if (!shown.empty() && onSelect) onSelect(shown[0]); };
     addAndMakeVisible(search);
-    sortBtn.getProperties().set("hint", "Order of the list: as added, last name A-Z or Z-A");
+    sortBtn.getProperties().set("hint", "Order of the list: as added, by last name or by first name (A-Z or Z-A)");
     sortBtn.onClick = [this] {
         juce::PopupMenu m;
         m.addItem(1, T("As added"), true, lib.sortMode() == 0);
         m.addItem(2, T("Last name A-Z"), true, lib.sortMode() == 1);
         m.addItem(3, T("Last name Z-A"), true, lib.sortMode() == 2);
+        m.addItem(4, T("First name A-Z"), true, lib.sortMode() == 3);
+        m.addItem(5, T("First name Z-A"), true, lib.sortMode() == 4);
         juce::Component::SafePointer<WorkList> self(this);
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sortBtn), [self](int r) { if (self && r > 0) self->lib.setSortMode(r - 1); });
     };
@@ -97,7 +99,7 @@ void WorkList::refresh() {
     list.setSelectedRows(set, juce::dontSendNotification);
     // keep a multi-selection as long as it contains the file under review
     if (const int r = rowOf(lib.selected()); r >= 0 && !list.isRowSelected(r)) list.selectRow(r, true, true);
-    const juce::String sortText[] = { T("As added"), T("A-Z"), T("Z-A") };
+    const juce::String sortText[] = { T("As added"), T("Last A-Z"), T("Last Z-A"), T("First A-Z"), T("First Z-A") };
     sortBtn.setButtonText(sortText[lib.sortMode()]);
     updating = false;
     list.setColour(juce::ListBox::backgroundColourId, pal().pn);
@@ -139,7 +141,9 @@ void WorkList::timerCallback() {
 void WorkList::resized() {
     auto r = getLocalBounds().withTrimmedTop(34).reduced(1, 0).withTrimmedBottom(8);
     auto top = r.removeFromTop(36).reduced(9, 4);
-    const int sw = std::max(juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), T("As added")), juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), "Z-A")) + 26;   // i18n: no
+    int sw = 0;   // as wide as the longest of the button's texts
+    for (auto* t : { N("As added"), N("Last A-Z"), N("Last Z-A"), N("First A-Z"), N("First Z-A") }) sw = std::max(sw, juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), T(t)));
+    sw += 26;
     sortBtn.setBounds(top.removeFromRight(sw));
     top.removeFromRight(6);
     search.setBounds(top);
@@ -489,7 +493,9 @@ void Findings::mouseMove(const juce::MouseEvent& e) {
     else if (row && row->passes) getProperties().set("hint", T("Show or hide the checks that passed and the plain measurements"));
     else if (it && row && row->check) {
         const auto& c = *row->check;
-        getProperties().set("hint", juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " · "_u + juce::String(c.hint)));
+        juce::String h = juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " · "_u + juce::String(c.hint));
+        if (c.status == Status::Warn || c.status == Status::Fail) h << " · "_u << T("Right-click: one sentence for every file with this finding");
+        getProperties().set("hint", h);
     }
     else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one. x on the right: ignore it"_u);
 }
@@ -501,6 +507,11 @@ void Findings::mouseDown(const juce::MouseEvent& e) {
     const Row row = rs[(size_t)r];
     if (row.toggle) { showIgnored = !showIgnored; repaint(); return; }
     if (row.passes) { showPasses = !showPasses; repaint(); return; }
+    if (e.mods.isPopupMenu() && row.check && !row.ignored && (row.check->status == Status::Warn || row.check->status == Status::Fail)) {
+        const std::string id = row.check->id;
+        if (onCommentForAll) onCommentForAll(id);
+        return;
+    }
     const bool canX = row.check && (row.ignored || row.check->status == Status::Warn || row.check->status == Status::Fail);
     if (canX && xButton(rowRect(r)).contains(e.getPosition())) {
         const std::string id = row.check->id;   // copied: the list changes under it
@@ -572,6 +583,12 @@ void MarkerList::layoutChips() {
     int groups = 0; for (int b = 1; b <= 8; b <<= 1) if (present & b) ++groups;
     if (kind != kAllMarkers && !(present & kind)) { kind = kAllMarkers; if (onFilter) onFilter(kind); }
     auto bar = getLocalBounds().removeFromTop(34).reduced(0, 5).withTrimmedLeft(110).withTrimmedRight(150);
+    if (titleButton) {   // the owner's button first, at the right; the chips get what is left
+        const int w = juce::GlyphArrangement::getStringWidthInt(uiFont(12.0f), titleButton->getButtonText()) + 24;
+        const bool fits = it && !it->markers.empty() && bar.getWidth() > w + 60;
+        titleButton->setVisible(fits);
+        if (fits) { titleButton->setBounds(bar.removeFromRight(w)); bar.removeFromRight(10); }
+    }
     for (auto* b : chips) {
         const int k = (int)b->getProperties()["kind"];
         const bool want = groups > 1 && (k == kAllMarkers || (present & k));
@@ -643,6 +660,17 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     auto tag = r.removeFromRight(56);
     g.setFont(uiFont(10.5f)); g.setColour(selected ? p.selInk : p.mu);
     g.drawText(T(m.ignored ? "ignored" : (m.automatic ? "auto" : "by hand")), tag, juce::Justification::centredRight, false);
+    if (!m.voiceNote.empty()) {   // a voice note: a small pill (Shift N plays it)
+        const juce::String vn = T("voice note");
+        const int vw = juce::GlyphArrangement::getStringWidthInt(uiFont(10.0f, true), vn) + 12;
+        if (r.getWidth() > vw + 60) {
+            auto pr = r.removeFromRight(vw).toFloat().withSizeKeepingCentre((float)vw, 16.0f);
+            r.removeFromRight(6);
+            g.setColour(p.accent.withAlpha(selected ? 0.9f : 0.22f)); g.fillRoundedRectangle(pr, 8.0f);
+            g.setFont(uiFont(10.0f, true)); g.setColour(selected ? p.selInk : p.ink);
+            g.drawText(vn, pr, juce::Justification::centred, false);
+        }
+    }
     g.setFont(uiFont(12.5f, !m.automatic && !m.ignored)); g.setColour(m.ignored ? (selected ? p.selInk.withAlpha(0.6f) : p.mu) : ink);
     g.drawText(m.text, r, juce::Justification::centredLeft, true);
     if (m.ignored) { g.setColour(p.mu.withAlpha(0.7f)); g.fillRect(r.getX(), h / 2, std::min(r.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), m.text)), 1); }

@@ -18,6 +18,7 @@ struct Marker {
     bool edited = false;        // an automatic marker whose text was changed by hand (kept as it is, in any language)
     double value = 0.0;         // the measured value (dBTP, correlation, seconds of a dropout, clipped runs)
     std::string check;          // the check it belongs to ("tp", "clip", "gaps", "phase"; empty = set by hand)
+    std::string voiceNote;      // a voice note recorded at this marker (N): the WAV file's full path, empty = none
 };
 
 // automatic markers of a report under a preset (clipping, true-peak overs, dropouts, out-of-phase passages)

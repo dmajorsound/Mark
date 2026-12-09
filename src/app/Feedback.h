@@ -30,6 +30,12 @@ struct MoodleExportResult {
     juce::String warning;
 };
 
+// the exercise's name (Moodle's worksheet, else the preset)
+juce::String exerciseName(Library& lib);
+// the class report: numbers, what went wrong most often, what to teach next, everyone in a table (names can be hidden)
+juce::String statisticsHtml(Library& lib, const FeedbackInfo& info, const juce::String& exercise);
+// the course over several exercises (the students of the list, from the history of the Moodle exports)
+juce::String courseProgressHtml(Library& lib, const FeedbackInfo& info);
 // writes "<exercise>_feedback" into the parent folder (exercise: from the worksheet name, else the preset)
 MoodleExportResult exportForMoodle(Library& lib, const FeedbackInfo& info, const juce::File& parent);
 

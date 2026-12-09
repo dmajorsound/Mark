@@ -2,6 +2,8 @@
 #include "Lang.h"
 #include "SheetEditor.h"
 #include "MarkData.h"
+#include "../speech/Speech.h"
+#include "Texts.h"
 
 #ifndef MARK_VERSION_STRING
  #define MARK_VERSION_STRING "0.0.0"
@@ -19,7 +21,7 @@ struct ShortcutsOverlay : juce::Component {
     void paint(juce::Graphics& g) override {
         const auto& p = pal();
         g.fillAll(juce::Colours::black.withAlpha(0.45f));
-        auto card = getLocalBounds().withSizeKeepingCentre(std::min(1000, getWidth() - 40), std::min(620, getHeight() - 40));
+        auto card = getLocalBounds().withSizeKeepingCentre(std::min(1240, getWidth() - 40), std::min(560, getHeight() - 40));
         drawPanel(g, card.toFloat(), p.pn);
         auto in = card.reduced(24, 18);
         g.setFont(uiFont(16.0f, true)); g.setColour(p.ink);
@@ -32,36 +34,40 @@ struct ShortcutsOverlay : juce::Component {
 #else
         const juce::String cmd = "Ctrl", opt = "Alt";   // i18n: no (key names)
 #endif
-        // two columns of the same length; short texts so that nothing is cut off
-        const std::vector<std::pair<juce::String, juce::String>> left = {
+        // three columns: playing and looking, markers and listening, grading and files; short texts, nothing cut off
+        const std::vector<std::pair<juce::String, juce::String>> play = {
             { T("Space"), T("Play / stop") }, { T("Shift Space"), T("Play from the start") }, { "W", T("To the start of the file") }, { T("Home / End"), T("Playhead to start / end") },
             { T("T  or  +"), T("Zoom in (time)") }, { T("R  or  -"), T("Zoom out (time)") }, { opt + " +  /  " + opt + " -", T("Zoom the height") },
-            { T("Comma / Period"), T("Previous / next marker") }, { opt + " 1 / " + opt + " 2", T("Wave view / X-ray view") },
-            { opt + " ]  /  " + opt + " [", T("Next / previous colour preset") }, { T("Shift 1 / 2 / 3"), T("Start / Review / Finish") },
-            { T("Up / Down"), T("Previous / next file") }, { "S", T("Stereo downmix (headphones)") }, { T("Ctrl 9"), T("Picture window") }, { "Z", T("Zoom the panel under the mouse") } };
-        const std::vector<std::pair<juce::String, juce::String>> right = {
+            { T("Shift 1 / 2"), T("Wave view / X-ray view") }, { opt + " ]  /  " + opt + " [", T("Next / previous colour preset") },
+            { "S", T("Stereo downmix (headphones)") }, { T("Ctrl 9"), T("Picture window") }, { T("Ctrl 0"), T("Focus: waveform, markers, grading") }, { "Z", T("Zoom the panel under the mouse") } };
+        const std::vector<std::pair<juce::String, juce::String>> mark = {
+            { "L", T("Play the problem spots") }, { T("Comma / Period"), T("Previous / next marker") },
             { "M", T("Marker at the playhead") }, { T("Tab"), T("Writing a marker: on to the next") }, { "E", T("Edit the marker text") }, { "I", T("Ignore / use the marker") },
             { opt + T(" click"), T("Delete a marker (automatic: ignore)") }, { T("Delete"), T("Marker away · in the file list: files off") },
+            { "N", T("Voice note at the marker") }, { "D", T("Dictate the feedback text") }, { T("A  /  Shift A"), T("Reference mix (same loudness) / choose it") }, { "V / P", T("REAPER: volume / pan envelopes") }, { "?", T("This list") } };
+        const std::vector<std::pair<juce::String, juce::String>> grading = {
+            { opt + " 1 / 2 / 3", T("QC: approved / notes / correction") }, { "0 - 9", T("Points (Return: next file)") }, { T("Shift Down"), T("Next file to review") },
+            { T("Up / Down"), T("Previous / next file") }, { cmd + " 1 / 2 / 3", T("Start / Review / Finish") },
             { cmd + " O", T("Open files") }, { cmd + " E", T("Export REAPER markers") }, { cmd + " C", T("Copy the findings as text") },
-            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") }, { "V / P", T("REAPER: volume / pan envelopes") }, { T("Ctrl 0"), T("Focus: waveform, markers, grading") }, { "?", T("This list") } };
-        auto colL = in.removeFromLeft(in.getWidth() / 2 - 10);
-        in.removeFromLeft(20);
+            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") } };
+        const int colW = (in.getWidth() - 40) / 3;
         auto drawCol = [&](juce::Rectangle<int> col, const std::vector<std::pair<juce::String, juce::String>>& rows) {
             for (const auto& r : rows) {
-                auto row = col.removeFromTop(34);
-                auto key = row.removeFromLeft(170).withSizeKeepingCentre(170, 26);
-                const int kw = juce::GlyphArrangement::getStringWidthInt(monoFont(11.5f), r.first) + 16;
-                auto cap = key.withWidth(std::min(170, kw)).toFloat();
+                auto row = col.removeFromTop(36);
+                auto key = row.removeFromLeft(128).withSizeKeepingCentre(128, 26);
+                const int kw = juce::GlyphArrangement::getStringWidthInt(monoFont(11.0f), r.first) + 14;
+                auto cap = key.withWidth(std::min(128, kw)).toFloat();
                 g.setColour(p.btn); g.fillRoundedRectangle(cap, 6.0f);
                 g.setColour(p.ln); g.drawRoundedRectangle(cap.reduced(0.5f), 6.0f, 1.0f);
-                g.setFont(monoFont(11.5f)); g.setColour(p.ink);
+                g.setFont(monoFont(11.0f)); g.setColour(p.ink);
                 g.drawText(r.first, cap, juce::Justification::centred, false);
-                g.setFont(uiFont(12.5f)); g.setColour(p.ink);
-                g.drawText(r.second, row.withTrimmedLeft(10), juce::Justification::centredLeft, true);
+                g.setFont(uiFont(12.0f)); g.setColour(p.ink);
+                g.drawFittedText(r.second, row.withTrimmedLeft(8), juce::Justification::centredLeft, 2, 0.9f);
             }
         };
-        drawCol(colL, left);
-        drawCol(in, right);
+        drawCol(in.removeFromLeft(colW), play); in.removeFromLeft(20);
+        drawCol(in.removeFromLeft(colW), mark); in.removeFromLeft(20);
+        drawCol(in, grading);
     }
     void mouseUp(const juce::MouseEvent&) override { if (onClose) onClose(); }
 };
@@ -86,9 +92,15 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
         b.setWantsKeyboardFocus(false);
         addAndMakeVisible(b);
     };
-    setup(tabStart, "Start · drop the files of an exercise, choose the preset. Shift 1"_u);
-    setup(tabReview, "Review · listen, mark and check. Shift 2"_u);
-    setup(tabFinish, "Finish · export markers and reports, copy the findings. Shift 3"_u);
+#if JUCE_MAC
+    setup(tabStart, "Start · drop the files of an exercise, choose the preset. Cmd 1"_u);
+    setup(tabReview, "Review · listen, mark and check. Cmd 2"_u);
+    setup(tabFinish, "Finish · export markers and reports, copy the findings. Cmd 3"_u);
+#else
+    setup(tabStart, "Start · drop the files of an exercise, choose the preset. Ctrl 1"_u);
+    setup(tabReview, "Review · listen, mark and check. Ctrl 2"_u);
+    setup(tabFinish, "Finish · export markers and reports, copy the findings. Ctrl 3"_u);
+#endif
     tabStart.setConnectedEdges(juce::Button::ConnectedOnRight);
     tabReview.setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
     tabFinish.setConnectedEdges(juce::Button::ConnectedOnLeft);
@@ -96,11 +108,11 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     tabReview.onClick = [this] { showPage(Page::Review); };
     tabFinish.onClick = [this] { showPage(Page::Finish); };
 #if JUCE_MAC
-    setup(viewWave, "Wave view · waveform and loudness curve. Option 1"_u);
-    setup(viewXray, "X-ray view · spectrogram like an X-ray film. Option 2, colour presets Option ] / ["_u);
+    setup(viewWave, "Wave view · waveform and loudness curve. Shift 1"_u);
+    setup(viewXray, "X-ray view · spectrogram like an X-ray film. Shift 2, colour presets Option ] / ["_u);
 #else
-    setup(viewWave, "Wave view · waveform and loudness curve. Alt 1"_u);
-    setup(viewXray, "X-ray view · spectrogram like an X-ray film. Alt 2, colour presets Alt ] / ["_u);
+    setup(viewWave, "Wave view · waveform and loudness curve. Shift 1"_u);
+    setup(viewXray, "X-ray view · spectrogram like an X-ray film. Shift 2, colour presets Alt ] / ["_u);
 #endif
     viewWave.setConnectedEdges(juce::Button::ConnectedOnRight);
     viewXray.setConnectedEdges(juce::Button::ConnectedOnLeft);
@@ -145,6 +157,13 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     setup(addMarker, "Marker at the playhead · M, then type the note"_u);
     setup(ignore, "Ignore the selected marker · I. It stays in the list but not in the export"_u);
     addMarker.onClick = [this] { addMarkerAtPlayhead(); };
+    // the problem spots: in the marker panel's title row (it plays the markers the list shows)
+    tourBtn.getProperties().set("hint", "Play the problem spots one after the other: 2 s before each marker to 3 s after it (the markers the list shows). L; again: stop"_u);
+    tourBtn.setWantsKeyboardFocus(false);
+    tourBtn.setClickingTogglesState(false);
+    markers.addChildComponent(tourBtn);
+    markers.titleButton = &tourBtn;
+    tourBtn.onClick = [this] { if (tourAt >= 0) stopTour(true); else startTour(); };
     ignore.onClick = [this] { toggleIgnore(); };
 
     setup(chooseBtn, "Choose the files or the folder of the exercise · several at once is fine"_u);
@@ -202,6 +221,8 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     addAndMakeVisible(right);
     grade.feedbackLanguage = [this] { return feedbackLang; };
     grade.onEditPhrases = [this] { openSettings(5); };   // Settings > Texts
+    grade.onPointsDone = [this] { nextToReview(); };      // Return in a points field
+    grade.onDictate = [this] { toggleDictation(); };
     grade.onChanged = [this] { work.refresh(); findings.refresh(); right.repaint(); view.repaint(); };
     addAndMakeVisible(markers);
     markers.fps = fps;
@@ -252,6 +273,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     }
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
     findings.onProgramme = [this](int p) { lib.setDolbyProgramme(lib.selected(), p); };
+    findings.onCommentForAll = [this](const std::string& id) { commentForAll(id); };
     findings.onIgnore = [this](const std::string& id, bool ignore) {
         if (Item* it = cur()) { lib.setCheckIgnored(*it, id, ignore); markers.refresh(); view.repaint(); refreshAll(); }
     };
@@ -317,6 +339,8 @@ MainComponent::~MainComponent() {
     juce::MenuBarModel::setMacMainMenu(nullptr);
 #endif
     juce::Desktop::getInstance().removeDarkModeSettingListener(this);
+    if (noteDm) { noteDm->removeAudioCallback(&notePlayer); noteDm->closeAudioDevice(); }   // before the note player goes
+    rec.stop();
     removeMouseListener(this);
     saveSettings();
     lib.saveDirtyReviews();
@@ -628,6 +652,8 @@ void MainComponent::showShortcuts(bool show) {
 }
 
 void MainComponent::selectFile(int i) {
+    stopTour(false);
+    if (abRef) { abRef = false; flash.clear(); flashUntil = 0; }   // the new file is heard, not the reference
     player.stop();
     lib.select(i);
     player.setPosition(0.0);
@@ -911,6 +937,330 @@ void MainComponent::assignRpp(std::vector<int> rows) {
     });
 }
 
+// the next file (after the selected one, round the list) that is analysed and not reviewed yet
+void MainComponent::startTour() {
+    Item* it = cur();
+    if (!it || it->state != Item::State::Ready || player.length() <= 0) return;
+    std::vector<const Marker*> ms;
+    for (const auto& m : it->markers)
+        if (!m.ignored && (markerKind(m) & markers.filter()) != 0) ms.push_back(&m);
+    std::sort(ms.begin(), ms.end(), [](const Marker* a, const Marker* b) { return a->time < b->time; });
+    tour.clear();
+    for (const auto* m : ms) {
+        const double from = std::max(0.0, m->time - 2.0);
+        const double to = std::min(player.length(), m->end > m->time ? m->end + 1.0 : m->time + 3.0);
+        // spots that overlap play as one
+        if (!tour.empty() && from <= tour.back().to) { tour.back().to = std::max(tour.back().to, to); continue; }
+        tour.push_back({ from, to, m->id, juce::String::fromUTF8(m->text.c_str()) });
+    }
+    if (tour.empty()) { flash = T("No markers to play"); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; repaint(); return; }
+    tourAt = -1;
+    tourStep();
+}
+
+void MainComponent::tourStep() {
+    if (++tourAt >= (int)tour.size()) { stopTour(true); flash = T("All problem spots played"); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2500.0; repaint(); return; }
+    const auto& s = tour[(size_t)tourAt];
+    markers.select(s.markerId);
+    tourBtn.setToggleState(true, juce::dontSendNotification);   // lit while the spots play
+    seek(s.from);
+    player.play();
+    flash = TF("Spot {1} of {2}: {3}  (L: stop)", tourAt + 1, (int)tour.size(), s.text);
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 1e9;   // until the tour ends
+    repaint(footerArea());
+}
+
+void MainComponent::stopTour(bool stopPlayer) {
+    if (tourAt < 0) return;
+    tourAt = -1;
+    tour.clear();
+    tourBtn.setToggleState(false, juce::dontSendNotification);
+    if (stopPlayer) player.stop();
+    flash.clear(); flashUntil = 0;
+    repaint(footerArea());
+}
+
+void MainComponent::toggleVoiceNote() {
+    if (recMode == RecMode::Note) { finishRecording(); return; }
+    if (recMode != RecMode::None) return;
+    Item* it = cur();
+    if (!it || it->state != Item::State::Ready) return;
+    // the selected marker, else a new own marker at the playhead
+    int id = markers.selectedId();
+    if (id < 0) {
+        Marker m;
+        m.id = it->nextMarkerId++;
+        m.time = player.position();
+        m.status = Status::Warn;
+        m.text = tr("Voice note");
+        it->markers.push_back(m);
+        std::stable_sort(it->markers.begin(), it->markers.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
+        id = m.id;
+        lib.reviewChanged(*it);
+        markers.refresh();
+        markers.select(id);
+    }
+    player.stop();   // the loudspeakers would be in the recording
+    juce::String err;
+    if (!rec.start(err)) { flash = err; flashUntil = juce::Time::getMillisecondCounterHiRes() + 5000.0; repaint(footerArea()); return; }
+    recMode = RecMode::Note;
+    noteMarker = id;
+    noteItemFile = it->file;
+}
+
+void MainComponent::playVoiceNote() {
+    Item* it = cur();
+    const int id = markers.selectedId();
+    if (!it || id < 0) return;
+    for (const auto& m : it->markers) {
+        if (m.id != id || m.voiceNote.empty()) continue;
+        const juce::File f(juce::String::fromUTF8(m.voiceNote.c_str()));
+        if (!f.existsAsFile()) { flash = T("The voice note's file is missing."); flashUntil = juce::Time::getMillisecondCounterHiRes() + 3000.0; repaint(footerArea()); return; }
+        player.stop();
+        if (!noteDm) { noteDm = std::make_unique<juce::AudioDeviceManager>(); noteDm->initialiseWithDefaultDevices(0, 2); noteDm->addAudioCallback(&notePlayer); }
+        notePlayer.play(f);
+        return;
+    }
+}
+
+void MainComponent::toggleDictation() {
+    if (recMode == RecMode::Dictate) { finishRecording(); return; }
+    if (recMode != RecMode::None || dictating || studio) return;
+    Item* it = cur();
+    if (!it || it->state != Item::State::Ready) return;
+    if (!Library::modelFile("ggml-small.bin").existsAsFile()) {   // i18n: no
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::InfoIcon)
+            .withTitle(T("Dictation")).withMessage(T("To write down what you say, MARK needs the speech models (once, about 600 MB, they stay on this computer). Download them now?"))
+            .withButton(T("Download"), 1).withButton(T("Cancel"), 0).withAssociatedComponent(this),
+            [self = juce::Component::SafePointer<MainComponent>(this)](int r) { if (self && r == 1) { self->lib.downloadSpeechModels(); self->refreshAll(); } });
+        return;
+    }
+    player.stop();
+    juce::String err;
+    if (!rec.start(err)) { flash = err; flashUntil = juce::Time::getMillisecondCounterHiRes() + 5000.0; repaint(footerArea()); return; }
+    recMode = RecMode::Dictate;
+    grade.setDictating(true);
+    noteItemFile = it->file;
+    showSideTab(1);
+}
+
+void MainComponent::finishRecording() {
+    const RecMode mode = recMode;
+    recMode = RecMode::None;
+    grade.setDictating(false);
+    const double fs = rec.sampleRate();
+    auto x = rec.stop();
+    flash.clear(); flashUntil = 0;
+    if (x.size() < (size_t)(fs * 0.3)) { flash = T("Nothing was recorded."); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2500.0; repaint(footerArea()); return; }
+    Item* it = nullptr;
+    for (int i = 0; i < lib.size(); ++i) if (lib.at(i).file == noteItemFile) it = &lib.at(i);
+    if (!it) return;
+    if (mode == RecMode::Note) {
+        const juce::File f = lib.voiceNoteFile(*it, noteMarker);
+        if (!writeVoiceWav(f, x, fs)) { flash = TF("Could not write {1}", f.getFileName()); flashUntil = juce::Time::getMillisecondCounterHiRes() + 4000.0; repaint(footerArea()); return; }
+        for (auto& m : it->markers) if (m.id == noteMarker) m.voiceNote = f.getFullPathName().toStdString();
+        lib.reviewChanged(*it);
+        markers.refresh(); view.repaint();
+        flash = TF("Voice note saved ({1} s)", juce::String((double)x.size() / fs, 1));
+        flashUntil = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+        repaint(footerArea());
+        return;
+    }
+    // dictation: Whisper in the background, then the text goes in at the cursor of the feedback
+    dictating = true;
+    flash = T("Writing down what you said ...");
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 1e9;
+    repaint(footerArea());
+    const std::string lang = feedbackLang == "de" ? "de" : "en";   // i18n: no
+    const std::string model = Library::modelFile("ggml-small.bin").getFullPathName().toStdString();   // i18n: no
+    const juce::File itemFile = noteItemFile;
+    juce::Component::SafePointer<MainComponent> self(this);
+    juce::Thread::launch([self, x = std::move(x), fs, lang, model, itemFile] {
+        std::string err;
+        const std::string text = dictate(x, fs, model, lang, err);
+        juce::MessageManager::callAsync([self, text, err, itemFile] {
+            if (!self) return;
+            self->dictating = false;
+            self->flash.clear(); self->flashUntil = 0;
+            Item* now = self->cur();
+            if (!err.empty() || text.empty()) {
+                self->flash = err.empty() ? T("Nothing understood.") : T(err.c_str());
+                self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 3500.0;
+            } else if (!now || now->file != itemFile) {
+                // another file is selected now: the text goes to the end of that file's feedback
+                for (int i = 0; i < self->lib.size(); ++i) if (self->lib.at(i).file == itemFile) {
+                    auto& it = self->lib.at(i);
+                    it.comment += (it.comment.empty() ? "" : " ") + text;
+                    it.reviewed = true;
+                    self->lib.reviewChanged(it);
+                }
+                self->flash = T("Dictation added to the file it was spoken for");
+                self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+            } else {
+                auto& ed = self->grade.commentEditor();
+                const juce::String before = ed.getText().substring(0, ed.getCaretPosition());
+                const bool space = before.isNotEmpty() && !juce::CharacterFunctions::isWhitespace(before.getLastCharacter());
+                ed.insertTextAtCaret((space ? " " : "") + juce::String::fromUTF8(text.c_str()));
+                ed.grabKeyboardFocus();
+            }
+            self->repaint(self->footerArea());
+        });
+    });
+}
+
+// one sentence to the feedback of every file with this finding (warning or fail, not ignored); a file whose feedback
+// has the sentence already is left as it is
+void MainComponent::commentForAll(const std::string& checkId) {
+    std::vector<int> with;
+    juce::String label;
+    for (int i = 0; i < lib.size(); ++i) {
+        const Item& it = lib.at(i);
+        if (it.state != Item::State::Ready) continue;
+        for (const auto& c : it.checks)
+            if (c.id == checkId && (c.status == Status::Warn || c.status == Status::Fail)) { with.push_back(i); if (label.isEmpty()) label = T(c.label.c_str()); break; }
+    }
+    if (with.empty()) return;
+    const CheckHelp help = checkHelp(feedbackLang, juce::String(checkId));
+    const juce::String start = label + ": " + (help.how.isNotEmpty() ? help.how : juce::String());
+    auto* w = new juce::AlertWindow(T("One sentence for every file with this finding"),
+                                    TF(with.size() == 1 ? "{1}: goes to the end of the feedback of {2} file (where it is not in it yet)."
+                                                        : "{1}: goes to the end of the feedback of {2} files (where it is not in it yet).", label, (int)with.size()),
+                                    juce::MessageBoxIconType::QuestionIcon, this);
+    w->addTextEditor("text", start.trim());
+    if (auto* ed = w->getTextEditor("text")) { ed->setMultiLine(true, true); ed->setReturnKeyStartsNewLine(true); ed->setSize(520, 90); }
+    w->addButton(T("Add"), 1, juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::commandModifier, 0));
+    w->addButton(T("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> self(this);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([self, w, with](int r) {
+        const juce::String text = w->getTextEditorContents("text").trim();
+        if (!self || r != 1 || text.isEmpty()) return;
+        int added = 0;
+        for (int i : with) {
+            if (i >= self->lib.size()) continue;
+            auto& it = self->lib.at(i);
+            const juce::String c = juce::String::fromUTF8(it.comment.c_str());
+            if (c.contains(text)) continue;
+            it.comment = (c.trim().isEmpty() ? text : c.trimEnd() + "\n" + text).toStdString();
+            self->lib.reviewChanged(it);
+            ++added;
+        }
+        self->grade.refresh();
+        self->flash = TF(added == 1 ? "Added to {1} feedback" : "Added to {1} feedbacks", added);
+        self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+        self->repaint(self->footerArea());
+    }), true);
+}
+
+static juce::String referenceKey(const Preset& p) { return "reference." + juce::String::fromUTF8(p.name.c_str()); }   // i18n: no
+
+void MainComponent::chooseReference() {
+    const Preset& p = lib.presets()[(size_t)lib.presetIndex()];
+    auto fc = std::make_shared<juce::FileChooser>(TF("The reference mix for {1}", T(juce::String::fromUTF8(p.name.c_str()))),
+                                                  refFile.existsAsFile() ? refFile : juce::File(), Library::wildcard());
+    juce::Component::SafePointer<MainComponent> self(this);
+    fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self, fc](const juce::FileChooser& c) {
+        if (!self || !c.getResult().existsAsFile()) return;
+        const Preset& pr = self->lib.presets()[(size_t)self->lib.presetIndex()];
+        self->settings.getUserSettings()->setValue(referenceKey(pr), c.getResult().getFullPathName());
+        self->referenceOff();
+        self->loadReference(c.getResult());
+    });
+}
+
+void MainComponent::loadReference(const juce::File& f) {
+    refLoading = true;
+    refFile = f;
+    refAudio.reset();
+    flash = TF("Loading the reference {1} ...", f.getFileName());
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 1e9;
+    repaint(footerArea());
+    juce::Component::SafePointer<MainComponent> self(this);
+    juce::Thread::launch([self, f] {
+        // read it (any format JUCE reads) and measure its loudness
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(f));
+        auto a = std::make_shared<Audio>();
+        double lufs = -1e9;
+        if (rd && rd->lengthInSamples > 0 && rd->numChannels > 0) {
+            const int n = (int)std::min<juce::int64>(rd->lengthInSamples, (juce::int64)(rd->sampleRate * 3600.0));
+            juce::AudioBuffer<float> buf((int)rd->numChannels, n);
+            rd->read(&buf, 0, n, 0, true, true);
+            a->sampleRate = rd->sampleRate;
+            for (int c = 0; c < buf.getNumChannels(); ++c) a->ch.emplace_back(buf.getReadPointer(c), buf.getReadPointer(c) + n);
+            lufs = analyze(*a).integratedLufs;
+        }
+        juce::MessageManager::callAsync([self, a, lufs, f] {
+            if (!self || self->refFile != f) return;
+            self->refLoading = false;
+            self->flash.clear(); self->flashUntil = 0;
+            if (a->ch.empty()) { self->flash = TF("Could not read {1}", f.getFileName()); self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 3000.0; self->repaint(self->footerArea()); return; }
+            self->refAudio = a;
+            self->refLufs = lufs;
+            self->toggleReference();   // straight to it
+        });
+    });
+}
+
+void MainComponent::referenceOff() {
+    if (!abRef) return;
+    abRef = false;
+    const double pos = player.position();
+    const bool was = player.isPlaying();
+    player.setAudio(playerAudio);
+    player.setPosition(std::min(pos, player.length()));
+    if (was) player.play();
+    flash.clear(); flashUntil = 0;
+    repaint(footerArea());
+}
+
+void MainComponent::toggleReference() {
+    if (abRef) { referenceOff(); flash = T("A: the submission"); flashUntil = juce::Time::getMillisecondCounterHiRes() + 1500.0; return; }
+    Item* it = cur();
+    if (!it || it->state != Item::State::Ready || !playerAudio || refLoading) return;
+    const Preset& p = lib.presets()[(size_t)lib.presetIndex()];
+    const juce::File want(settings.getUserSettings()->getValue(referenceKey(p)));
+    if (!want.existsAsFile()) { chooseReference(); return; }
+    if (!refAudio || refFile != want) { loadReference(want); return; }
+    // the reference at the submission's loudness (only lowered or raised as a whole; no limiter)
+    double gainDb = 0.0;
+    if (refLufs > -90 && it->report.integratedLufs > -90) gainDb = juce::jlimit(-30.0, 30.0, it->report.integratedLufs - refLufs);
+    auto a = std::make_shared<Audio>(*refAudio);
+    const float g = juce::Decibels::decibelsToGain((float)gainDb);
+    for (auto& c : a->ch) for (auto& v : c) v *= g;
+    const double pos = player.position();
+    const bool was = player.isPlaying();
+    player.setAudio(a);
+    player.setPosition(std::min(pos, player.length()));
+    if (was) player.play();
+    abRef = true;
+    flash = TF("A: reference {1} ({2} dB to the same loudness) - A: back", refFile.getFileName(), (gainDb >= 0 ? "+" : "") + juce::String(gainDb, 1));
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 1e9;
+    repaint(footerArea());
+}
+
+void MainComponent::nextToReview() {
+    const int n = lib.size();
+    for (int k = 1; k <= n; ++k) {
+        const int i = (lib.selected() + k) % std::max(1, n);
+        const Item& it = lib.at(i);
+        if (it.state == Item::State::Ready && !it.reviewed && i != lib.selected()) { selectFile(i); grabKeyboardFocus(); return; }
+    }
+    grabKeyboardFocus();
+    flash = T("Every file is reviewed");
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+    repaint();
+}
+
+void MainComponent::flashVerdict() {
+    if (Item* it = cur()) {
+        static const char* names[] = { N("Approved"), N("Approved with notes"), N("Needs correction") };
+        flash = it->qcChoice < 0 ? TF("QC: MARK's suggestion ({1})", T(names[(int)it->qc()])) : TF("QC: {1}", T(names[(int)it->qc()]));
+        flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+        repaint();
+    }
+}
+
 void MainComponent::stepFile(int dir) {
     const int i = lib.selected() + dir;
     if (i >= 0 && i < lib.size()) selectFile(i);
@@ -943,6 +1293,20 @@ void MainComponent::timerCallback() {
         timeDisplay.repaint();
     }
     if (page == Page::Review) meters.update(playerAudio, player.position(), playing);
+    // recording: the time and the level in the footer
+    if (recMode != RecMode::None) {
+        const double s = rec.seconds();
+        const int db = (int)std::lround(juce::Decibels::gainToDecibels(rec.level(), -60.0f));
+        flash = TF(recMode == RecMode::Note ? "Recording the voice note  {1}  ({2} dB) - N: done" : "Dictating  {1}  ({2} dB) - D: done",
+                   juce::String((int)s / 60) + ":" + juce::String((int)s % 60).paddedLeft('0', 2), db);
+        flashUntil = juce::Time::getMillisecondCounterHiRes() + 1e9;
+        repaint(footerArea());
+    }
+    // the problem spots: on to the next one at the end of this one; stopped by hand: the tour ends
+    if (tourAt >= 0) {
+        if (!playing && wasPlaying) stopTour(false);
+        else if (playing && player.position() >= tour[(size_t)tourAt].to) tourStep();
+    }
     if (playing != wasPlaying) {
         playBtn.setButtonText(T(playing ? "Stop" : "Play"));
         playBtn.getProperties().set("icon", playing ? "stop" : "play");
@@ -1310,6 +1674,7 @@ void MainComponent::finishReview() {
         self->removeFiles(all);
         const bool deleted = !tempFolder().exists() || tempFolder().deleteRecursively();
         sessionFile().deleteFile();   // nothing to continue
+        self->lastSession = juce::var();   // and no "Continue the last session" button
         self->flash = !deleted ? T("Some temporary files could not be deleted (still open?).")
                     : bytes > 0 ? TF("Review finished. {1} freed on the system disk.", juce::File::descriptionOfSizeInBytes(bytes))
                                 : T("Review finished.");
@@ -1413,11 +1778,16 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     const juce::juce_wchar ch = k.getTextCharacter();
     if (shortcuts->isVisible()) { if (code == juce::KeyPress::escapeKey || ch == '?') { showShortcuts(false); return true; } }
     if (ch == '?') { showShortcuts(true); return true; }
-    // Shift 1 / 2 / 3: Start, Review, Finish (the shifted characters of US and German keyboards too)
-    if (mods.isShiftDown() && !mods.isCommandDown() && !mods.isAltDown()) {
-        if (code == '1' || ch == '!') { showPage(Page::Start); return true; }
-        if (code == '2' || ch == '@' || ch == '"') { showPage(Page::Review); return true; }
-        if (code == '3' || ch == '#' || ch == 0xa7) { showPage(Page::Finish); return true; }
+    // Cmd 1 / 2 / 3: Start, Review, Finish
+    if (mods.isCommandDown() && !mods.isShiftDown() && !mods.isAltDown()) {
+        if (code == '1') { showPage(Page::Start); return true; }
+        if (code == '2') { showPage(Page::Review); return true; }
+        if (code == '3') { showPage(Page::Finish); return true; }
+    }
+    // Shift 1 / 2: wave / X-ray view (the shifted characters of US and German keyboards too)
+    if (mods.isShiftDown() && !mods.isCommandDown() && !mods.isAltDown() && !mods.isCtrlDown()) {
+        if (code == '1' || ch == '!') { viewWave.triggerClick(); return true; }
+        if (code == '2' || ch == '@' || ch == '"') { viewXray.triggerClick(); return true; }
     }
     // Ctrl 9 (on the Mac the Control key): the picture window
     if (mods.isCtrlDown() && (code == '9' || ch == '9')) { showPicture(!(pictureWin && pictureWin->isVisible())); return true; }
@@ -1433,13 +1803,14 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
         return false;
     }
     if (mods.isAltDown()) {
-        if (code == '1') { viewWave.triggerClick(); return true; }
-        if (code == '2') { viewXray.triggerClick(); return true; }
+        // Option 1 / 2 / 3: the QC verdict (approved, notes, correction); again: back to MARK's suggestion
+        if (!studio && (code == '1' || code == '2' || code == '3')) { grade.setVerdict(code - '1'); flashVerdict(); return true; }
         if (code == ']' || ch == ']') { view.setColormap(view.getColormap() + 1); saveSettings(); flash = TF("Colours: {1}", T(Viewer::colormapNames()[view.getColormap()])); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; return true; }
         if (code == '[' || ch == '[') { view.setColormap(view.getColormap() - 1); saveSettings(); flash = TF("Colours: {1}", T(Viewer::colormapNames()[view.getColormap()])); flashUntil = juce::Time::getMillisecondCounterHiRes() + 2000.0; return true; }
         if (code == '+' || code == '=' || code == juce::KeyPress::numberPadAdd) { view.zoomHeight(1.4); return true; }
         if (code == '-' || code == juce::KeyPress::numberPadSubtract) { view.zoomHeight(1.0 / 1.4); return true; }
     }
+    if (tourAt >= 0 && (code == juce::KeyPress::spaceKey || code == juce::KeyPress::escapeKey)) { stopTour(true); return true; }
     if (code == juce::KeyPress::spaceKey) {
         if (mods.isShiftDown()) { player.setPosition(0.0); player.play(); }
         else player.toggle();
@@ -1451,6 +1822,12 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     const juce::juce_wchar lc = juce::CharacterFunctions::toLowerCase(ch);
     if (lc == 't' || ch == '+' || code == juce::KeyPress::numberPadAdd || ch == '=') { view.zoomTime(1.6); return true; }
     if (lc == 'r' || ch == '-' || code == juce::KeyPress::numberPadSubtract) { view.zoomTime(1.0 / 1.6); return true; }
+    if (lc == 'n' && mods.isShiftDown()) { playVoiceNote(); return true; }   // listen to the selected marker's note
+    if (lc == 'n') { toggleVoiceNote(); return true; }   // a voice note at the marker; N again: stop
+    if (lc == 'd') { toggleDictation(); return true; }   // dictate the feedback; D again: write it down
+    if (lc == 'a' && mods.isShiftDown()) { chooseReference(); return true; }   // another reference mix
+    if (lc == 'a') { toggleReference(); return true; }                         // submission / reference
+    if (lc == 'l') { if (tourAt >= 0) stopTour(true); else startTour(); return true; }   // the problem spots
     if (lc == 'm') { addMarkerAtPlayhead(); return true; }
     if (lc == 'i') { toggleIgnore(); return true; }
     if (lc == 'e') { if (markers.selectedId() >= 0) markers.edit(markers.selectedId()); return true; }
@@ -1472,7 +1849,13 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     }
     if (ch == ',') { jumpFinding(-1); return true; }
     if (ch == '.') { jumpFinding(1); return true; }
+    if (code == juce::KeyPress::downKey && mods.isShiftDown()) { nextToReview(); return true; }   // the next file not reviewed yet
     if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { stepFile(code == juce::KeyPress::upKey ? -1 : 1); return true; }
+    // a digit: the points (the Grade tab opens, the digit is the first one typed)
+    if (!studio && ch >= '0' && ch <= '9' && !mods.isAnyModifierKeyDown()) {
+        showSideTab(1);
+        if (grade.startPoints(ch)) return true;
+    }
     return false;
 }
 

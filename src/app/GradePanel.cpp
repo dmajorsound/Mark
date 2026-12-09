@@ -1,4 +1,6 @@
 #include "GradePanel.h"
+#include "History.h"
+#include "Feedback.h"
 #include "Texts.h"
 #include "Lang.h"
 #include "Panels.h"
@@ -108,6 +110,7 @@ GradePanel::GradePanel(Library& l) : lib(l) {
         it->input.exercisePoints = t.isEmpty() ? -1.0 : t.getDoubleValue();
         changed();
     };
+    content.total.onReturnKey = [this] { if (onPointsDone) onPointsDone(); };
     content.addAndMakeVisible(content.total);
     content.late.setInputRestrictions(2, "0123456789");
     content.late.setJustification(juce::Justification::centred);
@@ -149,6 +152,10 @@ GradePanel::GradePanel(Library& l) : lib(l) {
     content.phrasesBtn.setWantsKeyboardFocus(false);
     content.phrasesBtn.onClick = [this] { showPhrases(); };
     content.addAndMakeVisible(content.phrasesBtn);
+    content.dictateBtn.getProperties().set("hint", "Dictate: speak your feedback, MARK writes it down at the cursor (on this computer, no internet). D; again: done"_u);
+    content.dictateBtn.setWantsKeyboardFocus(false);
+    content.dictateBtn.onClick = [this] { if (onDictate) onDictate(); };
+    content.addAndMakeVisible(content.dictateBtn);
     getProperties().set("hint", "Grade · QC, points per criterion (empty = MARK's suggestion), late days, feedback text"_u);
 }
 
@@ -169,6 +176,11 @@ void GradePanel::rebuildCriteria() {
             it->input.points[i] = t.isEmpty() ? -1.0 : t.getDoubleValue();
             changed();
         };
+        // Return: the next criterion; after the last one, the next file to review
+        e->onReturnKey = [this, i] {
+            if ((int)i + 1 < content.points.size()) { content.points[(int)i + 1]->grabKeyboardFocus(); content.points[(int)i + 1]->selectAll(); }
+            else if (onPointsDone) onPointsDone();
+        };
         content.addAndMakeVisible(e);
     }
     criteriaFor = lib.presetIndex();
@@ -179,6 +191,20 @@ void GradePanel::refresh() {
     if ((int)content.points.size() != (int)lib.presets()[(size_t)lib.presetIndex()].grading.criteria.size() || criteriaFor != lib.presetIndex()) rebuildCriteria();
     Item* it = lib.current();
     const bool ready = it && it->state == Item::State::Ready;
+    // what this student got in the earlier exercises (the last two)
+    {
+        juce::String h;
+        if (it) {
+            const auto hs = historyOf(*it, exerciseName(lib));
+            for (size_t k = 0; k < hs.size() && k < 2; ++k) {
+                const auto& e = hs[k];
+                h << (h.isEmpty() ? "" : "\n") << e.exercise << " (" << e.date.upToLastOccurrenceOf(".", false, false) << "): " << e.qc
+                  << (e.result.isNotEmpty() ? " · "_u + e.result : juce::String());
+                if (!e.issues.isEmpty()) h << " · "_u << e.issues.joinIntoString(", ");
+            }
+        }
+        if (h != content.history) { content.history = h; resized(); content.resized(); content.repaint(); }   // (the size may stay the same)
+    }
     loading = true;
     for (int i = 0; i < 3; ++i) {
         auto& b = content.qcButtons[i];
@@ -208,6 +234,7 @@ void GradePanel::refresh() {
     content.comment.setEnabled(ready);
     content.fixTypos.setEnabled(ready && spell::available());
     content.phrasesBtn.setEnabled(ready);
+    content.dictateBtn.setEnabled(ready);
     content.comment.recheck();
     loading = false;
     for (auto* c : { (juce::TextEditor*)&content.late, (juce::TextEditor*)&content.comment }) c->applyFontToAllText(c == &content.late ? monoFont(12.5f) : uiFont(12.5f));
@@ -218,6 +245,26 @@ void GradePanel::refresh() {
     resized();
     repaint();
     content.repaint();
+}
+
+void GradePanel::setVerdict(int i) {
+    if (i >= 0 && i < 3 && content.qcButtons[i].isEnabled()) content.qcButtons[i].triggerClick();
+}
+
+bool GradePanel::startPoints(juce::juce_wchar digit) {
+    Item* it = lib.current();
+    if (!it || it->state != Item::State::Ready) return false;
+    // Points mode: the total; grade mode: the first criterion without a value of its own
+    juce::TextEditor* e = nullptr;
+    if (content.pointsMode()) e = &content.total;
+    else for (auto* p : content.points) if (p->isVisible() && p->getText().isEmpty()) { e = p; break; }
+    if (!e && !content.points.isEmpty()) e = content.points.getFirst();
+    if (!e || !e->isShowing()) return false;
+    e->grabKeyboardFocus();
+    e->setText(juce::String::charToString(digit), juce::sendNotification);
+    e->moveCaretToEnd();
+    viewport.setViewPosition(0, std::max(0, e->getY() - 40));
+    return true;
 }
 
 void GradePanel::changed() {
@@ -250,12 +297,14 @@ bool GradePanel::Content::pointsMode() const {
 }
 
 int GradePanel::Content::preferredHeight(int) const {
-    return 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 30 + 150 + 36 + 12;
+    return (history.isEmpty() ? 0 : historyHeight()) + 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 30 + 150 + 36 + 12;
 }
 
 void GradePanel::Content::resized() {
     auto r = getLocalBounds().reduced(12, 0);
     r.removeFromTop(12);
+    historyBox = history.isEmpty() ? juce::Rectangle<int>() : r.removeFromTop(historyHeight() - 8);
+    if (!history.isEmpty()) r.removeFromTop(8);
     qcLabel = r.removeFromTop(22);
     auto row = r.removeFromTop(32);
     const int bw = row.getWidth() / 3;
@@ -296,8 +345,14 @@ void GradePanel::Content::resized() {
     auto tools = ed.removeFromBottom(30);
     ed.removeFromBottom(6);
     comment.setBounds(ed);
-    phrasesBtn.setBounds(tools.removeFromLeft(110).withSizeKeepingCentre(110, 26));
-    fixTypos.setBounds(tools.removeFromRight(110).withSizeKeepingCentre(110, 26));
+    // Phrases, Dictate, Fix typos: three in a row when there is room for them, else Dictate stays in the D key
+    const int bw3 = std::min(110, (tools.getWidth() - 16) / 3);
+    const bool three = bw3 >= 78;
+    const int tw = three ? bw3 : 110;
+    phrasesBtn.setBounds(tools.removeFromLeft(tw).withSizeKeepingCentre(tw, 26));
+    fixTypos.setBounds(tools.removeFromRight(tw).withSizeKeepingCentre(tw, 26));
+    if (three) dictateBtn.setBounds(tools.withSizeKeepingCentre(tw, 26));
+    dictateBtn.setVisible(three);
 }
 
 void GradePanel::Content::paint(juce::Graphics& g) {
@@ -307,6 +362,14 @@ void GradePanel::Content::paint(juce::Graphics& g) {
     Item* it = lib.current();
     const bool ready = it && it->state == Item::State::Ready;
     auto label = [&](juce::Rectangle<int> r, const juce::String& t) { g.setFont(uiFont(12.5f, true)); g.setColour(p.ink); g.drawText(t, r, juce::Justification::centredLeft, true); };
+    if (!history.isEmpty()) {   // earlier exercises: a quiet box at the top
+        g.setColour(p.btn); g.fillRoundedRectangle(historyBox.toFloat(), 6.0f);
+        auto hb = historyBox.reduced(10, 6);
+        g.setFont(uiFont(11.0f, true)); g.setColour(p.mu);
+        g.drawText(T("Earlier exercises"), hb.removeFromTop(16), juce::Justification::centredLeft, false);
+        g.setFont(uiFont(11.5f)); g.setColour(p.ink);
+        g.drawFittedText(history, hb, juce::Justification::topLeft, 6, 1.0f);   // wraps, never shrinks
+    }
     label(qcLabel, T("Quality check"));
     g.setFont(uiFont(11.0f)); g.setColour(p.mu);
     if (ready) g.drawText(it->qcChoice < 0 ? T("MARK's suggestion from the checks · click to decide")

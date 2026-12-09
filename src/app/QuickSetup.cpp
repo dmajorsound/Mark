@@ -1,4 +1,5 @@
 #include "QuickSetup.h"
+#include <algorithm>
 #include "Lang.h"
 #include "Settings.h"
 #include "Theme.h"
@@ -9,7 +10,7 @@ namespace mark {
 const std::vector<QuickSetup::Tile>& QuickSetup::tiles() {
     static const std::vector<Tile> t = {
         { N("File format"),        N("Sample rate, bit depth and channels as set below"),              { "rate", "bits", "channels" } },
-        { N("Loudness"),           N("Integrated loudness against the standard below"),                { "lufs" } },
+        { N("Loudness"),           N("Integrated loudness, loudness range and loudest moment against the standard below"), { "lufs", "lra", "stmax" } },
         { N("True peak"),          N("True peak at most -1 dBTP"),                                     { "tp" } },
         { N("Clipping, dropouts"), N("Clipping, digital silence inside the mix, broken data"),         { "clip", "gaps", "data" } },
         { N("Stereo and phase"),   N("Real stereo (not mono as stereo) and phase problems"),           { "stereo", "phase" } },
@@ -66,9 +67,22 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
     channels.addItemList({ T("any"), T("Mono"), T("Stereo"), "5.1" }, 1);   // i18n: no (5.1)
     channels.getProperties().set("hint", "The channels the files must have");
     channels.onChange = [this] { const int i = channels.getSelectedItemIndex(); apply([i](Preset& p) { p.channels = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 2 : 6; }); };
-    loudness.addItemList({ "EBU R128 -23 LUFS", "ATSC A/85 -24 LKFS", "Netflix -27 LKFS", T("Streaming -16 LUFS"), T("Web -14 LUFS") }, 1);   // i18n: no (standards)
-    loudness.getProperties().set("hint", "The loudness target (the loudness tile must be on)");
-    loudness.onChange = [this] { const int i = loudness.getSelectedItemIndex(); if (i >= 0) apply([i](Preset& p) { p.targetLufs = kLufs[i]; }); };
+    // "None" first: the loudness is not evaluated (as the loudness tile off); a standard switches it on again
+    loudness.addItem(T("None"), 1);
+    loudness.addItemList({ "EBU R128 -23 LUFS", "ATSC A/85 -24 LKFS", "Netflix -27 LKFS", T("Streaming -16 LUFS"), T("Web -14 LUFS") }, 2);   // i18n: no (standards)
+    loudness.getProperties().set("hint", "The loudness target; None: the loudness is not evaluated (integrated, range, loudest moment)");
+    loudness.onChange = [this] {
+        const int i = loudness.getSelectedItemIndex();
+        if (i < 0) return;
+        apply([i](Preset& p) {
+            for (const char* id : { "lufs", "lra", "stmax" }) {
+                auto it = std::find(p.disabledChecks.begin(), p.disabledChecks.end(), std::string(id));
+                if (i == 0 && it == p.disabledChecks.end()) p.disabledChecks.push_back(id);
+                if (i > 0 && it != p.disabledChecks.end()) p.disabledChecks.erase(it);
+            }
+            if (i > 0) p.targetLufs = kLufs[i - 1];
+        });
+    };
     for (auto* e : { &maxPoints, &passPoints }) {
         e->setInputRestrictions(4, "0123456789.,");
         e->setJustification(juce::Justification::centred);
@@ -146,8 +160,9 @@ void QuickSetup::refresh() {
         tileBtns[i]->setVisible(q);
     }
     channels.setSelectedItemIndex(p.channels == 0 ? 0 : p.channels == 1 ? 1 : p.channels == 2 ? 2 : 3, juce::dontSendNotification);
-    int li = 0;
-    for (int i = 0; i < 5; ++i) if (std::abs(p.targetLufs - kLufs[i]) < 0.05) li = i;
+    int li = 1;   // 0 = None (the loudness is not evaluated)
+    for (int i = 0; i < 5; ++i) if (std::abs(p.targetLufs - kLufs[i]) < 0.05) li = i + 1;
+    if (p.isDisabled("lufs")) li = 0;
     loudness.setSelectedItemIndex(li, juce::dontSendNotification);
     if (!maxPoints.hasKeyboardFocus(true)) maxPoints.setText(juce::String(formatNumber(p.grading.pointsMax)), false);
     if (!passPoints.hasKeyboardFocus(true)) passPoints.setText(juce::String(formatNumber(p.grading.passPoints)), false);

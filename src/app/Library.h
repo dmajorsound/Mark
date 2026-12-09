@@ -1,4 +1,6 @@
 #pragma once
+#include "../core/Fingerprint.h"
+#include <map>
 #include <set>
 // The files of a review session: decoded and analysed in the background (batch is the standard: every dropped file
 // is analysed at once, two at a time). Only the selected file keeps its audio in memory; the others keep their
@@ -59,6 +61,7 @@ struct Item {
     int nextMarkerId = 1;
     std::shared_ptr<const Peaks> peaks;
     std::shared_ptr<const Spectro> spectro;
+    std::vector<uint32_t> fingerprint;    // for the duplicate check (Fingerprint.h)
 
     // the student (from Moodle's folder or file name), shown as "Huber, Lena"
     MoodleName moodle;
@@ -205,8 +208,15 @@ private:
     void loadReview(Item& it);
     void saveReview(Item& it);
     juce::File reviewFileFor(const Item& it) const;
+public:
+    // a voice note of a marker: <data folder>/Reviews/Notes/<the review's name>_note<marker id>.wav
+    juce::File voiceNoteFile(const Item& it, int markerId) const;
+private:
     juce::Array<juce::File> unpackZip(const juce::File& zip);
     std::vector<Item*> dirty;
+    std::map<juce::String, FpMatch> dupCache;   // "<path a>|<path b>" -> how alike (computed once per pair)
+    void duplicateFindings(Item& it, std::vector<Check>& checks, std::vector<Marker>& markers);
+
     GradeScale gradeScale = GradeScale::austrian();
     double defaultStart = 0.0;
     Worksheet sheet;

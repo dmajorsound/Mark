@@ -10,7 +10,7 @@ static constexpr int kHeader = 32, kStatus = 24;
 // the waveforms of the session's media files (found next to the project), shared with the loader thread
 struct ProjectView::Peaks {
     std::mutex lock;
-    std::map<std::string, std::shared_ptr<const std::vector<float>>> byName;   // lower-case file name -> peaks
+    std::map<std::string, std::shared_ptr<const FilePeaks>> byName;   // lower-case file name -> peaks
     static constexpr double rate = 100.0;                                       // peaks per second
 };
 
@@ -64,17 +64,50 @@ ProjectView::ProjectView() {
     minusFr.setConnectedEdges(juce::Button::ConnectedOnRight); plusFr.setConnectedEdges(juce::Button::ConnectedOnLeft);
     minusS.setConnectedEdges(juce::Button::ConnectedOnRight); plusS.setConnectedEdges(juce::Button::ConnectedOnLeft);
     volAll.setConnectedEdges(juce::Button::ConnectedOnRight); panAll.setConnectedEdges(juce::Button::ConnectedOnLeft);
-    for (auto* b : { &minusFr, &plusFr, &minusS, &plusS, &autoBtn, &startBtn, &volAll, &panAll, &closeBtn }) { b->setWantsKeyboardFocus(false); addAndMakeVisible(*b); }
+    // vertical zoom of the tracks (also Alt + mouse wheel; double-click a track header: that track tall)
+    flatterBtn.setButtonText("-"); tallerBtn.setButtonText("+");   // i18n: no
+    flatterBtn.setConnectedEdges(juce::Button::ConnectedOnRight); tallerBtn.setConnectedEdges(juce::Button::ConnectedOnLeft);
+    flatterBtn.getProperties().set("hint", T("Tracks flatter (Alt + mouse wheel)"));
+    tallerBtn.getProperties().set("hint", T("Tracks taller, to see the waveforms and envelopes in detail (Alt + mouse wheel; double-click a track header: only that track)"));
+    flatterBtn.onClick = [this] { zoomTracks(-1); };
+    tallerBtn.onClick = [this] { zoomTracks(1); };
+    // media not found next to the project: point MARK to the folder
+    mediaBtn.getProperties().set("hint", T("The project's audio files were not found next to it: choose the folder they are in"));
+    mediaBtn.onClick = [this] {
+        auto fc = std::make_shared<juce::FileChooser>(T("Folder with the project's audio files"), item ? item->rppFile.getParentDirectory() : juce::File());
+        juce::Component::SafePointer<ProjectView> self(this);
+        fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [self, fc](const juce::FileChooser& c) {
+            if (!self || !c.getResult().isDirectory()) return;
+            self->mediaDir = c.getResult();
+            self->peaksFor_ = juce::File();
+            self->loadPeaks();
+            self->repaint();
+        });
+    };
+    for (auto* b : { &minusFr, &plusFr, &minusS, &plusS, &autoBtn, &startBtn, &volAll, &panAll, &closeBtn, &flatterBtn, &tallerBtn }) { b->setWantsKeyboardFocus(false); addAndMakeVisible(*b); }
+    addChildComponent(vbar); vbar.addListener(this); vbar.setAutoHide(false); vbar.setSingleStepSize(24.0);   // the tracks taller than the view: scroll
+    mediaBtn.setWantsKeyboardFocus(false);
+    addChildComponent(mediaBtn);
     startTimerHz(30);
 }
 
 ProjectView::~ProjectView() { loader.removeAllJobs(true, 2000); }
 
 void ProjectView::setItem(Item* it, double f) {
-    if (it != item) scrollTracks = 0;
+    if (it != item) scrollY = 0;
     const bool newProject = !it || !item || it->rppFile != item->rppFile;
     item = it; fps = f;
-    if (newProject) { selTrack = -1; showVol.clear(); showPan.clear(); volAll.setToggleState(false, juce::dontSendNotification); panAll.setToggleState(false, juce::dontSendNotification); }
+    if (newProject) {
+        selTrack = -1; showVol.clear(); showPan.clear(); tall.clear(); mediaDir = juce::File();
+        volAll.setToggleState(false, juce::dontSendNotification); panAll.setToggleState(false, juce::dontSendNotification);
+        // the envelopes the student had visible in REAPER show at once (V / P still switch them)
+        if (item && item->rpp)
+            for (int i = 0; i < (int)item->rpp->tracks.size(); ++i) {
+                const auto& t = item->rpp->tracks[(size_t)i];
+                if (!t.volEnv.empty() && t.volEnv.visible) showVol.insert(i);
+                if (!t.panEnv.empty() && t.panEnv.visible) showPan.insert(i);
+            }
+    }
     if (item && item->rpp && item->rppFile != peaksFor_) loadPeaks();
     resized();
     repaint();
@@ -134,14 +167,17 @@ void ProjectView::loadPeaks() {
     peaks = std::make_shared<Peaks>();
     std::set<std::string> wanted;
     for (const auto& t : item->rpp->tracks) for (const auto& i : t.items) if (!i.sourceFile.empty()) wanted.insert(lowerName(i.sourceFile));
+    mediaWanted = (int)wanted.size(); mediaFound = 0;
     if (wanted.empty()) return;
     auto p = peaks;
-    const juce::File dir = item->rppFile.getParentDirectory(), fileDir = item->file.getParentDirectory();
+    const juce::File dir = item->rppFile.getParentDirectory(), fileDir = item->file.getParentDirectory(), extra = mediaDir;
     juce::Component::SafePointer<ProjectView> self(this);
-    loader.addJob([p, wanted, dir, fileDir, self] {
-        // the files with those names in the project's folder (and its sub folders), then the submission's folder
+    loader.addJob([p, wanted, dir, fileDir, extra, self] {
+        // the files with those names: in the folder the user chose, the project's folder (and its sub folders),
+        // then the submission's folder
         std::map<std::string, juce::File> found;
-        for (const auto& d : { dir, fileDir }) {
+        for (const auto& d : { extra, dir, fileDir }) {
+            if (!d.isDirectory()) continue;
             int n = 0;
             for (const auto& e : juce::RangedDirectoryIterator(d, true, "*", juce::File::findFiles)) {
                 if (++n > 5000) break;
@@ -149,6 +185,8 @@ void ProjectView::loadPeaks() {
                 if (wanted.count(name) && !found.count(name)) found[name] = e.getFile();
             }
         }
+        const int nFound = (int)found.size();
+        juce::MessageManager::callAsync([self, nFound] { if (self) { self->mediaFound = nFound; self->resized(); self->repaint(); } });
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
         for (const auto& [name, f] : found) {
@@ -156,17 +194,26 @@ void ProjectView::loadPeaks() {
             if (!rd || rd->sampleRate <= 0 || rd->lengthInSamples <= 0) continue;
             const int step = std::max(1, (int)std::lround(rd->sampleRate / Peaks::rate));
             const juce::int64 len = std::min<juce::int64>(rd->lengthInSamples, (juce::int64)(rd->sampleRate * 3600.0));
-            auto v = std::make_shared<std::vector<float>>();
-            v->reserve((size_t)(len / step + 1));
+            // one peak line per channel (up to 16), and the mono downmix (for items set to "mono (mix)")
+            const int nch = juce::jlimit(1, 16, (int)rd->numChannels);
+            auto v = std::make_shared<FilePeaks>();
+            v->ch.resize((size_t)nch);
+            for (auto& c : v->ch) c.reserve((size_t)(len / step + 1));
+            v->mix.reserve((size_t)(len / step + 1));
             juce::AudioBuffer<float> buf((int)rd->numChannels, step * 512);
             for (juce::int64 pos = 0; pos < len; pos += step * 512) {
                 const int n = (int)std::min<juce::int64>(step * 512, len - pos);
                 rd->read(&buf, 0, n, pos, true, true);
                 for (int s = 0; s < n; s += step) {
-                    float mx = 0.0f;
                     const int e = std::min(n, s + step);
-                    for (int c = 0; c < buf.getNumChannels(); ++c) mx = std::max(mx, buf.getMagnitude(c, s, e - s));
-                    v->push_back(mx);
+                    for (int c = 0; c < nch; ++c) v->ch[(size_t)c].push_back(buf.getMagnitude(c, s, e - s));
+                    float mx = 0.0f;
+                    for (int k = s; k < e; ++k) {
+                        float sum = 0.0f;
+                        for (int c = 0; c < nch; ++c) sum += buf.getSample(c, k);
+                        mx = std::max(mx, std::abs(sum / (float)nch));
+                    }
+                    v->mix.push_back(mx);
                 }
             }
             { std::lock_guard<std::mutex> g(p->lock); p->byName[name] = v; }
@@ -175,7 +222,32 @@ void ProjectView::loadPeaks() {
     });
 }
 
-const std::vector<float>* ProjectView::peaksFor(const std::string& source) const {
+// the peak lines an item plays, by the take's channel mode (CHANMODE)
+std::vector<const std::vector<float>*> ProjectView::itemChannels(const FilePeaks& pk, int mode) {
+    const int n = (int)pk.ch.size();
+    if (mode == 2 || n == 1) return { &pk.mix };                                  // mono downmix (or a mono file)
+    if (mode == 3) return { &pk.ch[0] };                                          // mono: left
+    if (mode == 4) return { &pk.ch[(size_t)std::min(1, n - 1)] };                 // mono: right
+    if (mode >= 5 && mode - 3 < n && mode < 67) return { &pk.ch[(size_t)(mode - 3)] };   // mono of one channel
+    std::vector<const std::vector<float>*> v;
+    for (const auto& c : pk.ch) v.push_back(&c);
+    if (mode == 1 && n >= 2) std::swap(v[0], v[1]);                               // stereo reversed
+    return v;
+}
+
+// how the item plays its channels, for the hover text
+juce::String ProjectView::channelText(const FilePeaks* pk, int mode) {
+    if (mode == 1) return T("stereo, reversed");
+    if (mode == 2) return T("mono (downmix)");
+    if (mode == 3) return T("mono (left)");
+    if (mode == 4) return T("mono (right)");
+    if (mode >= 5 && mode < 67) return TF("mono (channel {1})", mode - 2);
+    if (!pk) return {};
+    const int n = (int)pk->ch.size();
+    return n == 1 ? T("mono") : n == 2 ? T("stereo") : TF("{1} channels", n);
+}
+
+const ProjectView::FilePeaks* ProjectView::peaksFor(const std::string& source) const {
     std::lock_guard<std::mutex> g(peaks->lock);
     auto it = peaks->byName.find(lowerName(source));
     return it == peaks->byName.end() ? nullptr : it->second.get();
@@ -191,17 +263,58 @@ void ProjectView::timerCallback() {
 }
 
 juce::Rectangle<int> ProjectView::lanesArea() const { return getLocalBounds().withTrimmedTop(kHeader + kStatus).withTrimmedBottom(4); }
-int ProjectView::laneH() const {
-    const int n = item && item->rpp ? std::max(1, (int)item->rpp->tracks.size()) : 1;
-    return juce::jlimit(22, 44, lanesArea().getHeight() / n);   // down to 22 px a track, then the wheel scrolls
+// REAPER's default track height (TRACKHEIGHT 0) in its default theme, about
+static constexpr int kReaperDefaultH = 60;
+int ProjectView::heightOf(int t) const {
+    if (!item || !item->rpp || t < 0 || t >= (int)item->rpp->tracks.size()) return 0;
+    const auto& tr = item->rpp->tracks[(size_t)t];
+    if (tr.hidden) return 0;   // as in REAPER: hidden, or in a collapsed folder
+    const int base = tr.height > 0 ? tr.height : kReaperDefaultH;
+    return std::max(14, (int)std::lround(base * trackScale * (tall.count(t) ? 3.0 : 1.0)));
 }
-int ProjectView::visibleTracks() const { return std::max(1, lanesArea().getHeight() / laneH()); }
+int ProjectView::contentHeight() const {
+    int h = 0;
+    if (item && item->rpp) for (int t = 0; t < (int)item->rpp->tracks.size(); ++t) h += heightOf(t);
+    return h;
+}
+// a track's lane (empty when hidden); it may reach out of the view when scrolled, the drawing is clipped to it
 juce::Rectangle<int> ProjectView::laneRect(int t) const {
-    const int k = t - scrollTracks;
-    if (k < 0 || k >= visibleTracks()) return {};
+    const int h = heightOf(t);
+    if (h <= 0) return {};
     const auto la = lanesArea();
-    return { la.getX(), la.getY() + k * laneH(), la.getWidth(), laneH() };
+    int y = la.getY() - scrollY;
+    for (int k = 0; k < t; ++k) y += heightOf(k);
+    const juce::Rectangle<int> r(la.getX(), y, la.getWidth() - (vbar.isVisible() ? vbar.getWidth() : 0), h);
+    return r.intersects(la) ? r : juce::Rectangle<int>();
 }
+int ProjectView::trackAt(int y) const {
+    if (!item || !item->rpp) return -1;
+    for (int t = 0; t < (int)item->rpp->tracks.size(); ++t) {
+        const auto r = laneRect(t);
+        if (!r.isEmpty() && y >= r.getY() && y < r.getBottom()) return t;
+    }
+    return -1;
+}
+void ProjectView::zoomTracks(int steps) {
+    // steps of a quarter; the track under the middle of the view stays where it is
+    const auto la = lanesArea();
+    const double before = (double)(scrollY + la.getHeight() / 2) / std::max(1, contentHeight());
+    for (int i = 0; i < std::abs(steps); ++i) trackScale = steps > 0 ? trackScale * 1.25 : trackScale / 1.25;
+    trackScale = juce::jlimit(0.25, 8.0, trackScale);
+    scrollY = (int)std::lround(before * contentHeight()) - la.getHeight() / 2;
+    updateScrollBar();
+    repaint();
+}
+void ProjectView::updateScrollBar() {
+    const auto la = lanesArea();
+    const int total = contentHeight();
+    scrollY = juce::jlimit(0, std::max(0, total - la.getHeight()), scrollY);
+    vbar.setBounds(la.getRight() - 10, la.getY(), 10, la.getHeight());
+    vbar.setRangeLimits(0.0, (double)std::max(total, la.getHeight()), juce::dontSendNotification);
+    vbar.setCurrentRange((double)scrollY, (double)la.getHeight(), juce::dontSendNotification);
+    vbar.setVisible(total > la.getHeight());
+}
+void ProjectView::scrollBarMoved(juce::ScrollBar*, double start) { scrollY = (int)std::lround(start); repaint(); }
 juce::Rectangle<int> ProjectView::headerRect(int t) const {
     const auto ax = getTimeAxis ? getTimeAxis() : juce::Range<float>(160.0f, (float)getWidth());
     const auto l = laneRect(t);
@@ -247,6 +360,15 @@ void ProjectView::resized() {
     const int pw = juce::GlyphArrangement::getStringWidthInt(uiFont(12.0f), panAll.getButtonText()) + 20;
     const int vw = juce::GlyphArrangement::getStringWidthInt(uiFont(12.0f), volAll.getButtonText()) + 20;
     panAll.setBounds(st.removeFromRight(pw)); volAll.setBounds(st.removeFromRight(vw));
+    st.removeFromRight(10);
+    tallerBtn.setBounds(st.removeFromRight(30)); flatterBtn.setBounds(st.removeFromRight(30));
+    st.removeFromRight(10);
+    const juce::String mt = TF("Media {1} of {2} found - find ...", mediaFound, mediaWanted);
+    mediaBtn.setButtonText(mt);
+    const int mw = juce::GlyphArrangement::getStringWidthInt(uiFont(12.0f), mt) + 22;
+    mediaBtn.setVisible(item && item->rpp && mediaWanted > 0 && mediaFound < mediaWanted && st.getWidth() > mw + 260);
+    mediaBtn.setBounds(st.removeFromRight(mw));
+    updateScrollBar();
 }
 
 // ---- drawing ----
@@ -296,24 +418,46 @@ void ProjectView::drawItem(juce::Graphics& g, const RppTrack& tr, const RppItem&
     if (clip.isEmpty()) return;
     juce::Graphics::ScopedSaveState ss(g);
     g.reduceClipRegion(clip.getSmallestIntegerContainer());
-    // the body: its colour, lit when it plays now, faint when muted
-    g.setColour(base.withAlpha(dim ? 0.18f : playing ? 0.62f : 0.40f));
+    // the body: solid in its colour as in REAPER, a little brighter when it plays now, faint when muted
+    const juce::Colour body = dim ? base.withMultipliedSaturation(0.3f).withAlpha(0.35f) : playing ? base.brighter(0.18f) : base;
+    g.setColour(body);
     g.fillRoundedRectangle(r, 3.0f);
-    // the waveform (when the media file is there), with the gain and the fades
-    if (const auto* pk = peaksFor(it.sourceFile); pk && !pk->empty() && r.getHeight() > 14.0f) {
-        const float mid = r.getCentreY(), half = r.getHeight() * 0.42f;
-        g.setColour(p.viewerText.withAlpha(dim ? 0.25f : 0.62f));
-        for (float x = clip.getX(); x < clip.getRight(); x += 1.0f) {
-            const double local = fileOfX(x) + off - it.position;
-            if (local < 0 || local > it.length) continue;
-            const double src = it.sourceOffset + local * it.playRate;
-            const auto idx = (size_t)std::max(0.0, src * Peaks::rate);
-            if (idx >= pk->size()) continue;
-            double a = (*pk)[idx] * std::abs(it.gain);
-            if (it.fadeIn.length > 0 && local < it.fadeIn.length) a *= rppFadeGain(it.fadeIn, local / it.fadeIn.length);
-            if (it.fadeOut.length > 0 && local > it.length - it.fadeOut.length) a *= rppFadeGain(it.fadeOut, (it.length - local) / it.fadeOut.length);
-            const float hgt = (float)std::min(1.0, a) * half;
-            g.fillRect(x, mid - hgt, 1.0f, std::max(1.0f, hgt * 2.0f));
+    g.setColour(juce::Colours::black.withAlpha(0.35f));
+    g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 1.0f);
+    // the waveform (when the media file is there), with the gain and the fades; dark on light items, light on dark
+    const juce::Colour waveC = base.getPerceivedBrightness() > 0.55f ? juce::Colours::black.withAlpha(0.72f) : juce::Colours::white.withAlpha(0.82f);
+    if (const auto* pk = peaksFor(it.sourceFile); pk && !pk->mix.empty() && r.getHeight() > 10.0f) {
+        // the channels the item plays, each in its own lane as in REAPER (stereo: L above R);
+        // on tall tracks under a strip for the name, so the name stays readable
+        const auto wr = r.getHeight() >= 40.0f ? r.withTrimmedTop(15.0f) : r;
+        const auto lanes = itemChannels(*pk, it.chanMode);
+        const int n = (int)lanes.size();
+        // one lane per channel, as in REAPER (only when a lane would be under 2 px: one lane for all)
+        const bool split = n > 1 && wr.getHeight() / (float)n >= 2.0f;
+        const int shownLanes = split ? n : 1;
+        const float laneHgt = wr.getHeight() / (float)shownLanes;
+        g.setColour(dim ? waveC.withMultipliedAlpha(0.4f) : waveC);
+        for (int l = 0; l < shownLanes; ++l) {
+            const float mid = wr.getY() + laneHgt * ((float)l + 0.5f), half = laneHgt * 0.45f;
+            for (float x = clip.getX(); x < clip.getRight(); x += 1.0f) {
+                const double local = fileOfX(x) + off - it.position;
+                if (local < 0 || local > it.length) continue;
+                const double src = it.sourceOffset + local * it.playRate;
+                const auto idx = (size_t)std::max(0.0, src * Peaks::rate);
+                float pkv = 0.0f;
+                if (split) { if (idx < lanes[(size_t)l]->size()) pkv = (*lanes[(size_t)l])[idx]; else continue; }
+                else { bool any = false; for (auto* ln : lanes) if (idx < ln->size()) { pkv = std::max(pkv, (*ln)[idx]); any = true; } if (!any) continue; }
+                double a = pkv * std::abs(it.gain);
+                if (it.fadeIn.length > 0 && local < it.fadeIn.length) a *= rppFadeGain(it.fadeIn, local / it.fadeIn.length);
+                if (it.fadeOut.length > 0 && local > it.length - it.fadeOut.length) a *= rppFadeGain(it.fadeOut, (it.length - local) / it.fadeOut.length);
+                const float hgt = (float)std::min(1.0, a) * half;
+                g.fillRect(x, mid - hgt, 1.0f, std::max(1.0f, hgt * 2.0f));
+            }
+            if (l > 0) {   // a thin line between the channels
+                g.setColour(juce::Colours::black.withAlpha(0.25f));
+                g.fillRect(wr.getX() + 1.0f, wr.getY() + laneHgt * (float)l, wr.getWidth() - 2.0f, 1.0f);
+                g.setColour(dim ? waveC.withMultipliedAlpha(0.4f) : waveC);
+            }
         }
     }
     // fades: the part above the curve darker, the curve as a line (two overlapping items show their crossfade)
@@ -386,8 +530,14 @@ void ProjectView::paint(juce::Graphics& g) {
         if (juce::GlyphArrangement::getStringWidthInt(uiFont(11.5f), cnt) + 10 <= h.getWidth())
             g.drawText(cnt, h.withTrimmedLeft(10), juce::Justification::centredLeft, false);
     }
-    const int visible = visibleTracks();
-    scrollTracks = juce::jlimit(0, std::max(0, (int)pr.tracks.size() - visible), scrollTracks);
+    updateScrollBar();
+    // the tracks in view, and those REAPER hides (hidden or in a collapsed folder): counted, so nothing goes unnoticed
+    int firstShown = -1, lastShown = -1, shownCount = 0, hiddenCount = 0;
+    for (int t = 0; t < (int)pr.tracks.size(); ++t) {
+        if (pr.tracks[(size_t)t].hidden) { ++hiddenCount; continue; }
+        ++shownCount;
+        if (!laneRect(t).isEmpty()) { if (firstShown < 0) firstShown = shownCount; lastShown = shownCount; }
+    }
     // status: project timecode, the offset, the items playing now; how far down when there are more tracks
     juce::StringArray now;
     for (const auto& tr : pr.tracks)
@@ -395,9 +545,10 @@ void ProjectView::paint(juce::Graphics& g) {
             if (!it.muted && !tr.muted && proj >= it.position && proj < it.position + it.length) now.addIfNotAlreadyThere(juce::String::fromUTF8(it.name.c_str()));
     {
         auto st = getLocalBounds().withTrimmedTop(kHeader).removeFromTop(kStatus).reduced(12, 0);
-        st.setRight(volAll.getX() - 10);
-        if ((int)pr.tracks.size() > visible) {
-            const juce::String note = TF("tracks {1}-{2} of {3} · scroll", scrollTracks + 1, std::min((int)pr.tracks.size(), scrollTracks + visible), (int)pr.tracks.size());
+        st.setRight(std::min(volAll.getX(), flatterBtn.getX()) - 10);   // left of the zoom buttons
+        if (vbar.isVisible() || hiddenCount > 0) {
+            juce::String note = vbar.isVisible() ? TF("tracks {1}-{2} of {3} · scroll", firstShown, lastShown, shownCount) : juce::String();
+            if (hiddenCount > 0) note << (note.isEmpty() ? "" : " · "_u) << TF("{1} hidden in REAPER", hiddenCount);
             g.setFont(uiFont(10.5f)); g.setColour(p.viewerText.withAlpha(0.6f));
             const int nw = juce::GlyphArrangement::getStringWidthInt(uiFont(10.5f), note) + 8;
             g.drawText(note, st.removeFromRight(nw), juce::Justification::centredRight, false);
@@ -427,10 +578,11 @@ void ProjectView::paint(juce::Graphics& g) {
             g.fillRect(juce::Rectangle<float>(std::max(x, ax.getStart()), (float)la.getY(), std::min(x2, ax.getEnd()) - std::max(x, ax.getStart()), (float)la.getHeight()));
         } else if (x >= ax.getStart() && x <= ax.getEnd()) { g.setColour(p.coral.withAlpha(0.7f)); g.fillRect(x, (float)la.getY(), 1.0f, (float)la.getHeight()); }
     }
-    for (int k = 0; k < visible && scrollTracks + k < (int)pr.tracks.size(); ++k) {
-        const int ti = scrollTracks + k;
+    for (int ti = 0; ti < (int)pr.tracks.size(); ++ti) {
         const auto& tr = pr.tracks[(size_t)ti];
         const auto lane = laneRect(ti);
+        if (lane.isEmpty()) continue;   // hidden in REAPER, or scrolled away
+        if (rppColourToRgb(tr.colour) >= 0) { g.setColour(rppColour(tr.colour, p.viewer).withAlpha(0.07f)); g.fillRect(lane); }   // REAPER tints the lane
         if (ti == selTrack) { g.setColour(p.accent.withAlpha(0.07f)); g.fillRect(lane); }
         g.setColour(p.viewerLine.withAlpha(0.6f)); g.fillRect(lane.getX() + 6, lane.getBottom() - 1, lane.getWidth() - 12, 1);
         // items (later ones on top, so a crossfade shows both curves)
@@ -517,6 +669,7 @@ juce::String ProjectView::itemHint(const RppTrack&, const RppItem& it) const {
         juce::StringArray fx; for (auto& f : it.takeFx) fx.add(juce::String::fromUTF8(f.c_str()));
         h << " · "_u << TF("take FX: {1}", fx.joinIntoString(", "));
     }
+    if (const auto ct = channelText(peaksFor(it.sourceFile), it.chanMode); ct.isNotEmpty()) h << " · "_u << ct;
     if (!it.sourceFile.empty()) h << " · "_u << juce::String::fromUTF8(lowerName(it.sourceFile).c_str()) << (peaksFor(it.sourceFile) ? juce::String() : " (" + T("file not found") + ")");
     return h;
 }
@@ -527,7 +680,7 @@ void ProjectView::mouseDown(const juce::MouseEvent& e) {
     const auto la = lanesArea();
     if (!la.contains(e.getPosition())) return;
     const auto ax = getTimeAxis ? getTimeAxis() : juce::Range<float>(160.0f, (float)la.getRight());
-    const int ti = scrollTracks + (e.y - la.getY()) / laneH();
+    const int ti = trackAt(e.y);
     if (e.x < ax.getStart()) {   // the track header: V / P buttons, else select the track
         if (ti < 0 || ti >= (int)pr.tracks.size()) return;
         for (bool pan : { false, true })
@@ -551,7 +704,7 @@ void ProjectView::mouseMove(const juce::MouseEvent& e) {
     if (item && item->rpp && lanesArea().contains(e.getPosition())) {
         const auto& pr = *item->rpp;
         const auto ax = getTimeAxis ? getTimeAxis() : juce::Range<float>(160.0f, (float)getWidth());
-        const int ti = scrollTracks + (e.y - lanesArea().getY()) / laneH();
+        const int ti = trackAt(e.y);
         if (ti >= 0 && ti < (int)pr.tracks.size()) {
             const auto& tr = pr.tracks[(size_t)ti];
             if (e.x < ax.getStart()) hint = trackHint(tr);
@@ -565,9 +718,21 @@ void ProjectView::mouseMove(const juce::MouseEvent& e) {
     }
     getProperties().set("hint", hint);
 }
-void ProjectView::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) {
+void ProjectView::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
     if (!item || !item->rpp) return;
-    scrollTracks -= (int)std::round(w.deltaY * 8.0f);
+    if (e.mods.isAltDown()) { zoomTracks(w.deltaY > 0 ? 1 : w.deltaY < 0 ? -1 : 0); return; }   // Alt: the track height
+    scrollY -= (int)std::round(w.deltaY * 160.0f);   // pixel by pixel, as in REAPER
+    updateScrollBar();
+    repaint();
+}
+
+void ProjectView::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (!item || !item->rpp) return;
+    const auto ax = getTimeAxis ? getTimeAxis() : juce::Range<float>(160.0f, (float)getWidth());
+    const int ti = trackAt(e.y);
+    if (ti < 0 || e.x >= ax.getStart()) return;
+    if (tall.count(ti)) tall.erase(ti); else tall.insert(ti);   // that track three times as high, or back
+    updateScrollBar();
     repaint();
 }
 

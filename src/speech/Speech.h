@@ -40,6 +40,10 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
 // The sentences come back with Verdict::Unclear; the language model helper (mark-sense) judges them.
 SenseResult transcribeSentences(const Audio& a, const std::string& vadPath, const std::string& whisperPath,
                                 const SpeechProgress& progress = {}, const std::atomic<bool>* cancel = nullptr);
+// Dictation: what was said into the microphone, as text (Whisper small, the language given: "de" / "en"; empty:
+// Whisper guesses). mono at fs; error says why when it could not run.
+std::string dictate(const std::vector<float>& mono, double fs, const std::string& whisperPath, const std::string& language,
+                    std::string& error);
 // the language model for the sense check (downloaded on demand, like the speech models)
 const SpeechModelInfo& senseLanguageModel();
 

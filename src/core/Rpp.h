@@ -25,6 +25,9 @@ struct RppItem {
     std::string sourceFile;                // the active take's source, as written in the project (student's path)
     double sourceOffset = 0.0, playRate = 1.0;
     double gain = 1.0;                     // item volume x take volume (linear); < 0: polarity inverted
+    // the active take's channel mode (CHANMODE): 0 as the file is, 1 stereo reversed, 2 mono downmix,
+    // 3 mono left, 4 mono right, 5.. mono of channel (mode - 2); higher modes (stereo pairs) are shown as the file is
+    int chanMode = 0;
     bool muted = false;
     uint32_t colour = 0;                   // 0xRRGGBB + 0x1000000 when set
     RppFade fadeIn, fadeOut;
@@ -35,6 +38,9 @@ struct RppItem {
 struct RppTrack {
     std::string name;
     int depth = 0;                         // folder depth (0 = top level)
+    int height = 0;                        // the height in REAPER's arrange view (TRACKHEIGHT, px; 0: REAPER's default)
+    bool folder = false, folderCollapsed = false;   // a folder; its children hidden in the arrange view (BUSCOMP x 2)
+    bool hidden = false;                   // not shown in REAPER's arrange view (hidden there, or in a collapsed folder)
     bool muted = false, soloed = false;
     double volume = 1.0, pan = 0.0;        // fader (linear), pan -1 (L) .. +1 (R)
     uint32_t colour = 0;                   // 0xRRGGBB + 0x1000000 when set
@@ -61,6 +67,17 @@ struct RppProject {
     double end() const;                    // the last item's end
     int itemCount() const;
 };
+
+// The project against its render: what in the project is not in the rendered file. renderStart / renderLength in
+// project seconds (the file's first sample and its length).
+//   "after"  items that start after the end of the file      "before" items that end before the file starts
+//   "muted"  items on muted tracks, and muted items           "solo"   tracks soloed: only they were rendered
+// one note per item (solo: per soloed track), in project order
+struct RppRenderNote {
+    std::string kind, track, item;
+    double position = 0.0;                 // project seconds (solo: 0)
+};
+std::vector<RppRenderNote> rppRenderNotes(const RppProject& p, double renderStart, double renderLength);
 
 // false: not a REAPER project (error says why)
 bool parseRpp(const std::string& text, RppProject& out, std::string& error);

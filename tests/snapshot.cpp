@@ -4,6 +4,8 @@
 #include "../src/app/SheetEditor.h"
 #include "../src/app/Export.h"
 #include "../src/app/Feedback.h"
+#include "../src/app/History.h"
+#include "../src/app/Recorder.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <random>
 #include <cstdlib>
@@ -239,6 +241,22 @@ int main(int argc, char** argv) {
         }
         for (int i = 0; i < mc.library().size(); ++i)
             if (mc.library().at(i).file.getFileName().startsWith("Bauer")) { auto& b = mc.library().at(i); b.reviewed = true; b.input.points = { -1, 27, 26 }; b.comment = "Sehr sauber gemischt, gut gemacht."; mc.library().reviewChanged(b); }
+        // an earlier exercise of Huber (the history box at the top of the grading) and a voice note at her second marker
+        for (int i = 0; i < mc.library().size(); ++i)
+            if (mc.library().at(i).file.getFileName().startsWith("Huber")) {
+                auto& h = mc.library().at(i);
+                HistoryEntry e; e.exercise = "Sound for Animation-Ex 2"; e.date = "12.11.2026"; e.qc = "Freigegeben mit Anmerkungen"; e.result = "3 von 5"; e.percent = 60.0;
+                e.issues.add("Lautheit (integriert)"); e.issues.add("True Peak");
+                recordHistory(h, e);
+                if (h.markers.size() > 1) {
+                    const juce::File nf = mc.library().voiceNoteFile(h, h.markers[1].id);
+                    std::vector<float> tone(24000);
+                    for (size_t k = 0; k < tone.size(); ++k) tone[k] = 0.2f * (float)std::sin(k * 0.05);
+                    writeVoiceWav(nf, tone, 24000.0);
+                    h.markers[1].voiceNote = nf.getFullPathName().toStdString();
+                    mc.library().reviewChanged(h);
+                }
+            }
         mc.refreshAllForTests();
         mc.showSideTab(1);
         shot(mc, out, "10_grade_dark");
@@ -258,6 +276,7 @@ int main(int argc, char** argv) {
             const char* colours[] = { "16777471", "16809984", "33521664", "16744576", "26214655" };
             for (int k = 0; k < 5; ++k) {
                 t << "  <TRACK\n    NAME " << names[k] << "\n    PEAKCOL " << colours[k] << "\n";
+                if (k == 0) t << "    TRACKHEIGHT 90 0 0 0 0 0 0\n";   // dialogue taller, as set in REAPER
                 if (k == 0) t << "    <FXCHAIN\n      BYPASS 0 0 0\n      <VST \"VST: ReaEQ (Cockos)\" reaeq 0\n      >\n      BYPASS 0 0 0\n      <VST \"VST: ReaComp (Cockos)\" reacomp 0\n      >\n    >\n";
                 if (k == 3) t << "    MUTESOLO 0 0 0\n    <VOLENV2\n      ACT 1 -1\n      VIS 1 1 1\n      PT 0 1 0\n      PT 8 1 0\n      PT 11 0.25 0\n      PT 20 0.25 0\n      PT 24 1 0\n    >\n";
                 if (k == 4) t << "    <PANENV2\n      ACT 1 -1\n      PT 0 0 0\n      PT 15 0.8 2\n      PT 30 -0.8 0\n    >\n";
@@ -268,6 +287,8 @@ int main(int argc, char** argv) {
                     t << "      FADEIN 1 " << (k == 2 && n > 0 ? "2" : "0.3") << " 0 1 0 0 0\n      FADEOUT 1 " << (k == 2 ? "2" : "0.5") << " 0 1 0 0 0\n";
                     t << "      VOLPAN " << (k == 1 && n == 1 ? "0.5" : k == 0 && n == 2 ? "1.41" : "1") << " 0 " << (k == 4 && n == 3 ? "-1" : "1") << " -1\n";
                     t << "      NAME \"" << names[k] << "_" << (n + 1) << "\"\n";
+                    if (k == 0) t << "      CHANMODE 2\n";   // dialogue: mono downmix (one lane), the rest stereo (two lanes)
+                    t << "      <SOURCE WAVE\n        FILE \"" << wav.getFileName() << "\"\n      >\n";   // the audio next to the project: the waveform in the item
                     if (k == 1 && n == 0) t << "      <TAKEFX\n        <VST \"VST3: Pro-Q 3 (FabFilter)\" x\n        >\n      >\n";
                     t << "    >\n";
                 }
@@ -288,6 +309,10 @@ int main(int argc, char** argv) {
                 std::printf("ignored: %d, left: %d\n", (int)it->ignoredList.size(), (int)it->checks.size());
             }
             shot(mc, out, "26_reaper_project_dark");
+            // vertical zoom: tall tracks show the waveforms and envelopes in detail
+            mc.trackZoomForTests(4);
+            shot(mc, out, "26_reaper_project_tall");
+            mc.trackZoomForTests(-4);
             mc.setThemeMode(ThemeMode::Light);
             shot(mc, out, "26_reaper_project_light");
             mc.setThemeMode(ThemeMode::Dark);
@@ -783,6 +808,17 @@ int main(int argc, char** argv) {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
         std::printf("finish: list %d -> %d, temporary files %s\n", before, mc.library().size(), tmp.exists() ? "STILL THERE (FAIL)" : "deleted");
         if (tmp.exists() || mc.library().size() != 0) return 1;
+        // Start: the quick selection with the standard "None" (the loudness is not evaluated)
+        {
+            auto ps = mc.library().presets();
+            const int q = mc.library().quickIndex();
+            for (const char* id : { "lufs", "lra", "stmax" }) ps[(size_t)q].disabledChecks.push_back(id);
+            mc.library().setPresets(ps, q);
+            mc.library().setPreset(mc.library().quickIndex());
+            mc.refreshAllForTests();
+            mc.showPage(MainComponent::Page::Start);
+            shot(mc, out, "32_start_none");
+        }
     }
     }
     return 0;

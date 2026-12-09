@@ -16,6 +16,7 @@
 #include "Viewer.h"
 #include "ProjectView.h"
 #include "QuickSetup.h"
+#include "Recorder.h"
 
 namespace mark {
 
@@ -71,6 +72,40 @@ private:
     std::vector<Item*> selectedItems();
     void fileMenu(int row);
     void stepFile(int dir);
+    // L: the problem spots one after the other, 2 s before each marker to 3 s after it (a region: to its end + 1 s);
+    // the markers the list shows (its filter), ignored ones left out; L again, Space or Esc: stop
+    void startTour();
+    void stopTour(bool stopPlayer);
+    void tourStep();
+    struct TourSpot { double from, to; int markerId; juce::String text; };
+    std::vector<TourSpot> tour;
+    int tourAt = -1;
+    // the microphone: N records a voice note at the selected marker (or a new one at the playhead), D dictates the
+    // feedback text (Whisper writes it down); the same key again stops
+    void toggleVoiceNote();
+    void toggleDictation();
+    void playVoiceNote();                     // Shift N: the selected marker's voice note
+    std::unique_ptr<juce::AudioDeviceManager> noteDm;
+    juce::SoundPlayer notePlayer;
+    void finishRecording();
+    Recorder rec;
+    enum class RecMode { None, Note, Dictate } recMode = RecMode::None;
+    int noteMarker = -1;
+    juce::File noteItemFile;                  // the file the note belongs to (the selection may change meanwhile)
+    bool dictating = false;                   // Whisper is writing the dictation down
+    void nextToReview();                      // Shift Down / Return in the points: the next file not reviewed yet
+    void commentForAll(const std::string& checkId);   // right-click on a finding
+    // A: the submission and the preset's reference mix at the same place, the reference brought to the submission's
+    // loudness (integrated); Shift A: choose another reference. Kept per preset in the settings
+    void toggleReference();
+    void chooseReference();
+    void loadReference(const juce::File& f);
+    void referenceOff();
+    std::shared_ptr<const Audio> refAudio;    // the reference as decoded (unchanged)
+    juce::File refFile;
+    double refLufs = -1e9;
+    bool refLoading = false, abRef = false;   // abRef: the player plays the reference now
+    void flashVerdict();                      // the QC choice for a moment in the footer
     // the gaps between the columns are handles: drag them to make the file list or the findings wider
     struct Divider : juce::Component {
         std::function<void(int)> onDrag;   // total x movement since the drag started
@@ -218,6 +253,7 @@ public:
     void setFocus(bool on);   // Ctrl 0: only the waveform, the markers and the findings / grading
     // the panels (0 files, 1 meters, 2 waveform, 3 REAPER project, 4 markers, 5 findings): fold / zoom, for the tests
     void foldForTests(int id) { toggleCollapsed(id); }
+    void trackZoomForTests(int steps) { project.zoomTracks(steps); resized(); }   // REAPER view: vertical zoom
     void zoomForTests(int id) { toggleZoom(id); }
 private:
     FeedbackInfo feedbackInfo() const;
@@ -234,7 +270,7 @@ private:
     juce::TextButton focusBtn { T("Focus") };
     juce::TextButton help { "?" };
     juce::TextButton prevFile, prev { T("Prev") }, playBtn { T("Play") }, next { T("Next") }, nextFile;
-    juce::TextButton zoomOut { T("-") }, zoomIn { T("+") }, addMarker { T("Marker") }, ignore { T("Ignore") };
+    juce::TextButton zoomOut { T("-") }, zoomIn { T("+") }, addMarker { T("Marker") }, ignore { T("Ignore") }, tourBtn { T("Listen to spots") };
     juce::TextButton chooseBtn { T("Choose files ...") }, exportBtn { T("Export REAPER markers ...") }, reportBtn { T("Export report ...") }, copyBtn { T("Copy findings") };
     juce::TextButton moodleBtn { T("Export for Moodle ...") }, sheetsBtn { T("Feedback sheets ...") }, qcListBtn { T("Export QC list ...") };
     juce::TextButton modeTeach { T("Teaching") }, modeStudio { T("Studio QC") };

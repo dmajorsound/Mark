@@ -354,6 +354,40 @@ SenseResult transcribeSentences(const Audio& a, const std::string& vadPath, cons
     return res;
 }
 
+std::string dictate(const std::vector<float>& mono, double fs, const std::string& whisperPath, const std::string& language,
+                    std::string& error) {
+    if (mono.empty() || fs <= 0) { error = N("Nothing was recorded."); return {}; }
+    whisper_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
+    whisper_context_params wcp = whisper_context_default_params();
+    wcp.use_gpu = true;
+    whisper_context* wctx = whisper_init_from_file_with_params(whisperPath.c_str(), wcp);
+    if (!wctx) { error = N("The speech recognition model (Whisper) could not be loaded."); return {}; }
+    auto x = resample(mono.data(), mono.size(), fs, 16000.0);
+    if (x.size() < 16000) x.resize(16000, 0.0f);   // Whisper wants at least a second
+    whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
+    wp.n_threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
+    wp.language = language.empty() ? "auto" : language.c_str();
+    wp.translate = false;
+    wp.no_context = true;
+    wp.print_progress = wp.print_realtime = wp.print_timestamps = wp.print_special = false;
+    wp.suppress_blank = true;
+    wp.suppress_nst = true;
+    wp.temperature = 0.0f;
+    std::string out;
+    if (whisper_full(wctx, wp, x.data(), (int)x.size()) == 0) {
+        for (int i = 0; i < whisper_full_n_segments(wctx); ++i) {
+            std::string st = whisper_full_get_segment_text(wctx, i);
+            if (isWhisperFiller(st)) continue;
+            while (!st.empty() && st.front() == ' ') st.erase(st.begin());
+            if (st.empty()) continue;
+            if (!out.empty()) out += ' ';
+            out += st;
+        }
+    } else error = N("The speech recognition failed.");
+    whisper_free(wctx);
+    return out;
+}
+
 #else   // ---- no speech libraries in this build ----
 
 bool speechAvailable() { return false; }
@@ -362,6 +396,9 @@ MeResult runMeCheck(const Audio&, const SpeechModelPaths&, const SpeechProgress&
 }
 SenseResult transcribeSentences(const Audio&, const std::string&, const std::string&, const SpeechProgress&, const std::atomic<bool>*) {
     SenseResult r; r.error = N("This build of MARK has no speech recognition."); return r;
+}
+std::string dictate(const std::vector<float>&, double, const std::string&, const std::string&, std::string& error) {
+    error = N("This build of MARK has no speech recognition."); return {};
 }
 
 #endif

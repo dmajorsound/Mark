@@ -37,6 +37,12 @@ public:
     std::function<juce::String()> feedbackLanguage;
     SpellEditor& commentEditor() { return content.comment; }
     std::function<void()> onEditPhrases;          // "Edit the phrases ..." in the phrases menu: Settings > Texts
+    // keyboard grading: Option 1 / 2 / 3 the QC verdict (again: back to MARK's suggestion); a digit starts the points
+    void setVerdict(int i);
+    bool startPoints(juce::juce_wchar digit);   // false when nothing can be typed (not ready, studio)
+    std::function<void()> onDictate;              // the Dictate button (same as D)
+    void setDictating(bool on) { content.dictateBtn.setToggleState(on, juce::dontSendNotification); }
+    std::function<void()> onPointsDone;           // Return in a points field: on to the next file to review
 
 private:
     struct Content : juce::Component {
@@ -44,6 +50,7 @@ private:
         void paint(juce::Graphics&) override;
         void resized() override;
         int preferredHeight(int width) const;
+        int historyHeight() const { return 8 + 6 + 16 + 6 + 15 * 3 * (history.isEmpty() ? 0 : 1 + history.containsChar('\n')); }   // up to three lines per exercise
         GradePanel& owner;
         juce::TextButton qcButtons[3];
         juce::OwnedArray<juce::TextEditor> points;    // Grade mode: points per criterion
@@ -54,7 +61,10 @@ private:
         SpellEditor comment;
         juce::TextButton fixTypos { T("Fix typos") };   // autocorrect the feedback text (Cmd+Z takes it back)
         juce::TextButton phrasesBtn { T("Phrases") };   // ready sentences per criterion (Settings > Texts)
+        juce::TextButton dictateBtn { T("Dictate") };   // speak the feedback, Whisper writes it down (D)
         juce::String fixNote;                        // "4 corrections" for a moment
+        juce::String history;                         // "Last time (Ex 2, 12.11.): ...", empty: none
+        juce::Rectangle<int> historyBox;
         juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel, totalRow;
         std::vector<juce::Rectangle<int>> critRows;
     };

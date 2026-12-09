@@ -94,6 +94,7 @@ namespace {
 struct Take {
     std::string name, file;
     double vol = 1.0, soffs = 0.0, rate = 1.0;
+    int chanMode = 0;
     bool sel = false;
     std::vector<std::string> fx;
     RppEnvelope volEnv, panEnv;
@@ -115,7 +116,7 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
     bool nextFxBypassed = false;
 
     auto inBlock = [&](const char* tag) { return std::find(stack.begin(), stack.end(), tag) != stack.end(); };
-    auto isEnv = [](const std::string& s) { return s == "VOLENV2" || s == "PANENV2" || s == "VOLENV" || s == "PANENV"; };
+    auto isEnv = [](const std::string& s) { return s == "VOLENV2" || s == "PANENV2" || s == "VOLENV" || s == "PANENV" || s == "VOLENV3"; };
 
     while (std::getline(in, line)) {
         const auto t = tokens(line);
@@ -130,8 +131,16 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
             const std::string parent = stack.empty() ? std::string() : stack.back();
             if (tag == "TRACK" && stack.size() == 1) { out.tracks.push_back({}); depth = nextDepth; out.tracks.back().depth = depth; }
             else if (tag == "ITEM" && !out.tracks.empty()) { item = RppItem(); takes.assign(1, Take()); itemVol = 1.0; }
-            else if (parent == "TRACK" && (tag == "VOLENV2" || tag == "PANENV2") && !out.tracks.empty())
+            else if (parent == "TRACK" && (tag == "VOLENV2" || tag == "PANENV2") && !out.tracks.empty()) {
                 env = tag == "VOLENV2" ? &out.tracks.back().volEnv : &out.tracks.back().panEnv;
+                *env = RppEnvelope();   // the main envelope replaces a pre-FX / trim one read before it
+            }
+            // the pre-FX volume / pan (VOLENV / PANENV) and the trim (VOLENV3): used when the track has no
+            // VOLENV2 / PANENV2 points (they come after it in the file, so they fill only an empty envelope)
+            else if (parent == "TRACK" && (tag == "VOLENV" || tag == "VOLENV3" || tag == "PANENV") && !out.tracks.empty()) {
+                auto& target = tag == "PANENV" ? out.tracks.back().panEnv : out.tracks.back().volEnv;
+                if (target.points.empty()) { target = RppEnvelope(); env = &target; }
+            }
             else if (parent == "ITEM" && (tag == "VOLENV" || tag == "PANENV") && !takes.empty())
                 env = tag == "VOLENV" ? &takes.back().volEnv : &takes.back().panEnv;
             else if (parent == "FXCHAIN" && !out.tracks.empty() && !inBlock("ITEM")) {   // a track FX
@@ -153,6 +162,7 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
                 item.name = tk.name.empty() ? fileNameOf(tk.file) : tk.name;
                 item.sourceFile = tk.file;
                 item.sourceOffset = tk.soffs; item.playRate = tk.rate > 0 ? tk.rate : 1.0;
+                item.chanMode = tk.chanMode;
                 item.gain = itemVol * tk.vol;
                 item.takeFx = tk.fx;
                 item.volEnv = tk.volEnv; item.panEnv = tk.panEnv;
@@ -194,9 +204,12 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
             else if (k == "PEAKCOL") tr.colour = (uint32_t)std::strtoul(t.size() > 1 ? t[1].c_str() : "0", nullptr, 10);
             else if (k == "MUTESOLO") { tr.muted = num(t, 1) != 0.0; tr.soloed = num(t, 2) != 0.0; }
             else if (k == "VOLPAN") { tr.volume = num(t, 1, 1.0); tr.pan = num(t, 2); }
+            else if (k == "TRACKHEIGHT") tr.height = std::max(0, (int)num(t, 1));
+            else if (k == "BUSCOMP") tr.folderCollapsed = (int)num(t, 2) == 2;   // the arrange view: 0 normal, 1 small, 2 collapsed
+            else if (k == "SHOWINMIX") { if (t.size() > 4 && num(t, 4, 1.0) == 0.0) tr.hidden = true; }   // the 4th value: shown in the arrange view
             else if (k == "ISBUS") {   // 1 n: a folder starts here; 2 -n: this track closes n folders
                 const int a = (int)num(t, 1), b = (int)num(t, 2);
-                if (a == 1) nextDepth = depth + 1;
+                if (a == 1) { nextDepth = depth + 1; tr.folder = true; }
                 else if (a == 2) nextDepth = std::max(0, depth + b);
                 else nextDepth = depth;
             }
@@ -220,6 +233,7 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
             else if (k == "NAME") tk.name = t.size() > 1 ? t[1] : std::string();
             else if (k == "SOFFS") tk.soffs = num(t, 1);
             else if (k == "PLAYRATE") tk.rate = num(t, 1, 1.0);
+            else if (k == "CHANMODE") tk.chanMode = (int)num(t, 1);
             else if (k == "VOLPAN") {
                 // the first take's line also carries the item's volume: item vol, pan, take vol
                 if (takes.size() == 1) { itemVol = num(t, 1, 1.0); tk.vol = num(t, 3, 1.0); }
@@ -230,6 +244,12 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
         }
     }
     if (!isProject) { error = "not a REAPER project"; return false; }   // i18n: no
+    // the children of a collapsed folder are not shown in the arrange view
+    for (size_t i = 0, hideBelow = SIZE_MAX; i < out.tracks.size(); ++i) {
+        auto& tr = out.tracks[i];
+        if (hideBelow != SIZE_MAX && (size_t)tr.depth > hideBelow) { tr.hidden = true; continue; }
+        hideBelow = tr.folder && tr.folderCollapsed ? (size_t)tr.depth : SIZE_MAX;
+    }
     // where the render starts: the render bounds of the project
     switch (renderMode) {
         case 0: out.renderStart = renderCustomStart; out.renderSource = "custom range"; break;   // i18n: no
@@ -243,6 +263,25 @@ bool parseRpp(const std::string& text, RppProject& out, std::string& error) {
     }
     out.rendersRegions = renderMode == 3 || renderMode == 5;
     return true;
+}
+
+std::vector<RppRenderNote> rppRenderNotes(const RppProject& p, double renderStart, double renderLength) {
+    std::vector<RppRenderNote> out;
+    const double end = renderStart + renderLength;
+    bool anySolo = false;
+    for (const auto& t : p.tracks) anySolo = anySolo || t.soloed;
+    for (const auto& t : p.tracks) {
+        if (anySolo && t.soloed) out.push_back({ "solo", t.name, {}, 0.0 });   // i18n: no
+        for (const auto& it : t.items) {
+            if (it.length <= 0) continue;
+            if (t.muted || it.muted) { out.push_back({ "muted", t.name, it.name, it.position }); continue; }   // i18n: no
+            if (anySolo && !t.soloed) continue;   // not rendered because of the solo: the solo note says it
+            if (it.position >= end - 0.01) out.push_back({ "after", t.name, it.name, it.position });   // i18n: no
+            else if (it.position + it.length <= renderStart + 0.01) out.push_back({ "before", t.name, it.name, it.position });   // i18n: no
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const RppRenderNote& a, const RppRenderNote& b) { return a.position < b.position; });
+    return out;
 }
 
 } // namespace mark

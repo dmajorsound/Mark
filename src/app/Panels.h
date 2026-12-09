@@ -62,6 +62,7 @@ public:
     bool jumpRow(int row);                     // to the finding's place in time (again: its next place)
     std::function<void(int)> onJumpToMarker;   // marker id
     std::function<void(const std::string&, bool)> onIgnore;   // a finding away (true) or back (false)
+    std::function<void(const std::string&)> onCommentForAll; // right-click a warning / fail: one sentence for every file with it
     double fps = 25.0;
     std::function<void(int)> onPreset;
     std::function<void(int)> onProgramme;   // Dolby E programme
@@ -115,6 +116,7 @@ public:
     std::function<void()> onChanged;       // text edited
     std::function<void(int)> onDelete;     // Alt+click on a row: marker id
     std::function<void(int)> onFilter;     // the filter changed (MarkerKind bits) - the waveform shows the same
+    juce::TextButton* titleButton = nullptr;   // shown at the right of the title row ("Listen to spots"), added by the owner
     int filter() const { return kind; }
     double fps = 25.0;
 private:

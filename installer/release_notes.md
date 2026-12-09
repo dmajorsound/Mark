@@ -2,6 +2,21 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.5:
+- Grading by keyboard: Option 1 / 2 / 3 sets the QC (approved, notes, correction; again: MARK's suggestion). A digit starts the points, Return goes on to the next file not reviewed yet (also Shift Down). The views moved to Shift 1 / 2, the pages to Cmd 1 / 2 / 3.
+- Listen to the problem spots (L, or the button in the marker panel): 2 s before each marker to 3 s after it, one after the other - the markers the list shows. L, Space or Esc stops.
+- Dictate (D, or the button under the feedback): speak, MARK writes it down at the cursor (Whisper, on this computer). Voice notes at a marker (N; Shift N plays it): they go into the Moodle feedback ZIP as WAV and the sheet names them.
+- Class report: every Moodle export writes "<exercise>_statistics.html" - numbers, what went wrong most often, what to teach next (editable), criteria, results, loudness against true peak, everyone in a table. "Hide names" for showing it in class.
+- Earlier exercises: the grading shows what a student got last time (QC, points, the issues), from the earlier Moodle exports.
+- REAPER project against the render: tracks on solo (a warning), muted tracks and items, items after the end or before the start of the file (notes with markers, for you only).
+- Duplicates: submissions with almost the same audio are named in the findings (also trimmed, quieter or re-encoded). MARK only reports it; it is never on the student's sheet.
+- REAPER session view: tracks and items as in REAPER - the track heights from the project, hidden tracks and collapsed folders hidden (and counted), each channel of an item in its own lane (mono, stereo, the take's channel mode), waveforms and colours, volume and pan envelopes. Vertical zoom (- / +, Alt + mouse wheel, double-click on a track header) and scrolling with a scroll bar. Missing audio files: a button finds them in another folder.
+- One sentence for all: right-click on a warning or fail in the findings - the sentence goes to the feedback of every file with that finding (where it is not in it yet).
+- Reference mix: A switches between the submission and your reference at the same place, the reference brought to the submission's loudness; Shift A chooses the reference (kept per preset).
+- Course progress: every Moodle export also writes "course_progress.html" - the students of the list, one column per exercise, the result and the trend; names can be hidden.
+- File list: sort by last name or first name, ascending or descending (Moodle names are "Last First", e.g. "Abramenko Dominika").
+- Start: the loudness choice of the quick selection has "None" - loudness is then not evaluated.
+
 New in 0.5.4:
 - Findings: fails, warnings and hints first; passed checks and plain measurements folded into one row ("6 passed - 3 values - show"). Status as a dot and a word (OK, Warning, Fail, Hint) instead of coloured pills, also in the file list.
 - Focus (Ctrl 0 or the button): only the waveform, the markers and the findings / grading.

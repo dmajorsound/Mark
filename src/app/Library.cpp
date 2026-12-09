@@ -370,12 +370,13 @@ struct Library::Job final : juce::ThreadPoolJob {
         Report rep;
         std::shared_ptr<const Peaks> pk;
         std::shared_ptr<const Spectro> sp;
-        if (ok && doAnalysis && !shouldExit()) { rep = analyze(*audio); pk = makePeaks(*audio); sp = makeSpectro(*audio); }
+        std::vector<uint32_t> fp;
+        if (ok && doAnalysis && !shouldExit()) { rep = analyze(*audio); pk = makePeaks(*audio); sp = makeSpectro(*audio); fp = audioFingerprint(*audio); }
         if (shouldExit()) return jobHasFinished;
         auto flag = alive; Library* l = lib; Item* it = item;
         const bool analysed = doAnalysis, keepAudio = keep;
         std::shared_ptr<const Audio> keptAudio = keepAudio ? std::shared_ptr<const Audio>(audio) : nullptr;
-        juce::MessageManager::callAsync([=, rep = std::move(rep)]() mutable {
+        juce::MessageManager::callAsync([=, rep = std::move(rep), fp = std::move(fp)]() mutable {
             if (!*flag) return;
             if (!ok) { it->state = Item::State::Failed; it->error = error; }
             else {
@@ -383,10 +384,18 @@ struct Library::Job final : juce::ThreadPoolJob {
                 if (keepAudio && l->current() == it) it->audio = keptAudio;
                 if (analysed) {
                     it->report = std::move(rep); it->peaks = pk; it->spectro = sp; it->format = format; it->state = Item::State::Ready;
+                    it->fingerprint = std::move(fp);
                     it->tcStart = it->report.tcStartSec > 0 ? it->report.tcStartSec : l->defaultStart;
                     l->apply(*it);
                     if (!it->reviewLoaded) { it->reviewLoaded = true; l->loadReview(*it); if (!it->ignoredChecks.empty()) l->apply(*it); }   // ignored findings aside
                     l->computeResult(*it);
+                    // the others that sound almost the same get the note too
+                    for (auto& o : l->items)
+                        if (o.get() != it && o->state == Item::State::Ready && !o->fingerprint.empty()) {
+                            const juce::String a = it->file.getFullPathName(), b = o->file.getFullPathName();
+                            auto f = l->dupCache.find(a < b ? a + "|" + b : b + "|" + a);
+                            if (f != l->dupCache.end() && f->second.similarity >= kDuplicateSimilarity) { l->apply(*o); l->computeResult(*o); }
+                        }
                     l->startSpeech(*it);
                     l->startSense(*it);
                 }
@@ -439,12 +448,14 @@ bool Library::attachRpp(Item& it, const juce::File& f, juce::String& error) {
     if (it.rppFile != f) { it.rppFrames = 0; it.rppStart = -2; }   // another project: its own offset
     it.rppFile = f;
     it.rpp = pr;
+    if (it.state == Item::State::Ready) { apply(it); computeResult(it); }   // the project's findings (solo, muted, out of the render)
     if (it.reviewLoaded) reviewChanged(it);   // else: saved with the review once it is loaded (it must not overwrite it)
     return true;
 }
 
 void Library::detachRpp(Item& it) {
     it.rppFile = juce::File(); it.rpp.reset(); it.rppFrames = 0; it.rppStart = -2;
+    if (it.state == Item::State::Ready) { apply(it); computeResult(it); }
     reviewChanged(it);
 }
 
@@ -1150,8 +1161,78 @@ void Library::setDolbyProgramme(int i, int programme) {
     if (onChange) onChange();
 }
 
+// the REAPER project against the rendered file: findings (solo: a warning; the rest notes) and markers where it happens
+static void rppFindings(const Item& it, std::vector<Check>& checks, std::vector<Marker>& markers, int& nextId) {
+    if (!it.rpp || it.report.durationSec <= 0) return;
+    const double start = it.rppStartSeconds() + it.rppFrames / 25.0;   // (the frame correction at 25 fps: close enough here)
+    const auto notes = rppRenderNotes(*it.rpp, start, it.report.durationSec);
+    struct Kind { const char* kind; const char* id; const char* label; const char* hint; Status st; };
+    static const Kind kinds[] = {
+        { "solo",   "rpp_solo",   N("REAPER: tracks on solo"),        N("Only the soloed tracks are in the render. Is that on purpose?"), Status::Warn },
+        { "muted",  "rpp_muted",  N("REAPER: muted items"),           N("Muted tracks and items are not in the render."), Status::Info },
+        { "after",  "rpp_after",  N("REAPER: items after the end"),   N("These items start after the end of the file: is the render range too short?"), Status::Info },
+        { "before", "rpp_before", N("REAPER: items before the start"), N("These items end before the file begins: is the render range right?"), Status::Info } };
+    for (const auto& k : kinds) {
+        juce::StringArray names;
+        int n = 0, marked = 0;
+        for (const auto& x : notes) {
+            if (x.kind != k.kind) continue;
+            ++n;
+            const juce::String tr = juce::String::fromUTF8(x.track.c_str()), itn = juce::String::fromUTF8(x.item.c_str());
+            if (x.kind == "solo") { names.add(tr); continue; }
+            if (marked >= 12) continue;   // enough to find them
+            Marker m;
+            m.id = nextId++;
+            m.time = juce::jlimit(0.0, std::max(0.0, it.report.durationSec - 0.01), x.position - start);
+            m.status = Status::Info;
+            m.automatic = true;
+            m.check = k.id;
+            m.text = (T(k.label).fromFirstOccurrenceOf(": ", false, false) + " · "_u + tr + (itn.isNotEmpty() ? " · "_u + itn : juce::String())).toStdString();
+            markers.push_back(m);
+            ++marked;
+        }
+        if (n == 0) continue;
+        Check c;
+        c.id = k.id; c.label = k.label; c.hint = k.hint; c.status = k.st;
+        c.value = (juce::String(k.kind) == "solo" ? names.joinIntoString(", ") : TF(n == 1 ? "{1} item" : "{1} items", n)).toStdString();
+        checks.push_back(c);
+    }
+}
+
+// almost the same audio as another submission of the list: a note (Info) for Bernd, never on the student's sheet
+void Library::duplicateFindings(Item& it, std::vector<Check>& checks, std::vector<Marker>& markers) {
+    if (studioMode || it.fingerprint.empty()) return;   // studio: versions of one master are meant to be alike
+    juce::StringArray alike;
+    double best = 0;
+    for (auto& o : items) {
+        if (o.get() == &it || o->removed || o->state != Item::State::Ready || o->fingerprint.empty()) continue;
+        const juce::String a = it.file.getFullPathName(), b = o->file.getFullPathName();
+        const juce::String key = a < b ? a + "|" + b : b + "|" + a;
+        auto f = dupCache.find(key);
+        if (f == dupCache.end()) f = dupCache.emplace(key, a < b ? compareFingerprints(it.fingerprint, o->fingerprint) : compareFingerprints(o->fingerprint, it.fingerprint)).first;
+        if (f->second.similarity < kDuplicateSimilarity) continue;
+        alike.add(o->displayName() + " (" + juce::String(juce::roundToInt(f->second.similarity * 100.0)) + " %)");
+        best = std::max(best, f->second.similarity);
+    }
+    if (alike.isEmpty()) return;
+    Check c;
+    c.id = "dup"; c.status = Status::Info;
+    c.label = N("Almost the same audio as");
+    c.value = alike.joinIntoString(", ").toStdString();
+    c.hint = N("Listen to both: a copy, or the same material by chance (e.g. the same atmo)? MARK only reports it.");
+    checks.push_back(c);
+    Marker m;
+    m.id = it.nextMarkerId++; m.time = 0.0; m.status = Status::Info; m.automatic = true; m.check = "dup";
+    m.text = TF("Almost the same audio as {1}", alike.joinIntoString(", ")).toStdString();
+    m.value = best;
+    markers.push_back(m);
+}
+
 void Library::apply(Item& it) {
     it.checks = evaluate(it.report, presetList[(size_t)preset]);
+    std::vector<Marker> rppMarks;
+    rppFindings(it, it.checks, rppMarks, it.nextMarkerId);
+    duplicateFindings(it, it.checks, rppMarks);
     // the findings Bernd ignored go aside: they no longer count for the verdict, the points or the sheets
     it.ignoredList.clear();
     for (auto c = it.checks.begin(); c != it.checks.end();)
@@ -1160,6 +1241,7 @@ void Library::apply(Item& it) {
     std::vector<Marker> keep, oldAutos;
     for (auto& m : it.markers) (m.automatic ? oldAutos : keep).push_back(m);
     auto autos = autoMarkers(it.report, presetList[(size_t)preset], it.nextMarkerId);
+    autos.insert(autos.end(), rppMarks.begin(), rppMarks.end());
     // the same automatic marker as before keeps its id, its edited text and "ignored"
     for (auto& m : autos)
         for (const auto& o : oldAutos)
@@ -1204,8 +1286,16 @@ void Library::setPreset(int i) {
     if (onChange) onChange();
 }
 
+// a name split into last and first name: "Huber, Lena" (comma: last name before it) or Moodle's "Abramenko Dominika"
+// (no comma: the first word is the last name, the rest the first name)
+static std::pair<juce::String, juce::String> lastFirst(const juce::String& name) {
+    const juce::String n = name.trim();
+    if (n.containsChar(',')) return { n.upToFirstOccurrenceOf(",", false, false).trim(), n.fromFirstOccurrenceOf(",", false, false).trim() };
+    return { n.upToFirstOccurrenceOf(" ", false, false).trim(), n.fromFirstOccurrenceOf(" ", false, false).trim() };
+}
+
 void Library::setSortMode(int mode) {
-    sortBy = juce::jlimit(0, 2, mode);
+    sortBy = juce::jlimit(0, 4, mode);
     sortItems();
     if (onChange) onChange();
 }
@@ -1215,8 +1305,12 @@ void Library::sortItems() {
     Item* cur = current();
     std::stable_sort(items.begin(), items.end(), [this](const std::unique_ptr<Item>& a, const std::unique_ptr<Item>& b) {
         if (sortBy == 0) return a->order < b->order;
-        const int c = a->displayName().compareNatural(b->displayName());   // the last name comes first in the name
-        return sortBy == 1 ? c < 0 : c > 0;
+        // 1 / 2: last name A-Z / Z-A, 3 / 4: first name A-Z / Z-A (the other name decides a tie)
+        const auto na = lastFirst(a->displayName()), nb = lastFirst(b->displayName());
+        const bool byFirst = sortBy >= 3;
+        int c = (byFirst ? na.second : na.first).compareNatural(byFirst ? nb.second : nb.first);
+        if (c == 0) c = (byFirst ? na.first : na.second).compareNatural(byFirst ? nb.first : nb.second);
+        return sortBy % 2 == 1 ? c < 0 : c > 0;
     });
     for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
 }
@@ -1278,6 +1372,11 @@ juce::File Library::reviewFileFor(const Item& it) const {
     return appDataFolder().getChildFile("Reviews").getChildFile(key + ".json");
 }
 
+juce::File Library::voiceNoteFile(const Item& it, int markerId) const {
+    const juce::File r = reviewFileFor(it);
+    return r.getParentDirectory().getChildFile("Notes").getChildFile(r.getFileNameWithoutExtension() + "_note" + juce::String(markerId).paddedLeft('0', 2) + ".wav");
+}
+
 void Library::saveReview(Item& it) {
     auto* o = new juce::DynamicObject();
     o->setProperty("file", it.file.getFullPathName());
@@ -1337,6 +1436,7 @@ void Library::saveReview(Item& it) {
         mo->setProperty("text", juce::String::fromUTF8(m.text.c_str())); mo->setProperty("status", (int)m.status);
         mo->setProperty("automatic", m.automatic); mo->setProperty("ignored", m.ignored); mo->setProperty("check", juce::String(m.check)); mo->setProperty("value", m.value);
         mo->setProperty("edited", m.edited);
+        if (!m.voiceNote.empty()) mo->setProperty("voiceNote", juce::String::fromUTF8(m.voiceNote.c_str()));
         ms.add(juce::var(mo));
     }
     o->setProperty("markers", ms);
@@ -1410,9 +1510,10 @@ void Library::loadReview(Item& it) {
             m.text = mv["text"].toString().toStdString(); m.status = (Status)(int)mv["status"];
             m.automatic = (bool)mv["automatic"]; m.ignored = (bool)mv["ignored"]; m.check = mv["check"].toString().toStdString(); m.value = (double)mv["value"];
             m.edited = (bool)mv["edited"];
+            m.voiceNote = mv["voiceNote"].toString().toStdString();
             if (m.automatic) {
                 // the automatic marker of the analysis keeps what Bernd changed (text, ignored)
-                for (auto& x : it.markers) if (x.automatic && x.check == m.check && std::abs(x.time - m.time) < 0.02) { x.ignored = m.ignored; x.id = m.id; x.edited = m.edited; if (m.edited) x.text = m.text; }
+                for (auto& x : it.markers) if (x.automatic && x.check == m.check && std::abs(x.time - m.time) < 0.02) { x.ignored = m.ignored; x.id = m.id; x.edited = m.edited; x.voiceNote = m.voiceNote; if (m.edited) x.text = m.text; }
             } else it.markers.push_back(m);
             it.nextMarkerId = std::max(it.nextMarkerId, m.id + 1);
         }

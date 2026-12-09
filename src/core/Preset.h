@@ -37,6 +37,7 @@ struct Grading {
 
 struct Preset {
     std::string name;
+    std::string folder;               // a group in the lists (a class, a kind of delivery); empty = none
     // file
     double sampleRate = 48000.0;      // 0 = any
     int minBits = 24;                 // 0 = any (not checked for MP3/AAC)
@@ -57,8 +58,16 @@ struct Preset {
     bool meCheck = false;
     bool hintMarkers = true;          // Info markers: loudest moment, loud / quiet passages, silence at start / end, loudness jumps
     int meSensitivity = 1;            // 0 lenient, 1 normal, 2 strict (see meStatus in SpeechCheck.h)
+    // extra analyses, switched on per preset (hints only: Info markers, no points off)
+    bool musicCheck = false;          // music cut: beat jumps, loop seam (check id "music")
+    bool senseCheck = false;          // speech: sense and grammar of every sentence, German and English (check id "sense")
     // grading: criteria, grade or points, pass rules, late penalty
     Grading grading = Grading::standard();
+    // what is evaluated: the checks left out of this preset (ids as in Check::id; their markers go too)
+    std::vector<std::string> disabledChecks;
+    bool isDisabled(const std::string& checkId) const;
+    // the quick selection on the Start page (one per session list, not a named exercise)
+    bool quick = false;
 
     static std::vector<Preset> builtIn();
 };

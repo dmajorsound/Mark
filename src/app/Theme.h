@@ -49,6 +49,8 @@ public:
     void drawPopupMenuBackground(juce::Graphics&, int w, int h) override;
     void drawScrollbar(juce::Graphics&, juce::ScrollBar&, int x, int y, int w, int h, bool vertical, int thumbStart, int thumbSize, bool over, bool down) override;
     int getDefaultScrollbarWidth() override { return 10; }
+    // checkbox: rounded square, accent fill + tick when on, text in ink
+    void drawToggleButton(juce::Graphics&, juce::ToggleButton&, bool over, bool down) override;
 };
 
 } // namespace mark

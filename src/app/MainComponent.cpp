@@ -38,12 +38,12 @@ struct ShortcutsOverlay : juce::Component {
             { T("T  or  +"), T("Zoom in (time)") }, { T("R  or  -"), T("Zoom out (time)") }, { opt + " +  /  " + opt + " -", T("Zoom the height") },
             { T("Comma / Period"), T("Previous / next marker") }, { opt + " 1 / " + opt + " 2", T("Wave view / X-ray view") },
             { opt + " ]  /  " + opt + " [", T("Next / previous colour preset") }, { T("Shift 1 / 2 / 3"), T("Start / Review / Finish") },
-            { T("Up / Down"), T("Previous / next file") }, { "S", T("Stereo downmix (headphones)") } };
+            { T("Up / Down"), T("Previous / next file") }, { "S", T("Stereo downmix (headphones)") }, { T("Ctrl 9"), T("Picture window") } };
         const std::vector<std::pair<juce::String, juce::String>> right = {
             { "M", T("Marker at the playhead") }, { T("Tab"), T("Writing a marker: on to the next") }, { "E", T("Edit the marker text") }, { "I", T("Ignore / use the marker") },
             { opt + T(" click"), T("Delete a marker (automatic: ignore)") }, { T("Delete"), T("Marker away · in the file list: files off") },
             { cmd + " O", T("Open files") }, { cmd + " E", T("Export REAPER markers") }, { cmd + " C", T("Copy the findings as text") },
-            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") }, { "?", T("This list") } };
+            { cmd + " +  /  " + cmd + " -", T("Interface size") }, { T("Right-click file"), T("Export, rename, remove") }, { "V / P", T("REAPER: volume / pan envelopes") }, { "?", T("This list") } };
         auto colL = in.removeFromLeft(in.getWidth() / 2 - 10);
         in.removeFromLeft(20);
         auto drawCol = [&](juce::Rectangle<int> col, const std::vector<std::pair<juce::String, juce::String>>& rows) {
@@ -108,10 +108,12 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     viewXray.onClick = [this] { view.setMode(Viewer::Mode::Xray); saveSettings(); refreshAll(); };
     setup(renameBtn, "Rename the loaded files before the analysis: cut, replace, Moodle's name off, numbers, name schema"_u);
     renameBtn.onClick = [this] { showRename({}); };
+    setup(resumeBtn, "Load the files of the last session again (reviews, markers and points are kept with each file)");
+    resumeBtn.onClick = [this] { resumeSession(); };
     setup(stereoBtn, "Headphones: hear 5.1 / 7.1 / Dolby E as the ITU stereo downmix (centre and surrounds -3 dB, no LFE). S"_u);
     stereoBtn.setClickingTogglesState(true);
     stereoBtn.onClick = [this] { player.setStereoDownmix(stereoBtn.getToggleState()); saveSettings(); };
-    setup(pictureBtn, "Picture reference · a video, or clips on a reel, in sync with the playhead. V"_u);
+    setup(pictureBtn, "Picture reference · a video, or clips on a reel, in sync with the playhead. Ctrl 9"_u);
     pictureBtn.onClick = [this] { showPicture(!(pictureWin && pictureWin->isVisible())); };
     setup(help, "Help · all keyboard shortcuts. Press ?"_u);
     help.onClick = [this] { showShortcuts(true); };
@@ -167,11 +169,13 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     setup(selectAllBtn, "Select every file for the exports (or click files in the list, Cmd / Shift click for several)"_u);
     selectAllBtn.onClick = [this] { std::vector<int> all; for (int i = 0; i < lib.size(); ++i) all.push_back(i); work.selectRows(all); repaint(); };
 
-    for (int i = 0; i < (int)lib.presets().size(); ++i) startPreset.addItem(T(lib.presets()[(size_t)i].name), i + 1);   // built-in names in MARK's language
+    fillPresetCombo(startPreset, lib.presets(), true);   // built-in names in MARK's language, grouped by folder
     startPreset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     startPreset.onChange = [this] { lib.setPreset(startPreset.getSelectedId() - 1); saveSettings(); };
     startPreset.getProperties().set("hint", "Exercise preset · the delivery rules every file is checked against"_u);
-    addAndMakeVisible(startPreset);
+    addChildComponent(startPreset);   // (the Start page uses the quick setup below the drop zone)
+    quickSetup.onChanged = [this] { saveSettings(); refreshAll(); resized(); repaint(); };
+    addChildComponent(quickSetup);
 
     timeDisplay.text = [this] { return juce::String(formatTimecode(player.position() + (cur() ? cur()->tcStart : 0.0), fps)); };
     timeDisplay.getProperties().set("hint", "Playhead · timecode at 25 fps"_u);
@@ -216,6 +220,7 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     project.getVisibleLength = [this] { return view.visibleLength(); };
     project.getTimeAxis = [this] { const auto a = view.timeAxisX(); const float dx = (float)(view.getX() - project.getX()); return juce::Range<float>(a.getStart() + dx, a.getEnd() + dx); };
     project.onSeek = [this](double t) { seek(t); };
+    meters.onScopeToggled = [this](bool) { saveSettings(); resized(); };
     project.onChanged = [this] { if (Item* it = cur()) lib.reviewChanged(*it); };
     project.onClose = [this] { if (Item* it = cur()) { lib.detachRpp(*it); refreshAll(); resized(); } };
     addChildComponent(project);
@@ -225,19 +230,26 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     projectDivider.onEnd = [this] { dragStartW = 0; saveSettings(); };
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
     findings.onProgramme = [this](int p) { lib.setDolbyProgramme(lib.selected(), p); };
+    findings.onIgnore = [this](const std::string& id, bool ignore) {
+        if (Item* it = cur()) { lib.setCheckIgnored(*it, id, ignore); markers.refresh(); view.repaint(); refreshAll(); }
+    };
     findings.onJumpToMarker = [this](int id) {
         if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) { seek(m.time); view.setSelectedMarker(id); markers.select(id); }
     };
     markers.onSelect = [this](int id) {
         view.setSelectedMarker(id);
-        if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id && !player.isPlaying()) seek(m.time);
+        // the playhead goes there at once, also while playing (playback goes on from the marker)
+        if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) seek(m.time);
     };
     markers.onChanged = [this] { if (auto* it = cur()) lib.reviewChanged(*it); view.repaint(); grabKeyboardFocus(); };
     view.onSeek = [this](double t) { seek(t); };
     view.onDeleteMarker = [this](int id) { deleteMarker(id); };
     view.onSplitChanged = [this](float) { saveSettings(); };
     markers.onDelete = [this](int id) { deleteMarker(id); };
-    view.onSelectMarker = [this](int id) { markers.select(id); };
+    view.onSelectMarker = [this](int id) {   // a marker clicked in the view: select it and jump there (also while playing)
+        markers.select(id);
+        if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) seek(m.time);
+    };
     view.onMoveMarker = [this](int id, double t) {
         if (auto* it = cur()) for (auto& m : it->markers) if (m.id == id) { const double len = m.end > m.time ? m.end - m.time : 0.0; m.time = t; if (len > 0) m.end = t + len; }
         if (auto* it = cur()) lib.reviewChanged(*it);
@@ -261,6 +273,18 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     showSideTab(0);
     setSize(1280, 840);
     if (realWindow && std::abs(uiScale - 1.0f) > 0.01f) { const float f = uiScale; uiScale = 1.0f; juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), f] { if (sp) sp->setUiScale(f); }); }
+    // the last session (after a crash, or simply the work of yesterday): offered on the Start page
+    {
+        const juce::var ls = juce::JSON::parse(sessionFile().loadFileAsString());
+        int n = 0;
+        if (auto* fa = ls["files"].getArray()) for (auto& f : *fa) if (juce::File(f.toString()).existsAsFile()) ++n;
+        if (n > 0) {
+            lastSession = ls;
+            const juce::Time t = juce::Time::fromISO8601(ls["saved"].toString());
+            resumeBtn.setButtonText(TF(n == 1 ? "Resume the last session · {1} file · {2}" : "Resume the last session · {1} files · {2}", n,
+                                       t.toMilliseconds() > 0 ? t.formatted("%d.%m. %H:%M") : juce::String()));   // i18n: no (date format)
+        }
+    }
     showPage(Page::Start);
     startTimerHz(30);
 }
@@ -310,12 +334,15 @@ void MainComponent::loadSettings() {
             lib.setPresets(ps, juce::jlimit(0, (int)ps.size() - 1, s->getIntValue("preset", 0)));
         }
         s->setValue("pointsStandard", true);
+        // every start begins with the quick selection: no exercise preset is loaded by itself
+        lib.setPreset(lib.quickIndex());
         const juce::var sc = juce::JSON::parse(s->getValue("gradeScale"));
         if (sc.isObject()) lib.setScale(scaleFromVar(sc));
     }
     findW = s->getIntValue("findW", 318);
     markersH = s->getIntValue("markersH", 200);
     projectH = s->getIntValue("projectH", 170);
+    meters.setScopeShown(s->getBoolValue("scope", true));
 }
 
 void MainComponent::saveSettings() {
@@ -340,6 +367,7 @@ void MainComponent::saveSettings() {
     s->setValue("findW", findW);
     s->setValue("markersH", markersH);
     s->setValue("projectH", projectH);
+    s->setValue("scope", meters.scopeShown());
     s->saveIfNeeded();
 }
 
@@ -370,6 +398,7 @@ void MainComponent::refreshAll() {
     project.setItem(it, fps);
     if (project.isVisible() != showsProject()) resized();   // the project panel comes or goes with the file
     view.setTarget(lib.presets()[(size_t)lib.presetIndex()].targetLufs);
+    view.setInactive(lib.presets()[(size_t)lib.presetIndex()].disabledChecks);
     work.refresh();
     findings.refresh();
     grade.refresh();
@@ -440,8 +469,11 @@ void MainComponent::showPage(Page p) {
     modeTeach.setVisible(p == Page::Start);
     modeStudio.setVisible(p == Page::Start);
     qcListBtn.setVisible(p == Page::Finish);
-    startPreset.setVisible(p == Page::Start);
+    startPreset.setVisible(false);
+    quickSetup.setVisible(p == Page::Start);
+    if (p == Page::Start) { quickSetup.setStudio(studio); quickSetup.refresh(); }
     renameBtn.setVisible(p == Page::Start && lib.size() > 0);
+    resumeBtn.setVisible(p == Page::Start && lib.size() == 0 && lastSession.isObject());
     exportBtn.setVisible(p == Page::Finish);
     moodleBtn.setVisible(p == Page::Finish && !studio);
     sheetsBtn.setVisible(p == Page::Finish && !studio);
@@ -493,6 +525,7 @@ void MainComponent::showPicture(bool show) {
         pv.getTime = [this] { return player.position(); };
         pv.onSeek = [this](double t) { seek(t); };
         pv.setSnap(pictureSnap);
+        pv.onPictureOffChanged = [this](bool o) { if (Item* it = cur()) { it->pictureOff = o; lib.reviewChanged(*it); } };
         pv.onSnapChanged = [this](int m) { pictureSnap = m; saveSettings(); };
         pv.onReelChanged = [this] {
             if (lib.sharedReel) saveSettings();               // the shared picture is kept in the settings
@@ -516,6 +549,7 @@ void MainComponent::updatePicture() {
     Item* it = cur();
     if (it && !it->reel) it->reel = std::make_shared<Reel>();
     pictureWin->view().setShared(lib.sharedReel != nullptr);
+    pictureWin->view().setPictureOff(it && it->pictureOff);
     const double len = it && it->state == Item::State::Ready ? it->report.durationSec : 0.0;
     // only re-set when the file (or what is known about it) changes: keeps the decoded frame
     const std::shared_ptr<Reel> r = lib.sharedReel ? lib.sharedReel : (it ? it->reel : nullptr);
@@ -616,6 +650,7 @@ void MainComponent::exportSelection(ExportWhat what) {
               : TF(written == 1 ? "Saved {1} file to {2}" : "Saved {1} files to {2}", written, where.getFileName())
                 + T(" · REAPER: View > Region/Marker Manager > Import");
         flashUntil = juce::Time::getMillisecondCounterHiRes() + 7000.0;
+        if (written > 0) lastExportFolder = where;   // File > Show the last export
         repaint();
     };
     if (items.size() == 1 && what != ExportWhat::Both) {
@@ -666,6 +701,13 @@ void MainComponent::fileMenu(int row) {
     m.addItem(3, TF("Export markers and report {1} ...", which), n > 0);
     m.addSeparator();
     m.addItem(60, n > 1 ? TF("Remove the {1} selected files from the list", n) : T("Remove from the list"), n > 0);
+    // a REAPER project by hand: to every selected file (e.g. several renders of one session)
+    m.addItem(70, n > 1 ? TF("Assign a REAPER project to the {1} selected files ...", n) : T("Assign a REAPER project ..."), n > 0);
+    bool anyRpp = false; for (auto* it : items) if (it->rpp) anyRpp = true;
+    m.addItem(71, T("Remove the REAPER project"), anyRpp);
+    m.addSeparator();
+    m.addItem(80, n > 1 ? TF("Reset the review of the {1} selected files ...", n) : T("Reset the review ..."), n > 0 && !studio);
+    m.addItem(81, TF("Reset the reviews of the whole exercise ({1} files) ...", lib.size()), lib.size() > 0 && !studio);
     m.addItem(50, n > 1 ? TF("Rename the {1} selected files ...", n) : T("Rename files ..."), lib.size() > 0);
     if (row >= 0 && row < lib.size() && lib.at(row).report.dolbyE.decoded && lib.at(row).report.dolbyE.programmes.size() > 1) {
         const auto& d = lib.at(row).report.dolbyE;
@@ -692,6 +734,46 @@ void MainComponent::fileMenu(int row) {
         else if (cmd >= 100 && cmd < 200) self->lib.setDolbyProgramme(row, cmd - 100);
         else if (cmd == 50) self->showRename(rows.size() > 1 ? rows : std::vector<int>());
         else if (cmd == 60) self->removeFiles(rows);
+        else if (cmd == 70) self->assignRpp(rows);
+        else if (cmd == 80) self->resetReviews(rows);
+        else if (cmd == 81) { std::vector<int> all; for (int i = 0; i < self->lib.size(); ++i) all.push_back(i); self->resetReviews(all); }
+        else if (cmd == 71) { for (int r : rows) if (r >= 0 && r < self->lib.size()) self->lib.detachRpp(self->lib.at(r)); self->refreshAll(); self->resized(); }
+    });
+}
+
+// reviews back to the start (asks first; Bernd's own markers only when he says so)
+void MainComponent::resetReviews(std::vector<int> rows) {
+    if (rows.empty()) return;
+    const int n = (int)rows.size();
+    juce::Component::SafePointer<MainComponent> self(this);
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle(n == 1 ? T("Reset the review") : TF("Reset {1} reviews", n))
+        .withMessage(T("QC decision, points, days late, feedback text and ignored findings go back to MARK's suggestion. The analysis stays. This cannot be undone."))
+        .withButton(T("Reset, keep my markers"), 1).withButton(T("Reset with my markers"), 2).withButton(T("Cancel"), 0).withAssociatedComponent(this);
+    juce::AlertWindow::showAsync(opts, [self, rows](int r) {
+        if (self == nullptr || r == 0) return;
+        for (int i : rows) if (i >= 0 && i < self->lib.size()) self->lib.resetReview(self->lib.at(i), r == 2);
+        self->lib.saveDirtyReviews();
+        self->markers.refresh();
+        self->refreshAll();
+    });
+}
+
+// a REAPER project chosen by hand, for the given rows (none: the selected file)
+void MainComponent::assignRpp(std::vector<int> rows) {
+    if (rows.empty() && lib.selected() >= 0) rows.push_back(lib.selected());
+    if (rows.empty()) return;
+    const juce::File start = lib.at(rows[0]).file.getParentDirectory();
+    auto fc = std::make_shared<juce::FileChooser>(T("Assign a REAPER project"), start, "*.rpp");
+    juce::Component::SafePointer<MainComponent> self(this);
+    fc->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self, fc, rows](const juce::FileChooser& c) {
+        if (self == nullptr || c.getResult() == juce::File()) return;
+        for (int r : rows) {
+            if (r < 0 || r >= self->lib.size()) continue;
+            juce::String err;
+            if (!self->lib.attachRpp(self->lib.at(r), c.getResult(), err)) break;
+        }
+        self->refreshAll(); self->resized();
     });
 }
 
@@ -741,7 +823,7 @@ void MainComponent::timerCallback() {
         if (phase != updatePhase || phase == 1 || phase == 2) { updatePhase = phase; repaint(footerArea()); }
     }
     // the reviews are written to disk a moment after a change (and when MARK quits)
-    if (++saveCounter >= 60) { saveCounter = 0; lib.saveDirtyReviews(); }
+    if (++saveCounter >= 60) { saveCounter = 0; lib.saveDirtyReviews(); saveSession(); }
     if (flashUntil > 0 && juce::Time::getMillisecondCounterHiRes() > flashUntil) { flashUntil = 0; flash.clear(); repaint(footerArea()); }
 }
 
@@ -835,8 +917,8 @@ void MainComponent::setAppLanguage(Lang l) {
     retranslateAllWindows(l);
     retranslateTree(*this, l);   // also when not (yet) inside a window
     startPreset.clear(juce::dontSendNotification);
-    for (int i = 0; i < (int)lib.presets().size(); ++i) startPreset.addItem(T(lib.presets()[(size_t)i].name), i + 1);
-    startPreset.setSelectedItemIndex(lib.presetIndex(), juce::dontSendNotification);
+    fillPresetCombo(startPreset, lib.presets(), true);
+    startPreset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     lib.setPreset(lib.presetIndex());   // checks and automatic markers in the new language
     grade.commentEditor().recheck();
     menuItemsChanged();
@@ -1033,8 +1115,74 @@ void MainComponent::exportMoodle() {
             self->flash = m;
             self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 10000.0;
             self->repaint();
-            r.folder.revealToUser();
+            self->showExportDone(m, r.folder);
         });
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// MARK's temporary files on the system disk: the unpacked Moodle ZIPs (data folder > Sessions)
+static juce::File tempFolder() { return appDataFolder().getChildFile("Sessions"); }
+
+juce::int64 MainComponent::tempFilesSize() {
+    juce::int64 n = 0;
+    for (const auto& e : juce::RangedDirectoryIterator(tempFolder(), true, "*", juce::File::findFiles)) n += e.getFileSize();
+    return n;
+}
+
+void MainComponent::showExportDone(const juce::String& message, const juce::File& folder) {
+    lastExportFolder = folder;
+    juce::Component::SafePointer<MainComponent> self(this);
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::NoIcon)
+        .withTitle(T("Export finished"))
+        .withMessage(message + "\n" + folder.getFullPathName())
+       #if JUCE_MAC
+        .withButton(T("Show in Finder"), 1)
+       #else
+        .withButton(T("Show in Explorer"), 1)
+       #endif
+        .withButton(T("Finish the review ..."), 2)
+        .withButton(T("OK"), 0).withAssociatedComponent(this);
+    juce::AlertWindow::showAsync(opts, [self, folder](int r) {
+        if (self == nullptr) return;
+        if (r == 1) folder.revealToUser();
+        if (r == 2) self->finishReview();
+    });
+}
+
+void MainComponent::finishReview() {
+    for (int i = 0; i < lib.size(); ++i)
+        if (lib.at(i).state == Item::State::Queued || lib.at(i).state == Item::State::Analysing) {
+            flash = T("Still analysing. Finish the review when every file is done.");
+            flashUntil = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+            repaint();
+            return;
+        }
+    const juce::int64 bytes = tempFilesSize();
+    juce::String msg = T("The list is emptied. Points, comments and markers stay saved: drop the same files or ZIP again and everything is back.");
+    msg << "\n\n" << (bytes > 0 ? TF("Temporary files to delete: {1} (the unpacked Moodle ZIPs). Your ZIP downloads and the exported files stay.", juce::File::descriptionOfSizeInBytes(bytes))
+                                : T("There are no temporary files to delete."));
+    juce::Component::SafePointer<MainComponent> self(this);
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::NoIcon)
+        .withTitle(T("Finish the review"))
+        .withMessage(msg)
+        .withButton(bytes > 0 ? T("Finish and delete") : T("Finish"), 1)
+        .withButton(T("Cancel"), 0).withAssociatedComponent(this);
+    juce::AlertWindow::showAsync(opts, [self, bytes](int r) {
+        if (self == nullptr || r != 1) return;
+        self->player.stop();
+        self->lib.saveDirtyReviews();
+        std::vector<int> all; for (int i = 0; i < self->lib.size(); ++i) all.push_back(i);
+        self->removeFiles(all);
+        const bool deleted = !tempFolder().exists() || tempFolder().deleteRecursively();
+        sessionFile().deleteFile();   // nothing to continue
+        self->flash = !deleted ? T("Some temporary files could not be deleted (still open?).")
+                    : bytes > 0 ? TF("Review finished. {1} freed on the system disk.", juce::File::descriptionOfSizeInBytes(bytes))
+                                : T("Review finished.");
+        self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
+        self->showPage(Page::Start);
+        self->refreshAll();
+        self->repaint();
     });
 }
 
@@ -1056,6 +1204,7 @@ void MainComponent::exportFeedbackSheets() {
             self->flash = TF(n == 1 ? "Saved {1} feedback sheet to {2}" : "Saved {1} feedback sheets to {2}", n, dir.getFileName());
             self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
             self->repaint();
+            if (n > 0) self->showExportDone(self->flash, dir);
         });
     });
 }
@@ -1136,6 +1285,8 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
         if (code == '2' || ch == '@' || ch == '"') { showPage(Page::Review); return true; }
         if (code == '3' || ch == '#' || ch == 0xa7) { showPage(Page::Finish); return true; }
     }
+    // Ctrl 9 (on the Mac the Control key): the picture window
+    if (mods.isCtrlDown() && (code == '9' || ch == '9')) { showPicture(!(pictureWin && pictureWin->isVisible())); return true; }
     if (mods.isCommandDown()) {
         if (code == 'O') { chooseFiles(); return true; }
         if (code == 'E') { exportMarkers(); return true; }
@@ -1176,7 +1327,8 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     }
     if (lc == 'f') { showSideTab(0); return true; }
     if (lc == 'g' && !studio) { showSideTab(1); return true; }
-    if (lc == 'v') { showPicture(!(pictureWin && pictureWin->isVisible())); return true; }
+    // V / P: the REAPER project's volume / pan envelopes (the selected track's, else all)
+    if ((lc == 'v' || lc == 'p') && project.isVisible() && project.handleKey(k)) return true;
     if (lc == 's' && !mods.isCommandDown()) { stereoBtn.triggerClick(); return true; }
     if (lc == 'w' && !mods.isCommandDown()) { seek(0.0); return true; }   // to the start, like Home
     if (ch == ',') { jumpFinding(-1); return true; }
@@ -1195,6 +1347,49 @@ void MainComponent::filesDropped(const juce::StringArray& files, int, int) {
     juce::Array<juce::File> fs;
     for (auto& f : files) fs.add(juce::File(f));
     addFiles(fs);
+}
+
+// ---- the session: saved every two seconds (only when it changed), offered again at the next start ----
+juce::File MainComponent::sessionFile() { return appDataFolder().getChildFile("last_session.json"); }
+
+void MainComponent::saveSession() {
+    auto* o = new juce::DynamicObject();
+    juce::Array<juce::var> files;
+    for (int i = 0; i < lib.size(); ++i) {
+        const Item& it = lib.at(i);
+        if (it.parts.isEmpty()) files.add(it.file.getFullPathName());
+        else for (const auto& f : it.parts) files.add(f.getFullPathName());   // a split set: all its files
+    }
+    o->setProperty("files", files);
+    if (lib.hasWorksheet()) o->setProperty("worksheet", lib.worksheetFile().getFullPathName());
+    if (const Item* it = const_cast<Library&>(lib).current()) o->setProperty("selected", it->file.getFullPathName());
+    o->setProperty("sortMode", lib.sortMode());
+    o->setProperty("preset", juce::String(lib.presets()[(size_t)lib.presetIndex()].name));
+    const juce::String json = juce::JSON::toString(juce::var(o), true);
+    if (json == lastSessionJson) return;
+    lastSessionJson = json;
+    if (lib.size() == 0) return;   // an empty list keeps the last session for "Resume"
+    // the time it was saved, for the button
+    juce::var withTime = juce::JSON::parse(json);   // (held here: the object lives as long as this var)
+    if (auto* o2 = withTime.getDynamicObject()) o2->setProperty("saved", juce::Time::getCurrentTime().toISO8601(true));
+    sessionFile().replaceWithText(juce::JSON::toString(withTime));
+}
+
+void MainComponent::resumeSession() {
+    if (!lastSession.isObject()) return;
+    const juce::var s = lastSession;
+    lastSession = juce::var();
+    juce::Array<juce::File> files;
+    if (auto* a = s["files"].getArray()) for (auto& f : *a) if (juce::File(f.toString()).existsAsFile()) files.add(juce::File(f.toString()));
+    if (s.hasProperty("worksheet") && juce::File(s["worksheet"].toString()).existsAsFile()) files.add(juce::File(s["worksheet"].toString()));
+    // the preset of that session (by name), else the quick selection
+    for (int i = 0; i < (int)lib.presets().size(); ++i)
+        if (juce::String(lib.presets()[(size_t)i].name) == s["preset"].toString()) lib.setPreset(i);
+    lib.setSortMode((int)s["sortMode"]);
+    addFiles(files);
+    const juce::String sel = s["selected"].toString();
+    for (int i = 0; i < lib.size(); ++i) if (lib.at(i).file.getFullPathName() == sel) { selectFile(i); break; }
+    quickSetup.refresh();
 }
 
 void MainComponent::addFiles(const juce::Array<juce::File>& files) {
@@ -1216,6 +1411,13 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         m.addSeparator();
         m.addItem(4, T("Export for Moodle ..."), lib.size() > 0);
         m.addItem(5, T("Feedback sheets ..."), have);
+        m.addSeparator();
+       #if JUCE_MAC
+        m.addItem(6, T("Show the last export in Finder"), lastExportFolder.isDirectory());
+       #else
+        m.addItem(6, T("Show the last export in Explorer"), lastExportFolder.isDirectory());
+       #endif
+        m.addItem(7, T("Finish the review ..."), lib.size() > 0 || tempFilesSize() > 0);
        #if !JUCE_MAC
         m.addSeparator();
         m.addItem(60, T("Settings ...  (Ctrl ,)"));
@@ -1247,6 +1449,8 @@ void MainComponent::menuItemSelected(int id, int) {
         case 3: copyFindings(); break;
         case 4: exportMoodle(); break;
         case 5: exportFeedbackSheets(); break;
+        case 6: if (lastExportFolder.isDirectory()) lastExportFolder.revealToUser(); break;
+        case 7: finishReview(); break;
         case 60: openSettings(); break;
         case 10: viewWave.triggerClick(); break;
         case 11: viewXray.triggerClick(); break;
@@ -1316,10 +1520,10 @@ void MainComponent::resized() {
             projR = mid.removeFromBottom(ph);
             projectDivider.setBounds(mid.removeFromBottom(10));
         }
-        meters.setBounds(mid.removeFromLeft(meters.preferredWidth()));
+        meters.setBounds(mid.removeFromLeft(meters.preferredWidth(mid.getHeight())));
         mid.removeFromLeft(8);
         view.setBounds(mid);
-        if (proj) project.setBounds(projR.withLeft(mid.getX()));
+        if (proj) project.setBounds(projR.withLeft(meters.getX()));   // under the meters too: room for the track headers
         // transport: time left; previous file, Prev / Play / Next marker, next file in the middle; Marker / Ignore and
         // zoom right. Narrow: the marker buttons show only their icons; Marker and Ignore always stay.
         const bool compact = tr.getWidth() < 700;
@@ -1342,13 +1546,16 @@ void MainComponent::resized() {
         ignore.setVisible(roomMarkers); addMarker.setVisible(roomMarkers);
         zoomIn.setVisible(roomZoom); zoomOut.setVisible(roomZoom);
     } else if (page == Page::Start) {
-        auto card = body.withSizeKeepingCentre(std::min(620, body.getWidth() - 40), 330);
+        auto card = body.withSizeKeepingCentre(std::min(640, body.getWidth() - 40), startCardHeight());
         chooseBtn.setBounds(card.getCentreX() - 80, card.getY() + 196, 160, 32);
+        quickSetup.setBounds(card.getX() + 20, card.getY() + 18 + 222 + 18, card.getWidth() - 40, quickSetup.preferredHeight());
         auto modes = juce::Rectangle<int>(card.getCentreX() - 130, card.getY() - 50, 260, 34);
         modeTeach.setBounds(modes.removeFromLeft(130));
         modeStudio.setBounds(modes);
         startPreset.setBounds(card.getX() + 150, card.getBottom() - 52, card.getWidth() - 174, 30);
         renameBtn.setBounds(card.getCentreX() - 90, card.getBottom() + 40, 180, 32);
+        const int rw = std::min(card.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), resumeBtn.getButtonText()) + 40);
+        resumeBtn.setBounds(card.getCentreX() - rw / 2, card.getBottom() + 20, rw, 34);
     } else {
         auto b = body.reduced(20, 10);
         if (!studio) {
@@ -1445,7 +1652,7 @@ void MainComponent::drawFooter(juce::Graphics& g) {
 void MainComponent::drawStart(juce::Graphics& g) {
     const auto& p = pal();
     auto body = getLocalBounds().withTrimmedTop(48).withTrimmedBottom(30).reduced(10);
-    auto card = body.withSizeKeepingCentre(std::min(620, body.getWidth() - 40), 330);
+    auto card = body.withSizeKeepingCentre(std::min(640, body.getWidth() - 40), startCardHeight());
     drawPanel(g, card.toFloat(), p.pn);
     auto drop = card.reduced(18).withHeight(222).toFloat();
     juce::Path dash; dash.addRoundedRectangle(drop, 10.0f);
@@ -1464,9 +1671,6 @@ void MainComponent::drawStart(juce::Graphics& g) {
     g.drawText(T(studio ? "WAV, AIFF, FLAC · stereo or 5.1 (interleaved or split mono) · BWF timecode is used"
                         : "WAV, AIFF, FLAC, MP3, M4A, Moodle ZIP, grading worksheet and REAPER projects · a folder brings all files in it"),
                drop.withY(drop.getY() + 124).withHeight(20), juce::Justification::centred, true);
-    auto row = juce::Rectangle<int>(card.getX() + 24, card.getBottom() - 52, 120, 30);
-    g.setFont(uiFont(12.5f, true)); g.setColour(p.ink);
-    g.drawText(T(studio ? "Delivery spec" : "Exercise preset"), row, juce::Justification::centredLeft, false);
     if (lib.size() > 0) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
         g.drawText(TF(lib.size() == 1 ? "{1} file in this session · Review shows them" : "{1} files in this session · Review shows them", lib.size()),
@@ -1547,8 +1751,9 @@ void MainComponent::drawFinish(juce::Graphics& g) {
             g.setFont(monoFont(11.5f, false));
             if (x.state == Item::State::Ready) {
                 int act = 0; for (auto& m : x.markers) if (!m.ignored) ++act;   // i18n: no
-                g.drawText(x.report.integratedLufs > -900 ? juce::String(x.report.integratedLufs, 1) + " LUFS" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);   // i18n: no
-                g.drawText(x.report.truePeakDbtp > -900 ? juce::String(x.report.truePeakDbtp, 1) + " dBTP" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);   // i18n: no
+                const Preset& pr = lib.presets()[(size_t)lib.presetIndex()];   // not active: "-"
+                g.drawText(x.report.integratedLufs > -900 && !pr.isDisabled("lufs") ? juce::String(x.report.integratedLufs, 1) + " LUFS" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);   // i18n: no
+                g.drawText(x.report.truePeakDbtp > -900 && !pr.isDisabled("tp") ? juce::String(x.report.truePeakDbtp, 1) + " dBTP" : juce::String("-"), col(r, 110), juce::Justification::centredRight, false);   // i18n: no
                 g.drawText(juce::String(act), col(r, 110), juce::Justification::centredRight, false);
                 if (studio) g.drawText(juce::String(formatTimecode(x.tcStart, fps)), col(r, 110), juce::Justification::centredRight, false);
                 else {
@@ -1582,4 +1787,9 @@ bool MainComponent::showsProject() const {
     const Item* it = const_cast<Library&>(lib).current();
     return page == Page::Review && it && it->rpp != nullptr;
 }
+} // namespace mark
+
+namespace mark {
+// the Start card: the drop zone, then what is evaluated (quick selection or preset)
+int MainComponent::startCardHeight() const { return 18 + 222 + 18 + quickSetup.preferredHeight() + 18; }
 } // namespace mark

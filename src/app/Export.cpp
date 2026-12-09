@@ -37,11 +37,15 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
         juce::String h;
         auto item = [&](const char* label, const juce::String& v) { h << "<span class=\"muted\">" << T(label) << "</span><span class=\"mono\">" << v << "</span>"; };
         h << "<div class=\"grid\">";
-        item(N("Integrated"), db(r.integratedLufs, "LUFS"));
-        item(N("True peak"), db(r.truePeakDbtp, "dBTP"));
-        item(N("Loudness range"), juce::String(r.loudnessRangeLu, 1) + " LU");   // i18n: no
-        item(N("Channels"), juce::String(r.channels));
-        item(N("Sample rate"), juce::String(r.sampleRate / 1000.0, r.sampleRate == 44100.0 ? 1 : 0) + " kHz, " + juce::String(r.bitsPerSample) + " bit");   // i18n: no
+        // parameters that are not active in the preset are left out
+        if (!preset.isDisabled("lufs")) item(N("Integrated"), db(r.integratedLufs, "LUFS"));
+        if (!preset.isDisabled("tp")) item(N("True peak"), db(r.truePeakDbtp, "dBTP"));
+        if (!preset.isDisabled("lra")) item(N("Loudness range"), juce::String(r.loudnessRangeLu, 1) + " LU");   // i18n: no
+        if (!preset.isDisabled("channels")) item(N("Channels"), juce::String(r.channels));
+        const bool rate = !preset.isDisabled("rate"), bits = !preset.isDisabled("bits");
+        if (rate || bits)
+            item(N("Sample rate"), (rate ? juce::String(r.sampleRate / 1000.0, r.sampleRate == 44100.0 ? 1 : 0) + " kHz" : juce::String())   // i18n: no
+                                   + (rate && bits ? ", " : "") + (bits ? juce::String(r.bitsPerSample) + " bit" : juce::String()));   // i18n: no
         h << "</div>";
         c.blocks["summary"] = h;
     }

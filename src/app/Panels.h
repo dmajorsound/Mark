@@ -24,11 +24,18 @@ public:
     void paint(juce::Graphics&) override;
     void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
     void resized() override;
-    std::function<void(int)> onSelect;
-    std::function<void(int row)> onContextMenu;      // right-click on a row (the selection already includes it)
-    std::vector<int> selectedRows() const;           // several with Cmd / Shift click
-    void selectRows(const std::vector<int>& rows);   // (the Finish page selects here too)
+    std::function<void(int)> onSelect;                // library index
+    std::function<void(int row)> onContextMenu;      // right-click on a file (library index; the selection includes it)
+    std::vector<int> selectedRows() const;           // library indices; several with Cmd / Shift click
+    void selectRows(const std::vector<int>& rows);   // library indices (the Finish page selects here too)
+    void focusSearch() { search.grabKeyboardFocus(); }
 private:
+    // the files shown: all, or those whose name contains the search text (rows -> library indices)
+    std::vector<int> shown;
+    void rebuildShown();
+    int rowOf(int libIndex) const;
+    juce::TextEditor search;
+    juce::TextButton sortBtn;
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged(int row) override;
@@ -52,6 +59,7 @@ public:
     void mouseExit(const juce::MouseEvent&) override { hover = -1; repaint(); }
     bool jumpRow(int row);                     // to the finding's place in time (again: its next place)
     std::function<void(int)> onJumpToMarker;   // marker id
+    std::function<void(const std::string&, bool)> onIgnore;   // a finding away (true) or back (false)
     double fps = 25.0;
     std::function<void(int)> onPreset;
     std::function<void(int)> onProgramme;   // Dolby E programme
@@ -60,6 +68,11 @@ public:
 private:
     bool showsProgramme() const;
     bool showsModels() const;
+    // the rows: the findings that count, then (if any) "n ignored · show", then the ignored ones (when shown)
+    struct Row { const Check* check = nullptr; bool ignored = false, toggle = false; };
+    std::vector<Row> rows() const;
+    juce::Rectangle<int> xButton(juce::Rectangle<int> row) const { return row.removeFromRight(34).withSizeKeepingCentre(24, 24); }
+    juce::Rectangle<int> rowRect(int r) const;
     int rowAt(juce::Point<int>) const;
     const Marker* firstMarker(const std::string& check) const;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
@@ -68,6 +81,7 @@ private:
     int kTop() const { return (embedded ? 0 : 34) + 46 + (showsProgramme() ? 36 : 0) + (showsModels() ? 36 : 0); }
     Library& lib;
     int hover = -1, scroll = 0, lastRow = -1, nextPlace = 0;
+    bool showIgnored = false, overX = false;
 public:
     bool embedded = false;   // inside the right column with tabs: no own panel and title
 };

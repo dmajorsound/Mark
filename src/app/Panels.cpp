@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "Panels.h"
 #include "Lang.h"
+#include "Settings.h"
 
 namespace mark {
 
@@ -51,15 +52,53 @@ WorkList::WorkList(Library& l) : lib(l) {
     list.setOutlineThickness(0);
     list.setMultipleSelectionEnabled(true);
     addAndMakeVisible(list);
+    // search and order above the list
+    search.setTextToShowWhenEmpty(T("Search name ..."), pal().mu);
+    search.setFont(uiFont(12.5f));
+    search.setIndents(8, 6);
+    search.getProperties().set("hint", "Search · shows only the files whose name contains the text (Esc clears it)"_u);
+    search.onTextChange = [this] { rebuildShown(); refresh(); };
+    search.onEscapeKey = [this] { search.clear(); rebuildShown(); refresh(); unfocusAllComponents(); };
+    search.onReturnKey = [this] { if (!shown.empty() && onSelect) onSelect(shown[0]); };
+    addAndMakeVisible(search);
+    sortBtn.getProperties().set("hint", "Order of the list: as added, last name A-Z or Z-A");
+    sortBtn.onClick = [this] {
+        juce::PopupMenu m;
+        m.addItem(1, T("As added"), true, lib.sortMode() == 0);
+        m.addItem(2, T("Last name A-Z"), true, lib.sortMode() == 1);
+        m.addItem(3, T("Last name Z-A"), true, lib.sortMode() == 2);
+        juce::Component::SafePointer<WorkList> self(this);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sortBtn), [self](int r) { if (self && r > 0) self->lib.setSortMode(r - 1); });
+    };
+    addAndMakeVisible(sortBtn);
     startTimerHz(30);
     getProperties().set("hint", "Files · click to review, Cmd / Shift click selects several, right-click exports, renames or removes · Delete takes the selected files off the list"_u);
 }
 
+void WorkList::rebuildShown() {
+    shown.clear();
+    const juce::String q = search.getText().trim();
+    for (int i = 0; i < lib.size(); ++i)
+        if (q.isEmpty() || lib.at(i).displayName().containsIgnoreCase(q) || lib.at(i).file.getFileName().containsIgnoreCase(q)) shown.push_back(i);
+}
+int WorkList::rowOf(int libIndex) const {
+    for (int r = 0; r < (int)shown.size(); ++r) if (shown[(size_t)r] == libIndex) return r;
+    return -1;
+}
+
 void WorkList::refresh() {
     updating = true;
+    // the selection by file (rows move when the list is sorted or filtered)
+    std::vector<int> sel = selectedRows();
+    rebuildShown();
     list.updateContent();
+    juce::SparseSet<int> set;
+    for (int li : sel) if (const int r = rowOf(li); r >= 0) set.addRange({ r, r + 1 });
+    list.setSelectedRows(set, juce::dontSendNotification);
     // keep a multi-selection as long as it contains the file under review
-    if (lib.selected() >= 0 && !list.isRowSelected(lib.selected())) list.selectRow(lib.selected(), true, true);
+    if (const int r = rowOf(lib.selected()); r >= 0 && !list.isRowSelected(r)) list.selectRow(r, true, true);
+    const juce::String sortText[] = { T("As added"), T("A-Z"), T("Z-A") };
+    sortBtn.setButtonText(sortText[lib.sortMode()]);
     updating = false;
     list.setColour(juce::ListBox::backgroundColourId, pal().pn);
     list.repaint();
@@ -97,14 +136,22 @@ void WorkList::timerCallback() {
     list.repaint();
 }
 
-void WorkList::resized() { list.setBounds(getLocalBounds().withTrimmedTop(34).reduced(1, 0).withTrimmedBottom(8)); }
+void WorkList::resized() {
+    auto r = getLocalBounds().withTrimmedTop(34).reduced(1, 0).withTrimmedBottom(8);
+    auto top = r.removeFromTop(36).reduced(9, 4);
+    const int sw = std::max(juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), T("As added")), juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), "Z-A")) + 26;   // i18n: no
+    sortBtn.setBounds(top.removeFromRight(sw));
+    top.removeFromRight(6);
+    search.setBounds(top);
+    list.setBounds(r);
+}
 
-int WorkList::getNumRows() { return lib.size(); }
+int WorkList::getNumRows() { return (int)shown.size(); }
 
 void WorkList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool selected) {
-    if (row < 0 || row >= lib.size()) return;
+    if (row < 0 || row >= (int)shown.size() || shown[(size_t)row] >= lib.size()) return;
     const auto& p = pal();
-    Item& it = lib.at(row);
+    Item& it = lib.at(shown[(size_t)row]);
     g.fillAll(selected ? p.sel : (row % 2 ? p.zeb : p.pn));
     auto r = juce::Rectangle<int>(0, 0, w, h).reduced(10, 0);
     auto pill = r.removeFromRight(62).toFloat().withSizeKeepingCentre(62.0f, 20.0f);
@@ -142,26 +189,26 @@ void WorkList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool s
 }
 
 void WorkList::selectedRowsChanged(int row) {
-    if (updating || row < 0) return;
-    if (onSelect) onSelect(row);
+    if (updating || row < 0 || row >= (int)shown.size()) return;
+    if (onSelect) onSelect(shown[(size_t)row]);
 }
 
 void WorkList::listBoxItemClicked(int row, const juce::MouseEvent& e) {
-    if (!e.mods.isPopupMenu() || row < 0) return;
+    if (!e.mods.isPopupMenu() || row < 0 || row >= (int)shown.size()) return;
     if (!list.isRowSelected(row)) list.selectRow(row);
-    if (onContextMenu) onContextMenu(row);
+    if (onContextMenu) onContextMenu(shown[(size_t)row]);
 }
 
 std::vector<int> WorkList::selectedRows() const {
     std::vector<int> v;
     const auto sel = list.getSelectedRows();
-    for (int i = 0; i < sel.size(); ++i) v.push_back(sel[i]);
+    for (int i = 0; i < sel.size(); ++i) if (sel[i] >= 0 && sel[i] < (int)shown.size()) v.push_back(shown[(size_t)sel[i]]);
     return v;
 }
 
-void WorkList::selectRows(const std::vector<int>& rows) {
+void WorkList::selectRows(const std::vector<int>& libIndices) {
     juce::SparseSet<int> set;
-    for (int r : rows) if (r >= 0 && r < lib.size()) set.addRange({ r, r + 1 });
+    for (int li : libIndices) if (const int r = rowOf(li); r >= 0) set.addRange({ r, r + 1 });
     updating = true;
     list.setSelectedRows(set, juce::dontSendNotification);
     updating = false;
@@ -170,7 +217,7 @@ void WorkList::selectRows(const std::vector<int>& rows) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 Findings::Findings(Library& l) : lib(l) {
-    for (int i = 0; i < (int)lib.presets().size(); ++i) preset.addItem(T(lib.presets()[(size_t)i].name), i + 1);
+    fillPresetCombo(preset, lib.presets(), true);
     preset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     preset.onChange = [this] { if (onPreset) onPreset(preset.getSelectedId() - 1); };
     preset.getProperties().set("hint", "Exercise preset · the delivery rules every file is checked against"_u);
@@ -178,7 +225,7 @@ Findings::Findings(Library& l) : lib(l) {
     programme.onChange = [this] { if (onProgramme && programme.getSelectedId() > 0) onProgramme(programme.getSelectedId() - 1); };
     programme.getProperties().set("hint", "Dolby E · the programme MARK decodes, plays and checks"_u);
     addChildComponent(programme);
-    models.getProperties().set("hint", "M&E check: Silero VAD, Demucs and Whisper small (all MIT), downloaded once into the data folder"_u);
+    models.getProperties().set("hint", "M&E and speech check: Silero VAD, Demucs, Whisper small (MIT) and Qwen3 4B (Apache 2.0), downloaded once into the data folder"_u);
     models.onClick = [this] { lib.downloadSpeechModels(); };
     addChildComponent(models);
     getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one"_u);
@@ -186,11 +233,13 @@ Findings::Findings(Library& l) : lib(l) {
 
 bool Findings::showsModels() const {
     const int pi = lib.presetIndex();
-    if (pi < 0 || pi >= (int)lib.presets().size() || !lib.presets()[(size_t)pi].meCheck) return false;
+    if (pi < 0 || pi >= (int)lib.presets().size()) return false;
+    const Preset& p = lib.presets()[(size_t)pi];
+    if (!p.meCheck && !p.senseCheck) return false;
     if (lib.downloadingModels()) return true;
-    // only while the selected file still waits for its voice search
+    // only while the selected file still waits for its voice search or speech check
     auto* it = const_cast<Library&>(lib).current();
-    return it && !it->report.me.done && !Library::speechModelsReady();
+    return it && ((p.meCheck && !it->report.me.done) || (p.senseCheck && !it->report.sense.done)) && !lib.missingModels().empty();
 }
 
 bool Findings::showsProgramme() const {
@@ -199,6 +248,7 @@ bool Findings::showsProgramme() const {
 }
 
 void Findings::refresh() {
+    if (!preset.isPopupActive()) fillPresetCombo(preset, lib.presets(), true);   // names, folders and order may have changed
     preset.setSelectedId(lib.presetIndex() + 1, juce::dontSendNotification);
     const bool show = showsProgramme();
     if (show) {
@@ -212,7 +262,7 @@ void Findings::refresh() {
     if (showM) {
         models.setButtonText(lib.downloadingModels() ? lib.modelDownloadText
                              : lib.modelDownloadFailed ? lib.modelDownloadText + T(" · try again")
-                             : TF("Download the M&E speech models ({1} MB)", (int)std::lround(Library::missingModelMegabytes())));
+                             : TF("Download the speech models ({1} MB)", (int)std::lround(lib.missingMegabytes())));
         models.setEnabled(!lib.downloadingModels());
     }
     if (show != programme.isVisible() || showM != models.isVisible()) { programme.setVisible(show); models.setVisible(showM); resized(); }
@@ -225,22 +275,33 @@ void Findings::resized() {
     models.setBounds(10, (programme.isVisible() ? programme.getBottom() : preset.getBottom()) + 8, getWidth() - 20, 28);
 }
 
-int Findings::rowHeight() const {
+std::vector<Findings::Row> Findings::rows() const {
+    std::vector<Row> out;
     auto* it = const_cast<Library&>(lib).current();
-    const int n = it ? (int)it->checks.size() : 0;
+    if (!it) return out;
+    for (const auto& c : it->checks) out.push_back({ &c, false, false });
+    if (!it->ignoredList.empty()) {
+        out.push_back({ nullptr, false, true });
+        if (showIgnored) for (const auto& c : it->ignoredList) out.push_back({ &c, true, false });
+    }
+    return out;
+}
+
+int Findings::rowHeight() const {
+    const int n = (int)rows().size();
     return n * 44 <= listHeight() ? 44 : 34;
 }
 
+juce::Rectangle<int> Findings::rowRect(int r) const { return { 0, kTop() + r * rowHeight() - scroll, getWidth(), rowHeight() }; }
+
 int Findings::rowAt(juce::Point<int> pt) const {
-    auto* it = const_cast<Library&>(lib).current();
-    if (!it || pt.y < kTop() || pt.y >= kTop() + listHeight()) return -1;
+    if (pt.y < kTop() || pt.y >= kTop() + listHeight()) return -1;
     const int r = (pt.y - kTop() + scroll) / rowHeight();
-    return r < (int)it->checks.size() ? r : -1;
+    return r < (int)rows().size() ? r : -1;
 }
 
 void Findings::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) {
-    auto* it = lib.current();
-    const int n = it ? (int)it->checks.size() : 0;
+    const int n = (int)rows().size();
     const int maxScroll = std::max(0, n * rowHeight() - listHeight());
     scroll = juce::jlimit(0, maxScroll, scroll - (int)std::lround(w.deltaY * 120.0f));
     repaint();
@@ -272,16 +333,26 @@ void Findings::paint(juce::Graphics& g) {
         g.restoreState();
         return;
     }
-    const int rh = rowHeight(), n = (int)it->checks.size();
+    const auto rs = rows();
+    const int rh = rowHeight(), n = (int)rs.size();
     scroll = juce::jlimit(0, std::max(0, n * rh - listHeight()), scroll);
     {
         juce::Graphics::ScopedSaveState clipRows(g);
         g.reduceClipRegion(0, kTop(), getWidth(), listHeight());
+        int stripe = 0;
         for (int r = 0; r < n; ++r) {
-            const auto& c = it->checks[(size_t)r];
-            auto row = juce::Rectangle<int>(0, kTop() + r * rh - scroll, getWidth(), rh);
-            if (row.getBottom() < kTop() || row.getY() > kTop() + listHeight()) continue;
-            g.setColour(r == hover ? p.btnHi : (r % 2 ? p.zeb : p.pn));
+            auto row = rowRect(r);
+            if (row.getBottom() < kTop() || row.getY() > kTop() + listHeight()) { ++stripe; continue; }
+            if (rs[(size_t)r].toggle) {   // the row that shows / hides the ignored findings
+                g.setColour(r == hover ? p.btnHi : p.pn); g.fillRect(row);
+                g.setColour(p.ln); g.fillRect(row.getX() + 10, row.getY(), row.getWidth() - 20, 1);
+                g.setFont(uiFont(12.0f)); g.setColour(r == hover ? p.ink : p.mu);
+                g.drawText((showIgnored ? TF("{1} ignored · hide", (int)it->ignoredList.size()) : TF("{1} ignored · show", (int)it->ignoredList.size())), row.reduced(12, 0), juce::Justification::centredLeft, false);
+                continue;
+            }
+            const auto& c = *rs[(size_t)r].check;
+            const bool ign = rs[(size_t)r].ignored;
+            g.setColour(r == hover ? p.btnHi : (stripe++ % 2 ? p.zeb : p.pn));
             g.fillRect(row);
             auto in = row.reduced(10, 0);
             // as wide as the widest of the four words in MARK's language (German "Warnung" is longer than "Warn")
@@ -291,29 +362,49 @@ void Findings::paint(juce::Graphics& g) {
                 for (Status st : { Status::Pass, Status::Warn, Status::Fail, Status::Info })
                     chipW = std::max(chipW, juce::GlyphArrangement::getStringWidthInt(uiFont(10.5f, true), statusText(st)) + 18);
             }
-            drawChip(g, in.removeFromLeft(chipW).toFloat().withSizeKeepingCentre((float)chipW, 20.0f), statusText(c.status), statusColour(c.status));
+            drawChip(g, in.removeFromLeft(chipW).toFloat().withSizeKeepingCentre((float)chipW, 20.0f), statusText(c.status), ign ? p.mu : statusColour(c.status));
             in.removeFromLeft(8);
-            const Marker* m = firstMarker(c.id);
-            if (m) {
+            // on hover: x (ignore) for warnings and fails, the round arrow (back) for ignored ones
+            const bool canX = ign || c.status == Status::Warn || c.status == Status::Fail;
+            if (r == hover && canX) {
+                const auto xb = xButton(row);
+                g.setColour(overX ? p.ink.withAlpha(0.12f) : p.ink.withAlpha(0.0f)); g.fillRoundedRectangle(xb.toFloat(), 5.0f);
+                g.setColour(overX ? p.ink : p.mu);
+                const auto xc = xb.toFloat().reduced(7.0f);
+                if (!ign) {
+                    g.drawLine(xc.getX(), xc.getY(), xc.getRight(), xc.getBottom(), 1.6f);
+                    g.drawLine(xc.getRight(), xc.getY(), xc.getX(), xc.getBottom(), 1.6f);
+                } else {
+                    juce::Path a; a.addCentredArc(xc.getCentreX(), xc.getCentreY(), 5.0f, 5.0f, 0.0f, -2.4f, 2.0f, true);
+                    g.strokePath(a, juce::PathStrokeType(1.5f));
+                    juce::Path head; const float hx = xc.getCentreX() + 5.0f * std::sin(-2.4f), hy = xc.getCentreY() - 5.0f * std::cos(-2.4f);
+                    head.addTriangle(hx - 3.0f, hy - 1.0f, hx + 2.0f, hy - 3.5f, hx + 1.0f, hy + 2.5f);
+                    g.fillPath(head);
+                }
+                in.setRight(xb.getX() - 4);
+            }
+            const Marker* m = ign ? nullptr : firstMarker(c.id);
+            if (m && in.getWidth() > 160) {
                 g.setFont(monoFont(11.5f, false)); g.setColour(p.ink);
                 g.drawText(juce::String(formatTimecode(it->tcStart + m->time, fps)), in.removeFromRight(100), juce::Justification::centredRight, false);
                 in.removeFromRight(6);
             }
+            const juce::Colour ink = ign ? p.mu : p.ink;
             if (rh >= 44) {
-                g.setFont(uiFont(12.5f)); g.setColour(p.ink);
+                g.setFont(uiFont(12.5f)); g.setColour(ink);
                 g.drawText(c.label, in.withHeight(20).withY(row.getY() + 3), juce::Justification::bottomLeft, true);
                 g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-                g.drawText(c.value, in.withHeight(17).withY(row.getY() + 23), juce::Justification::topLeft, true);
+                g.drawText(ign ? T("ignored: does not count") : juce::String(c.value), in.withHeight(17).withY(row.getY() + 23), juce::Justification::topLeft, true);
             } else {
                 // one line: the label left, the value after it (cut if it does not fit)
-                g.setFont(uiFont(12.5f)); g.setColour(p.ink);
+                g.setFont(uiFont(12.5f)); g.setColour(ink);
                 const juce::String label(c.label);
                 const int lw = std::min(in.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), label) + 2);
                 g.drawText(label, in.removeFromLeft(lw), juce::Justification::centredLeft, true);
                 in.removeFromLeft(10);
                 if (in.getWidth() >= 44) {   // the value only where it has room (the full text is in the hint)
                     g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-                    g.drawText(c.value, in, juce::Justification::centredLeft, true);
+                    g.drawText(ign ? T("ignored: does not count") : juce::String(c.value), in, juce::Justification::centredLeft, true);
                 }
             }
         }
@@ -332,25 +423,47 @@ void Findings::paint(juce::Graphics& g) {
 
 void Findings::mouseMove(const juce::MouseEvent& e) {
     const int r = rowAt(e.getPosition());
-    if (r != hover) { hover = r; repaint(); }
+    const auto rs = rows();
+    const Row* row = r >= 0 ? &rs[(size_t)r] : nullptr;
+    const bool canX = row && row->check && (row->ignored || row->check->status == Status::Warn || row->check->status == Status::Fail);
+    const bool ox = canX && xButton(rowRect(r)).contains(e.getPosition());
+    if (r != hover || ox != overX) { hover = r; overX = ox; repaint(); }
     auto* it = lib.current();
-    // a pointing hand over findings that have a place in time (a click jumps there)
-    setMouseCursor(it && r >= 0 && firstMarker(it->checks[(size_t)r].id) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-    if (it && r >= 0) {
-        const auto& c = it->checks[(size_t)r];
+    // a pointing hand where a click does something: the x, the toggle row, findings with a place in time
+    const bool clickable = ox || (row && row->toggle) || (row && row->check && !row->ignored && firstMarker(row->check->id));
+    setMouseCursor(clickable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    if (ox) getProperties().set("hint", row->ignored ? T("Count this finding again (and show its markers)") : T("Ignore this finding: out of the list, the QC suggestion, the points and the sheets"));
+    else if (row && row->toggle) getProperties().set("hint", T("Show or hide the ignored findings (to take one back)"));
+    else if (it && row && row->check) {
+        const auto& c = *row->check;
         getProperties().set("hint", juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " · "_u + juce::String(c.hint)));
     }
-    else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one"_u);
+    else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one. x on the right: ignore it"_u);
 }
 
-void Findings::mouseDown(const juce::MouseEvent& e) { jumpRow(rowAt(e.getPosition())); }   // at once, on the press
+void Findings::mouseDown(const juce::MouseEvent& e) {
+    const int r = rowAt(e.getPosition());
+    const auto rs = rows();
+    if (r < 0) return;
+    const Row row = rs[(size_t)r];
+    if (row.toggle) { showIgnored = !showIgnored; repaint(); return; }
+    const bool canX = row.check && (row.ignored || row.check->status == Status::Warn || row.check->status == Status::Fail);
+    if (canX && xButton(rowRect(r)).contains(e.getPosition())) {
+        const std::string id = row.check->id;   // copied: the list changes under it
+        hover = -1; overX = false; lastRow = -1;
+        if (onIgnore) onIgnore(id, !row.ignored);
+        return;
+    }
+    if (!row.ignored) jumpRow(r);   // at once, on the press
+}
 
 // a finding with a place in time: the playhead goes there; clicking the same finding again goes to its next place
 bool Findings::jumpRow(int r) {
+    const auto rs = rows();
     auto* it = lib.current();
-    if (!it || r < 0 || r >= (int)it->checks.size()) return false;
+    if (!it || r < 0 || r >= (int)rs.size() || !rs[(size_t)r].check || rs[(size_t)r].ignored) return false;
     std::vector<const Marker*> at;
-    for (const auto& m : it->markers) if (m.check == it->checks[(size_t)r].id && !m.ignored) at.push_back(&m);
+    for (const auto& m : it->markers) if (m.check == rs[(size_t)r].check->id && !m.ignored) at.push_back(&m);
     if (at.empty()) { lastRow = -1; return false; }
     std::sort(at.begin(), at.end(), [](const Marker* a, const Marker* b) { return a->time < b->time; });
     nextPlace = r == lastRow ? (nextPlace + 1) % (int)at.size() : 0;
@@ -442,7 +555,9 @@ void MarkerList::selectedRowsChanged(int row) {
 
 void MarkerList::listBoxItemClicked(int row, const juce::MouseEvent& e) {
     auto* it = lib.current();
-    if (e.mods.isAltDown() && it && row >= 0 && row < (int)it->markers.size() && onDelete) onDelete(it->markers[(size_t)row].id);
+    if (!it || row < 0 || row >= (int)it->markers.size()) return;
+    if (e.mods.isAltDown()) { if (onDelete) onDelete(it->markers[(size_t)row].id); return; }
+    if (onSelect) onSelect(it->markers[(size_t)row].id);   // a click on the selected row jumps again
 }
 
 void MarkerList::listBoxItemDoubleClicked(int row, const juce::MouseEvent&) {

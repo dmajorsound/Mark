@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "Music.h"
 #include "SpeechCheck.h"
 
 namespace mark {
@@ -85,6 +86,8 @@ struct Report {
     int dataPair = -1, dataBits = 0, dataType = -1;
     DolbyEInfo dolbyE;              // the audio is a decoded Dolby E programme
     MeResult me;                    // M&E check: voices found (filled later by the speech search, src/speech)
+    MusicResult music;              // music cut: beat jumps and the loop seam (hints only)
+    SenseResult sense;              // speech sense and grammar (filled later by the speech search + language model)
 
     // problems found at a place
     int clippedRuns = 0;

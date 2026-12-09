@@ -34,6 +34,41 @@ struct MeResult {
     int regions = 0;               // stretches separated and listened to
 };
 
+// Speech sense and grammar: every sentence Whisper understood, judged by a small local language model
+struct SenseHit {
+    enum class Verdict { Ok, Grammar, Nonsense, Unclear };
+    double t0 = 0.0, t1 = 0.0;     // seconds from the file start
+    std::string text;              // the sentence as Whisper heard it
+    std::string language;          // "de", "en"
+    Verdict verdict = Verdict::Ok;
+    std::string reason;            // the model's short reason (in the language of the sentence)
+    double confidence = 0.0;       // Whisper's mean token probability: low = maybe misheard, not the student's fault
+};
+
+struct SenseResult {
+    bool done = false;
+    std::string error;             // why it could not run, in English (translated where shown)
+    bool needModels = false;       // the models are not downloaded yet
+    double modelMegabytes = 0.0;
+    std::vector<SenseHit> sentences;
+    int flagged() const { int n = 0; for (auto& s : sentences) if (s.verdict == SenseHit::Verdict::Grammar || s.verdict == SenseHit::Verdict::Nonsense) ++n; return n; }
+};
+
+// a stretch of text Whisper heard (one of its segments), in file seconds
+struct TimedText {
+    double t0 = 0.0, t1 = 0.0;
+    std::string text, language;
+    double confidence = 0.0;
+};
+// Joins Whisper's segments and cuts them into sentences at . ! ? (not after abbreviations or numbers), at a pause of
+// more than 1.5 s and at a change of language. Times inside a segment are spread by the characters. Sentences under
+// three words are dropped (a "Yes." has nothing to judge).
+std::vector<SenseHit> splitSentences(const std::vector<TimedText>& segments);
+
+// Parses the language model helper's answer for one sentence: one line "OK", "GRAMMAR: <reason>" or
+// "NONSENSE: <reason>" (anything else: Unclear). Plain function so it can be unit-tested.
+SenseHit::Verdict parseSenseVerdict(const std::string& answer, std::string& reason);
+
 // How strict the M&E check is (per preset):
 //   0 lenient: only clearly understandable sentences fail; walla is ignored
 //   1 normal:  understandable words fail; walla is a note (Info)

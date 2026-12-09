@@ -56,6 +56,9 @@ public:
     // clip snap: 0 off, 1 frames, 2 seconds (an app setting: kept by the main window)
     void setSnap(int mode);
     std::function<void(int)> onSnapChanged;
+    // the picture off for this file (audio-only submissions): nothing plays along; the clips stay for later
+    void setPictureOff(bool off);
+    std::function<void(bool)> onPictureOffChanged;
     void setViewForTests(double start, double span) { viewStart = start; viewSpan = span; clampView(); repaint(); }
     void chooseFiles();
     // for the snapshot test: render the frame at t now (blocking)
@@ -108,6 +111,8 @@ private:
     juce::TextEditor offsetField;   // the picture's offset against the audio, typed as timecode
     juce::Label snapLabel { {}, T("Snap") };
     juce::ComboBox snapBox;
+    juce::TextButton offBtn { T("Picture off") }, clearBtn { T("Remove all") };
+    bool off = false;
     juce::TextButton zoomOut { juce::String::fromUTF8("\xe2\x88\x92") }, zoomIn { "+" }, zoomFit { T("Fit") };   // i18n: no (the minus sign)
     juce::Image frame; juce::String frameClip; double frameTime = -1.0;
     int snap = 1;

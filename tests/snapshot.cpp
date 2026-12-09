@@ -252,13 +252,24 @@ int main(int argc, char** argv) {
             juce::File wav;
             for (int i = 0; i < mc.library().size(); ++i) if (mc.library().at(i).file.getFileName().startsWith("Huber")) { wav = mc.library().at(i).file; mc.library().select(i); }
             const juce::File rpp = wav.withFileExtension("rpp");
+            // a session like a student's: colours, a folder, gains, fades and crossfades, FX, volume and pan envelopes
             juce::String t = "<REAPER_PROJECT 0.1 \"7.27/macOS-arm64\" 1733650000\n  RENDER_RANGE 0 4 34 18 1000\n  PROJOFFS 0 0 0\n  MARKER 1 6 Tuer 0 0 1\n";
             const char* names[] = { "DX", "Foley", "Atmo", "Musik", "FX" };
+            const char* colours[] = { "16777471", "16809984", "33521664", "16744576", "26214655" };
             for (int k = 0; k < 5; ++k) {
-                t << "  <TRACK\n    NAME " << names[k] << "\n";
+                t << "  <TRACK\n    NAME " << names[k] << "\n    PEAKCOL " << colours[k] << "\n";
+                if (k == 0) t << "    <FXCHAIN\n      BYPASS 0 0 0\n      <VST \"VST: ReaEQ (Cockos)\" reaeq 0\n      >\n      BYPASS 0 0 0\n      <VST \"VST: ReaComp (Cockos)\" reacomp 0\n      >\n    >\n";
+                if (k == 3) t << "    MUTESOLO 0 0 0\n    <VOLENV2\n      ACT 1 -1\n      VIS 1 1 1\n      PT 0 1 0\n      PT 8 1 0\n      PT 11 0.25 0\n      PT 20 0.25 0\n      PT 24 1 0\n    >\n";
+                if (k == 4) t << "    <PANENV2\n      ACT 1 -1\n      PT 0 0 0\n      PT 15 0.8 2\n      PT 30 -0.8 0\n    >\n";
                 for (int n = 0; n < 4; ++n) {
-                    const double pos = 4.0 + k * 1.3 + n * 7.5, len = k == 2 ? 14.0 : 3.0 + n;
-                    t << "    <ITEM\n      POSITION " << pos << "\n      LENGTH " << len << "\n      NAME \"" << names[k] << "_" << (n + 1) << "\"\n    >\n";
+                    // Atmo: long items that overlap with a crossfade
+                    const double pos = k == 2 ? 4.0 + n * 12.0 : 4.0 + k * 1.3 + n * 7.5, len = k == 2 ? 14.0 : 3.0 + n;
+                    t << "    <ITEM\n      POSITION " << pos << "\n      LENGTH " << len << "\n";
+                    t << "      FADEIN 1 " << (k == 2 && n > 0 ? "2" : "0.3") << " 0 1 0 0 0\n      FADEOUT 1 " << (k == 2 ? "2" : "0.5") << " 0 1 0 0 0\n";
+                    t << "      VOLPAN " << (k == 1 && n == 1 ? "0.5" : k == 0 && n == 2 ? "1.41" : "1") << " 0 " << (k == 4 && n == 3 ? "-1" : "1") << " -1\n";
+                    t << "      NAME \"" << names[k] << "_" << (n + 1) << "\"\n";
+                    if (k == 1 && n == 0) t << "      <TAKEFX\n        <VST \"VST3: Pro-Q 3 (FabFilter)\" x\n        >\n      >\n";
+                    t << "    >\n";
                 }
                 t << "  >\n";
             }
@@ -268,10 +279,31 @@ int main(int argc, char** argv) {
             mc.refreshAllForTests();
             mc.showPage(MainComponent::Page::Review);
             mc.seekTo(9.6);
+            // the volume and pan envelopes of all tracks (V and P with no track selected)
+            mc.keyPressed(juce::KeyPress('v', {}, 'v'));
+            mc.keyPressed(juce::KeyPress('p', {}, 'p'));
+            // a finding ignored: out of the list, shown again under "1 ignored"
+            if (auto* it = mc.library().current(); it && !it->checks.empty()) {
+                for (auto& c : it->checks) if (c.status == Status::Warn || c.status == Status::Fail) { const auto id = c.id; mc.library().setCheckIgnored(*it, id, true); break; }
+                std::printf("ignored: %d, left: %d\n", (int)it->ignoredList.size(), (int)it->checks.size());
+            }
             shot(mc, out, "26_reaper_project_dark");
             mc.setThemeMode(ThemeMode::Light);
             shot(mc, out, "26_reaper_project_light");
             mc.setThemeMode(ThemeMode::Dark);
+            // reset: a reviewed file goes back to MARK's suggestion
+            for (int i = 0; i < mc.library().size(); ++i) {
+                auto& it = mc.library().at(i);
+                if (!it.file.getFileName().startsWith("Bauer")) continue;
+                const bool before = it.reviewed;
+                const double pts = it.result.exercisePoints;
+                // (the reset is checked on Bauer, then his review is put back for the later shots)
+                const auto input = it.input; const auto comment = it.comment; const int qc = it.qcChoice; const bool rev = it.reviewed;
+                mc.library().resetReview(it, false);
+                std::printf("reset: reviewed %d -> %d, comment %s, points %.1f -> suggestion %.1f\n", (int)before, (int)it.reviewed, it.comment.empty() ? "cleared" : "KEPT", pts, it.result.exercisePoints);
+                it.input = input; it.comment = comment; it.qcChoice = qc; it.reviewed = rev;
+                mc.library().computeResultForTests(it);
+            }
             if (auto* it = mc.library().current()) std::printf("rpp: %s, %d tracks, render start %.1f s\n", it->rppFile.getFileName().toRawUTF8(), it->rpp ? (int)it->rpp->tracks.size() : -1, it->rpp ? it->rpp->renderStart : -1.0);
         }
         mc.showPage(MainComponent::Page::Review);
@@ -475,6 +507,14 @@ int main(int argc, char** argv) {
                     const juce::File f = out.getChildFile("13_settings_3_grading.png");
                     f.deleteFile();
                     if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                    // the criteria with their help text, at the bottom of the page
+                    if (auto* v = lastViewport(c3)) {
+                        v->setViewPosition(0, 100000); juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                        const auto img2 = c3->createComponentSnapshot(c3->getLocalBounds(), true, 2.0f);
+                        const juce::File f2 = out.getChildFile("13_settings_3_criteria.png");
+                        f2.deleteFile();
+                        if (auto os = f2.createOutputStream()) png.writeImageToStream(img2, *os);
+                    }
                 }
                 mc.openSettings(4);
             }
@@ -642,6 +682,38 @@ int main(int argc, char** argv) {
                 mc.metersForTests().setForTests({ -9.5f, -7.0f });
                 mc.resized();
                 shot(mc, out, "23_me_results");
+                // music cut and speech check (results set by hand: the analysis is tested in mark_core_tests,
+                // the language model only runs with its model in the build check)
+                {
+                    const auto before = mc.library().presets();
+                    const int beforeIdx = mc.library().presetIndex();
+                    auto ps = before;
+                    Preset x = ps[(size_t)mc.library().quickIndex()];
+                    x.quick = false; x.name = "Musik und Sprache (Test)"; x.musicCheck = true; x.senseCheck = true; x.channels = 2;
+                    ps.push_back(x);
+                    MusicResult mr; mr.done = true; mr.rhythmic = true; mr.bpm = 118.0; mr.confidence = 0.8; mr.loopShiftMs = 92.0;
+                    MusicHit j; j.kind = MusicHit::Kind::BeatJump; j.time = 16.3; j.value = -126.0;
+                    MusicHit lb; lb.kind = MusicHit::Kind::LoopBeat; lb.time = it->report.durationSec - 1.0; lb.value = 92.0;
+                    mr.hits = { j, lb };
+                    it->report.music = mr;
+                    SenseResult sr; sr.done = true;
+                    SenseHit s1; s1.t0 = 4.2; s1.t1 = 6.0; s1.text = "Ich habe dem Hund gestern gesehen."; s1.language = "de"; s1.verdict = SenseHit::Verdict::Grammar; s1.reason = "Akkusativ: den Hund"; s1.confidence = 0.88;
+                    SenseHit s2; s2.t0 = 8.0; s2.t1 = 9.5; s2.text = "Wir gehen morgen ins Kino."; s2.language = "de"; s2.confidence = 0.92;
+                    SenseHit s3; s3.t0 = 27.5; s3.t1 = 29.4; s3.text = "The door was open because it was closed."; s3.language = "en"; s3.verdict = SenseHit::Verdict::Nonsense; s3.reason = "contradiction: open because closed"; s3.confidence = 0.81;
+                    sr.sentences = { s1, s2, s3 };
+                    it->report.sense = sr;
+                    mc.library().setPresets(ps, (int)ps.size() - 1);
+                    mc.refreshAllForTests();
+                    mc.seekTo(16.3);
+                    mc.resized();
+                    shot(mc, out, "24_music_speech");
+                    int music = 0, sense = 0;
+                    for (auto& m : it->markers) { if (m.check == "music") ++music; if (m.check == "sense") ++sense; }
+                    std::printf("music and speech: %d music markers, %d speech markers\n", music, sense);
+                    if (music != 2 || sense != 2) return 1;
+                    mc.library().setPresets(before, beforeIdx);
+                    mc.refreshAllForTests();
+                }
                 // switching the language while MARK runs: everything on screen, the findings and the markers change
                 const Lang before = language();
                 mc.setAppLanguage(before == Lang::De ? Lang::En : Lang::De);
@@ -671,6 +743,34 @@ int main(int argc, char** argv) {
             }
         }
         mc.setStudioMode(false);
+    // finishing: the export window, then "Finish the review" empties the list and deletes the temporary files
+    {
+        const juce::File tmp = appDataFolder().getChildFile("Sessions").getChildFile("Uebung3_Abgaben");
+        tmp.createDirectory();
+        juce::MemoryBlock mb(3 * 1024 * 1024, true);
+        tmp.getChildFile("Huber_Lena_Mix.wav").replaceWithData(mb.getData(), mb.getSize());
+        auto alertShot = [&out](const juce::String& name) -> juce::AlertWindow* {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+            for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+                if (auto* a = dynamic_cast<juce::AlertWindow*>(juce::TopLevelWindow::getTopLevelWindow(i))) {
+                    const auto img = a->createComponentSnapshot(a->getLocalBounds(), true, 2.0f);
+                    juce::PNGImageFormat png;
+                    const juce::File f = out.getChildFile(name + ".png");
+                    f.deleteFile();
+                    if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                    return a;
+                }
+            return nullptr;
+        };
+        const int before = mc.library().size();
+        mc.showExportDone(TF("Moodle export: {1} feedback sheets", before) + TF(", worksheet with {1} grades", before), juce::File::getSpecialLocation(juce::File::tempDirectory));
+        if (auto* a = alertShot("26_export_done")) a->exitModalState(0);
+        mc.finishReview();
+        if (auto* a = alertShot("27_finish_review")) a->exitModalState(1);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+        std::printf("finish: list %d -> %d, temporary files %s\n", before, mc.library().size(), tmp.exists() ? "STILL THERE (FAIL)" : "deleted");
+        if (tmp.exists() || mc.library().size() != 0) return 1;
+    }
     }
     return 0;
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 // The files of a review session: decoded and analysed in the background (batch is the standard: every dropped file
 // is analysed at once, two at a time). Only the selected file keeps its audio in memory; the others keep their
 // report, overview peaks and spectrogram.
@@ -9,6 +10,7 @@
 #include "../core/Preset.h"
 #include "../core/Rename.h"
 #include "../core/Rpp.h"
+#include "../speech/Speech.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
@@ -48,7 +50,10 @@ struct Item {
     juce::String error, format;           // format, e.g. WAV, PCM 48 kHz 24 bit
     std::shared_ptr<const Audio> audio;   // only for the selected item
     Report report;
-    std::vector<Check> checks;
+    std::vector<Check> checks;        // the findings that count (without the ignored ones)
+    // findings Bernd clicked away: out of the list, the QC suggestion, the points and the sheets; their markers hidden
+    std::set<std::string> ignoredChecks;
+    std::vector<Check> ignoredList;
     Verdict verdict = Verdict::Approved;
     std::vector<Marker> markers;
     int nextMarkerId = 1;
@@ -59,6 +64,7 @@ struct Item {
     MoodleName moodle;
     std::string firstName, lastName;
     juce::String displayName() const;
+    int order = 0;                    // when it was added (the list's "as added" order)
 
     // Bernd's review: kept on disk (Reviews folder), so nothing is lost when MARK quits
     ReviewInput input;
@@ -75,11 +81,20 @@ struct Item {
     bool meRunning = false;
     double meProgress = 0.0;
     juce::String meStage;
+    // speech sense and grammar (Whisper, then the language model helper; also after the analysis)
+    bool senseRunning = false;
+    double senseProgress = 0.0;
+    juce::String senseStage;
     std::shared_ptr<Reel> reel;       // the picture reference (video clips), nullptr until Bernd opens it
     // the student's REAPER project, shown as an arrangement under the player (the sound stays the file's)
     juce::File rppFile;
     std::shared_ptr<const RppProject> rpp;
-    int rppFrames = 0;                // Bernd's correction of the offset (frames), on top of the render range's start
+    int rppFrames = 0;                // Bernd's correction of the offset (frames), on top of the start below
+    int rppStart = -2;                // where the file begins in the project: -2 auto (its region, else the render
+                                      // range), -1 the render range, -3 the project start, >= 0 that region (markers index)
+    double rppStartSeconds() const;   // project time of the file's first sample (without the frame correction)
+    juce::String rppStartName() const;
+    bool pictureOff = false;          // audio only: the picture does not play along with this file
 };
 
 // where MARK keeps its data: macOS ~/Library/Application Support/dmajorsound/MARK, Windows %APPDATA%/dmajorsound/MARK
@@ -110,6 +125,9 @@ public:
     int size() const { return (int)items.size(); }
     Item& at(int i) { return *items[(size_t)i]; }
     int selected() const { return sel; }
+    // the list's order: 0 as added, 1 last name A-Z, 2 last name Z-A (kept for files added later)
+    void setSortMode(int mode);
+    int sortMode() const { return sortBy; }
     void select(int i);                               // loads the audio of that file (for the player)
     void remove(std::vector<int> items);              // off the list (the files and their reviews stay on disk)
     std::shared_ptr<Reel> sharedReel;                 // "Same picture for all files": one reel for every file
@@ -118,6 +136,12 @@ public:
 
     const std::vector<Preset>& presets() const { return presetList; }
     int presetIndex() const { return preset; }
+    int quickIndex() const;   // the Start page's quick selection (always there)
+    void setCheckIgnored(Item& it, const std::string& checkId, bool ignore);   // a finding away (or back)
+    // the review back to the start: QC choice, points, late days, feedback text, ignored findings and markers,
+    // edited marker texts; withMarkers: Bernd's own markers go too. The analysis and the REAPER project stay.
+    void resetReview(Item& it, bool withMarkers);
+    void computeResultForTests(Item& it) { computeResult(it); reviewChanged(it); }
     void setPreset(int i);                            // checks and automatic markers again, hand markers stay
     void setPresets(std::vector<Preset> p, int index);    // after the preset editor
     const GradeScale& scale() const { return gradeScale; }
@@ -147,6 +171,12 @@ public:
     double modelDownloadProgress = 0.0;
     bool modelDownloadFailed = false;                 // the last download stopped with an error
     void startSpeechSearch();                         // every file of an M&E preset that has not been searched
+    // ---- speech sense and grammar: Silero VAD + Whisper (as above) and a language model (mark-sense helper) ----
+    static bool senseModelsReady();                   // VAD, Whisper and the language model
+    static juce::File senseHelper();                  // the mark-sense program next to MARK (Contents/MacOS)
+    // what the current preset needs and is not downloaded yet (M&E and / or the sense check)
+    std::vector<SpeechModelInfo> missingModels() const;
+    double missingMegabytes() const;
 
     // ---- batch renaming (before the analysis): the files on disk get the new names ----
     std::vector<RenamePlan> planRename(const std::vector<int>& items, const std::vector<RenameRule>& rules) const;
@@ -161,12 +191,14 @@ public:
 private:
     struct Job;
     struct SpeechJob;
+    struct SenseJob;
     struct ModelDownload;
     std::unique_ptr<ModelDownload> modelDownload;
     std::vector<RenameInput> renameInputs(const std::vector<int>& items) const;
     std::vector<std::pair<juce::File, juce::File>> lastRename;   // the last batch (from, to), for Undo
     bool downloading = false;
     void startSpeech(Item& it);
+    void startSense(Item& it);
     void handleAsyncUpdate() override;
     void apply(Item& it);
     void computeResult(Item& it);
@@ -190,12 +222,14 @@ private:
     std::vector<std::unique_ptr<Item>> items;
     std::vector<std::unique_ptr<Item>> removedItems;   // still alive for jobs that are running
     std::vector<Preset> presetList;
-    int preset = 0, sel = -1;
+    int preset = 0, sel = -1, sortBy = 0, nextOrder = 0;
+    void sortItems();
     juce::ThreadPool pool { 2 };
     juce::ThreadPool speechPool { 1 };   // one voice search at a time (it uses every core)
     std::shared_ptr<std::atomic<bool>> alive;
     friend struct Job;
     friend struct SpeechJob;
+    friend struct SenseJob;
 };
 
 } // namespace mark

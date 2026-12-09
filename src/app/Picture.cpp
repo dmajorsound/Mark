@@ -195,6 +195,20 @@ PictureView::PictureView() : server(std::make_unique<Server>()) {
     zoomIn.setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
     zoomFit.setConnectedEdges(juce::Button::ConnectedOnLeft);
     for (juce::Component* c : { (juce::Component*)&snapLabel, (juce::Component*)&snapBox, (juce::Component*)&zoomOut, (juce::Component*)&zoomIn, (juce::Component*)&zoomFit }) addAndMakeVisible(c);
+    // decouple the picture from the audio: off for this file, or all clips away
+    offBtn.setClickingTogglesState(true);
+    offBtn.getProperties().set("hint", "Picture off for this file (audio-only submissions): nothing plays along. The clips stay; switch on again any time");
+    offBtn.onClick = [this] { if (onPictureOffChanged) onPictureOffChanged(offBtn.getToggleState()); };
+    clearBtn.getProperties().set("hint", "Remove all clips from this reel (the video files stay on the disk)");
+    clearBtn.onClick = [this] {
+        if (!reel || reel->clips.empty()) return;
+        juce::Component::SafePointer<PictureView> self(this);
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle(T("Remove all clips"))
+                                         .withMessage(TF("Remove all {1} clips from the reel?", (int)reel->clips.size()))
+                                         .withButton(T("Remove"), 1).withButton(T("Cancel"), 0).withAssociatedComponent(this),
+                                     [self](int r) { if (self && r == 1 && self->reel) { self->reel->clips.clear(); self->frame = juce::Image(); self->changed(); } });
+    };
+    addAndMakeVisible(offBtn); addAndMakeVisible(clearBtn);
     minus.setConnectedEdges(juce::Button::ConnectedOnRight);
     plus.setConnectedEdges(juce::Button::ConnectedOnLeft);
     startTimerHz(50);
@@ -222,6 +236,14 @@ void PictureView::chooseFiles() {
                         for (auto& f : c.getResults()) paths.add(f.getFullPathName());
                         self->addFiles(paths);
                     });
+}
+
+void PictureView::setPictureOff(bool o) {
+    off = o;
+    offBtn.setToggleState(o, juce::dontSendNotification);
+    if (o) frame = juce::Image();
+    lastShown = -1.0;
+    repaint();
 }
 
 void PictureView::setSnap(int mode) { snap = juce::jlimit(0, 2, mode); snapBox.setSelectedId(snap + 1, juce::dontSendNotification); }
@@ -358,7 +380,7 @@ void PictureView::renderNowForTests(double t) {
 }
 
 void PictureView::timerCallback() {
-    if (!isShowing() || !getTime || !reel) return;
+    if (!isShowing() || !getTime || !reel || off) return;   // picture off: nothing plays along
     const double t = getTime();
     if (std::abs(t - lastShown) < 1e-4) return;
     lastShown = t;
@@ -400,6 +422,15 @@ void PictureView::resized() {
     zoomFit.setBounds(tl.removeFromRight(std::max(48, fw)));
     zoomIn.setBounds(tl.removeFromRight(32));
     zoomOut.setBounds(tl.removeFromRight(32));
+    // between them: Picture off, Remove all (only where they fit whole)
+    tl.removeFromRight(16); tl.removeFromLeft(16);
+    const int ow = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), offBtn.getButtonText()) + 28;
+    const int cw = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), clearBtn.getButtonText()) + 28;
+    offBtn.setVisible(tl.getWidth() >= ow);
+    if (offBtn.isVisible()) offBtn.setBounds(tl.removeFromRight(ow));
+    tl.removeFromRight(8);
+    clearBtn.setVisible(tl.getWidth() >= cw);
+    if (clearBtn.isVisible()) clearBtn.setBounds(tl.removeFromRight(cw));
     lastShown = -1.0;
 }
 
@@ -410,7 +441,10 @@ void PictureView::paint(juce::Graphics& g) {
     auto pa = pictureArea();
     g.setColour(juce::Colours::black); g.fillRect(pa);
     const double t = frameTime >= 0 ? frameTime : (getTime ? getTime() : 0.0);
-    if (frame.isValid()) {
+    if (off) {
+        g.setFont(uiFont(13.0f)); g.setColour(juce::Colour(0xff8a8f98));
+        g.drawFittedText(T("Picture off for this file: the audio plays without picture. Picture off again to switch it on."), pa.reduced(30), juce::Justification::centred, 3);
+    } else if (frame.isValid()) {
         const auto r = juce::Rectangle<float>((float)frame.getWidth(), (float)frame.getHeight());
         const float sc = std::min(pa.getWidth() / r.getWidth(), pa.getHeight() / r.getHeight());
         const auto dst = r.withSize(r.getWidth() * sc, r.getHeight() * sc).withCentre(pa.getCentre().toFloat());

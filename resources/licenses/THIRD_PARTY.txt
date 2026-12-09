@@ -14,5 +14,10 @@ M&E voice search (all offline):
   downloaded on first use. The separated voice is used only for the analysis.
   Eigen (MPL 2.0) - https://eigen.tuxfamily.org (source: https://github.com/eigen-mirror/eigen, commit dd8c71e6).
 
+Speech sense and grammar check (offline, switched on per preset):
+  llama.cpp / ggml (MIT) - https://github.com/ggml-org/llama.cpp - the helper program mark-sense in Contents/MacOS.
+  Qwen3-4B-Instruct-2507 (Apache 2.0, Alibaba Cloud) - https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507 -
+  4-bit GGUF, downloaded on first use into the data folder.
+
 Fonts: Mulish and Red Hat Mono - SIL Open Font License (resources/fonts/OFL-*.txt).
 JUCE - https://juce.com.

@@ -15,6 +15,7 @@
 #include "UpdateCheck.h"
 #include "Viewer.h"
 #include "ProjectView.h"
+#include "QuickSetup.h"
 
 namespace mark {
 
@@ -108,8 +109,10 @@ private:
     Player player;
     Lnf lnf;
     Viewer view;
+    QuickSetup quickSetup { lib };   // Start: what is evaluated (quick selection or a preset)
     ProjectView project;   // the student's REAPER project under the player (when the file has one)
     bool showsProject() const;
+    int startCardHeight() const;
     Meters meters;   // peak meters left of the viewer
     WorkList work { lib };
     Findings findings { lib };
@@ -138,6 +141,13 @@ private:
     int sideTab = 0;
     juce::String feedbackLang { "de" };   // follows MARK's language
     int saveCounter = 0;
+    // the running session (files, worksheet, selection, order), saved all the time; after a crash: "Resume"
+    juce::String lastSessionJson;
+    juce::TextButton resumeBtn;
+    juce::var lastSession;                 // read at the start
+    void saveSession();
+    void resumeSession();
+    static juce::File sessionFile();
     juce::String teacher, course;
     bool studio = false;          // Studio QC: masters, flags, timecode, CSV; no grades, Moodle or feedback sheets
 public:
@@ -163,15 +173,23 @@ public:
     PictureWindow* pictureWindowForTests() { return pictureWin.get(); }
     void openSettings(int page = 0);
     void moveDataFolderTo(juce::File to);
+    void assignRpp(std::vector<int> rows);
+    void resetReviews(std::vector<int> rows);
     void exportSettingsFile();
     void importSettingsFile();
     SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
     void refreshAllForTests() { refreshAll(); }
     void showSideTab(int t);   // 0 Findings, 1 Grade (F / G)
+    // after an export: a small window with "Show in Finder" and "Finish the review ..."
+    void showExportDone(const juce::String& message, const juce::File& folder);
+    // finish: save, empty the list, delete MARK's temporary files (the unpacked ZIPs) and the crash session
+    void finishReview();
 private:
     FeedbackInfo feedbackInfo() const;
     void exportMoodle();
     void exportFeedbackSheets();
+    juce::File lastExportFolder;
+    static juce::int64 tempFilesSize();
     // a last look for typos before feedback leaves MARK; calls go() when it is fine (or Bernd says export anyway)
     void checkSpellingThen(const std::vector<Item*>& items, std::function<void()> go);
     MarkerList markers { lib };

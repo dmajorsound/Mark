@@ -270,6 +270,37 @@ int main() {
         check(ok && pr.markers.size() == 2 && pr.markers[1].name == "Scene 2" && near(pr.markers[1].end, 30.0, 1e-9), "marker and region");
         RppProject bad;
         check(!parseRpp("hello", bad, err), "not a REAPER project");
+        // everything the arrangement draws: colours, gain, fades, FX, envelopes, takes, regions per file
+        const std::string rpp2 =
+            "<REAPER_PROJECT 0.1 \"7.27\" 1\n"
+            "  RENDER_RANGE 3 0 0 18 1000\n"
+            "  MARKER 1 10 \"Scene A\" 1 0 1\n  MARKER 1 20 \"\" 1\n"
+            "  MARKER 2 30 \"Scene B\" 1 0 1\n  MARKER 2 45 \"\" 1\n"
+            "  <TRACK\n    NAME DX\n    PEAKCOL 16777471\n    VOLPAN 0.5 -0.25 -1 -1 1\n    MUTESOLO 1 0 0\n"
+            "    <FXCHAIN\n      BYPASS 0 0 0\n      <VST \"VST: ReaEQ (Cockos)\" reaeq.vst 0\n      >\n      BYPASS 1 0 0\n      <JS utility/volume \"\"\n      >\n    >\n"
+            "    <VOLENV2\n      ACT 1 -1\n      VIS 1 1 1\n      PT 0 1 0\n      PT 12 0.5 1\n    >\n"
+            "    <ITEM\n      POSITION 11\n      LENGTH 4\n      FADEIN 1 0.5 0 1 0 0 0\n      FADEOUT 2 0.25 1.5 1 0 0 0\n      COLOR 33488896 B\n"
+            "      VOLPAN 2 0 -1 -1\n      NAME first\n      SOFFS 1.5\n"
+            "      <SOURCE WAVE\n        FILE \"a.wav\"\n      >\n"
+            "      <TAKEFX\n        <VST \"VST3: Pro-Q 3 (FabFilter)\" x\n        >\n      >\n"
+            "      TAKE SEL\n      NAME second\n      VOLPAN 0.5 0 1 -1\n      PLAYRATE 2 1 0 -1 0 0.0025\n"
+            "      <SOURCE WAVE\n        FILE \"/x/b.wav\"\n      >\n"
+            "      <VOLENV\n        ACT 1 -1\n        PT 0 1 0\n        PT 2 0.25 0\n      >\n"
+            "    >\n  >\n>\n";
+        RppProject p2;
+        const bool ok2 = parseRpp(rpp2, p2, err);
+        const auto& tr = p2.tracks[0];
+        check(ok2 && tr.muted && near(tr.volume, 0.5, 1e-9) && near(tr.pan, -0.25, 1e-9) && rppColourToRgb(tr.colour) == 0xff0000, "track: mute, volume, pan, colour");
+        check(ok2 && tr.fx.size() == 2 && tr.fx[0] == "ReaEQ (Cockos)" && !tr.fxBypassed[0] && tr.fxBypassed[1], "track FX names and bypass");
+        check(ok2 && tr.volEnv.active && tr.volEnv.points.size() == 2 && tr.volEnv.points[1].shape == 1, "track volume envelope");
+        const auto& it2 = tr.items[0];
+        check(ok2 && it2.name == "second" && it2.sourceFile == "/x/b.wav" && near(it2.playRate, 2.0, 1e-9), "the selected take");
+        check(ok2 && near(it2.gain, 1.0, 1e-9), "gain: item volume x take volume");
+        check(ok2 && near(it2.fadeIn.length, 0.5, 1e-9) && it2.fadeIn.shape == 1 && near(it2.fadeOut.length, 1.5, 1e-9), "fades; the crossfade length wins");
+        check(ok2 && it2.takeFx.empty() && it2.volEnv.points.size() == 2, "take FX and envelope of the selected take");
+        check(ok2 && rppColourToRgb(it2.colour) == 0x0000ff && rppColourToRgb(16576) == -1, "item colour; no colour");
+        check(ok2 && p2.rendersRegions && p2.regionForFile("Ex3_Scene B.wav") == 1 && p2.regionForFile("Ex3_Scene_A.wav") == 0 && p2.regionForFile("x.wav") == -1, "the region of each rendered file");
+        check(near(rppFadeGain(RppFade{ 1.0, 0, 0.0 }, 0.5), 0.5, 1e-9) && rppFadeGain(RppFade{ 1.0, 1, 0.0 }, 0.5) > 0.6, "fade shapes");
     }
     // ---- Moodle ----
     {
@@ -344,6 +375,105 @@ int main() {
         auto plan = planRenames({ rule(T::TrimEnd, 3) }, { { "MixA_v1", ".wav" }, { "MixA_v2", ".wav" }, { "Ab", ".wav" } }, { "mixa.aif" });
         check(plan[0].to == "MixA.wav" && plan[1].to == "MixA_2.wav" && plan[1].collision && plan[2].to == "Ab.wav" && plan[2].empty,
               "rename: same names get a counter, an empty result keeps the old name");
+    }
+
+    // ---- music cut: beat jumps and the loop seam ----
+    {
+        // a drum loop at 120 BPM: kick on every beat, hat on the off-beats, a little noise; bars of 4 beats
+        auto drums = [](double fs, double beatsN, double bpm, uint32_t seed) {
+            Audio a; a.sampleRate = fs; a.bitsPerSample = 24;
+            const size_t n = (size_t)std::llround(beatsN * 60.0 / bpm * fs);
+            a.ch.assign(2, std::vector<float>(n, 0.0f));
+            uint32_t rnd = seed;
+            auto noise = [&rnd] { rnd = rnd * 1664525u + 1013904223u; return (float)((rnd >> 8) / 8388608.0 - 1.0); };
+            const double per = 60.0 / bpm;
+            for (size_t i = 0; i < n; ++i) {
+                const double t = (double)i / fs;
+                const double pb = std::fmod(t, per), ph = std::fmod(t + per / 2, per);
+                const int beatNo = (int)(t / per);
+                float x = 0.002f * noise();
+                x += (float)((beatNo % 4 == 0 ? 0.7 : 0.5) * std::exp(-pb * 25.0) * std::sin(2 * 3.14159265 * 55.0 * pb));
+                x += (float)(0.25 * std::exp(-pb * 60.0) * noise());
+                x += (float)(0.12 * std::exp(-ph * 90.0) * noise());
+                a.ch[0][i] = x; a.ch[1][i] = 0.95f * x;
+            }
+            return a;
+        };
+        const double fs = 48000.0;
+        // 32 beats, a clean loop
+        Audio loop = drums(fs, 32, 120.0, 7);
+        MusicResult m = analyzeMusic(loop);
+        std::printf("music: %.1f BPM conf %.2f rhythmic %d, loop shift %.0f ms, seam step %.1f dB, %zu hits\n", m.bpm, m.confidence, (int)m.rhythmic, m.loopShiftMs, m.seamStepDb, m.hits.size());
+        check(m.rhythmic && near(m.bpm, 120.0, 2.0), "music: 120 BPM drums found as rhythmic");
+        check(near(m.loopShiftMs, 0.0, 25.0), "music: a loop of whole beats runs on over the seam");
+        bool loopHint = false; for (auto& h : m.hits) loopHint |= h.kind != MusicHit::Kind::BeatJump;
+        check(!loopHint, "music: a clean loop gets no loop hint");
+        // the same loop 110 ms too long: the beat after the seam comes late
+        Audio longer = drums(fs, 32.22, 120.0, 7);
+        MusicResult ml = analyzeMusic(longer);
+        bool lb = false; for (auto& h : ml.hits) if (h.kind == MusicHit::Kind::LoopBeat) lb = true;
+        std::printf("music: loop 110 ms too long -> shift %.0f ms\n", ml.loopShiftMs);
+        check(lb && near(ml.loopShiftMs, 110.0, 30.0), "music: a loop 110 ms too long gets a loop beat hint");
+        // a cut off the grid: 130 ms taken out in the middle (beat 16 comes early)
+        Audio cut = drums(fs, 32, 120.0, 9);
+        const size_t at = (size_t)(16.0 * 0.5 * fs) - (size_t)(0.2 * fs), gone = (size_t)(0.13 * fs);
+        for (auto& c : cut.ch) c.erase(c.begin() + (long)at, c.begin() + (long)(at + gone));
+        MusicResult mc = analyzeMusic(cut);
+        bool jump = false; double jt = 0, jv = 0;
+        for (auto& h : mc.hits) if (h.kind == MusicHit::Kind::BeatJump) { jump = true; jt = h.time; jv = h.value; }
+        std::printf("music: cut of 130 ms at %.2f s -> jump at %.2f s, %.0f ms\n", (double)at / fs, jt, jv);
+        check(jump && near(jt, (double)at / fs, 0.6) && near(std::fabs(jv), 130.0, 35.0), "music: a beat cut 130 ms off the grid is found");
+        bool cleanJump = false; for (auto& h : m.hits) if (h.kind == MusicHit::Kind::BeatJump) cleanJump = true;
+        check(!cleanJump, "music: no beat jump in uncut drums");
+        // a click at the seam (the loop ends on a hard step)
+        Audio click = loop;
+        for (auto& c : click.ch) { c[c.size() - 1] = 0.6f; c[c.size() - 2] = 0.6f; }
+        MusicResult mk = analyzeMusic(click);
+        bool ck = false; for (auto& h : mk.hits) if (h.kind == MusicHit::Kind::LoopClick) ck = true;
+        check(ck, "music: a click at the seam is found");
+        // other tempi: 93 BPM clean, 140 BPM with a cut of 90 ms
+        MusicResult m93 = analyzeMusic(drums(fs, 40, 93.0, 3));
+        check(m93.rhythmic && near(m93.bpm, 93.0, 2.0) && m93.hits.empty(), "music: 93 BPM clean drums, no hints");
+        Audio c140 = drums(fs, 48, 140.0, 5);
+        const size_t at2 = (size_t)(20.3 * 60.0 / 140.0 * fs), gone2 = (size_t)(0.09 * fs);
+        for (auto& c : c140.ch) c.erase(c.begin() + (long)at2, c.begin() + (long)(at2 + gone2));
+        MusicResult m140 = analyzeMusic(c140);
+        int jumps140 = 0; for (auto& h : m140.hits) if (h.kind == MusicHit::Kind::BeatJump && near(h.time, (double)at2 / fs, 0.8)) ++jumps140;
+        check(near(m140.bpm, 140.0, 2.5) && jumps140 == 1, "music: 140 BPM, a cut of 90 ms is found once");
+        // noise and a sine: no beat, no hints
+        Audio flat = sine(fs, 20.0, -20.0, 440.0);
+        MusicResult mf = analyzeMusic(flat);
+        check(!mf.rhythmic && mf.hits.empty(), "music: a steady tone has no beat and no hints");
+        // the FFT
+        std::vector<float> re(8, 0.0f), im(8, 0.0f); re[1] = 1.0f;
+        fftRadix2(re, im);
+        check(near(re[0], 1.0, 1e-5) && near(re[2], std::cos(-2 * 3.14159265 * 2 / 8), 1e-5), "music: FFT of a unit impulse at 1");
+    }
+    // ---- speech sense: sentences from Whisper's segments ----
+    {
+        std::vector<TimedText> segs = {
+            { 1.0, 4.0, " Ich habe am 3. Mai Dr. Huber gesehen. Er war", "de", 0.9 },
+            { 4.0, 6.0, " sehr müde und ging nach Hause.", "de", 0.7 },
+            { 9.0, 10.0, " Ja.", "de", 0.9 },
+            { 10.5, 12.0, " Where are you going now?", "en", 0.8 },
+        };
+        auto ss = splitSentences(segs);
+        for (auto& x : ss) std::printf("sentence %.2f-%.2f [%s] %s\n", x.t0, x.t1, x.language.c_str(), x.text.c_str());
+        check(ss.size() == 3, "sense: three sentences (a \"Ja.\" is too short)");
+        if (ss.size() == 3) {
+            check(ss[0].text == "Ich habe am 3. Mai Dr. Huber gesehen.", "sense: no cut after a number or an abbreviation");
+            check(ss[1].text == "Er war sehr müde und ging nach Hause." && near(ss[1].t1, 6.0, 0.05) && ss[1].t0 > 3.0 && ss[1].t0 < 4.0,
+                  "sense: a sentence over two segments, times spread by characters");
+            check(ss[2].language == "en" && near(ss[2].t0, 10.5, 0.1), "sense: the English sentence");
+        }
+    }
+    // ---- speech sense: the helper's answer ----
+    {
+        std::string why;
+        check(parseSenseVerdict("OK", why) == SenseHit::Verdict::Ok, "sense: OK");
+        check(parseSenseVerdict(" GRAMMAR: verb ending (\"he go\")\n", why) == SenseHit::Verdict::Grammar && why == "verb ending (\"he go\")", "sense: grammar with reason");
+        check(parseSenseVerdict("Nonsense - the sentence stops in the middle", why) == SenseHit::Verdict::Nonsense && why == "the sentence stops in the middle", "sense: nonsense with reason");
+        check(parseSenseVerdict("I think it's fine", why) == SenseHit::Verdict::Unclear, "sense: anything else is unclear");
     }
 
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);

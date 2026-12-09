@@ -192,7 +192,12 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
     return true;
 }
 
-Library::Library() : alive(std::make_shared<std::atomic<bool>>(true)) { presetList = Preset::builtIn(); }
+Library::Library() : alive(std::make_shared<std::atomic<bool>>(true)) {
+    // the built-in presets, with the quick selection first (setPresets adds it); the quick selection is used
+    presetList = Preset::builtIn();
+    setPresets(presetList, -1);
+    preset = quickIndex();
+}
 
 Library::~Library() {
     *alive = false;
@@ -380,9 +385,10 @@ struct Library::Job final : juce::ThreadPoolJob {
                     it->report = std::move(rep); it->peaks = pk; it->spectro = sp; it->format = format; it->state = Item::State::Ready;
                     it->tcStart = it->report.tcStartSec > 0 ? it->report.tcStartSec : l->defaultStart;
                     l->apply(*it);
-                    if (!it->reviewLoaded) { it->reviewLoaded = true; l->loadReview(*it); }
+                    if (!it->reviewLoaded) { it->reviewLoaded = true; l->loadReview(*it); if (!it->ignoredChecks.empty()) l->apply(*it); }   // ignored findings aside
                     l->computeResult(*it);
                     l->startSpeech(*it);
+                    l->startSense(*it);
                 }
             }
             if (l->onChange) l->onChange();
@@ -409,11 +415,28 @@ juce::Array<juce::File> Library::unpackZip(const juce::File& zip) {
     return out;
 }
 
+double Item::rppStartSeconds() const {
+    if (!rpp) return 0.0;
+    int r = rppStart;
+    if (r == -2) r = rpp->regionForFile(file.getFileName().toStdString());   // a region render: this file's region
+    if (r >= 0 && r < (int)rpp->markers.size()) return rpp->markers[(size_t)r].position;
+    if (r == -3) return 0.0;
+    return rpp->renderStart;
+}
+juce::String Item::rppStartName() const {
+    if (!rpp) return {};
+    int r = rppStart;
+    if (r == -2) r = rpp->regionForFile(file.getFileName().toStdString());
+    if (r >= 0 && r < (int)rpp->markers.size()) return TF("region {1}", juce::String::fromUTF8(rpp->markers[(size_t)r].name.c_str()));
+    if (r == -3) return T("project start");
+    return T(juce::String(rpp->renderSource));
+}
+
 bool Library::attachRpp(Item& it, const juce::File& f, juce::String& error) {
     auto pr = std::make_shared<RppProject>();
     std::string err;
     if (!parseRpp(f.loadFileAsString().toStdString(), *pr, err)) { error = TF("{1} is not a REAPER project", f.getFileName()); return false; }
-    if (it.rppFile != f) it.rppFrames = 0;   // another project: its own offset
+    if (it.rppFile != f) { it.rppFrames = 0; it.rppStart = -2; }   // another project: its own offset
     it.rppFile = f;
     it.rpp = pr;
     if (it.reviewLoaded) reviewChanged(it);   // else: saved with the review once it is loaded (it must not overwrite it)
@@ -421,7 +444,7 @@ bool Library::attachRpp(Item& it, const juce::File& f, juce::String& error) {
 }
 
 void Library::detachRpp(Item& it) {
-    it.rppFile = juce::File(); it.rpp.reset(); it.rppFrames = 0;
+    it.rppFile = juce::File(); it.rpp.reset(); it.rppFrames = 0; it.rppStart = -2;
     reviewChanged(it);
 }
 
@@ -548,6 +571,7 @@ void Library::add(const juce::Array<juce::File>& dropped) {
         it->moodle = parseMoodlePath(pathParts);
         if (it->moodle.ok) splitName(it->moodle.fullName, it->firstName, it->lastName);
         Item& ref = *it;
+        it->order = nextOrder++;
         items.push_back(std::move(it));
         if (sel < 0) sel = (int)items.size() - 1;
         pool.addJob(new Job(*this, ref, true, sel == (int)items.size() - 1), true);
@@ -558,22 +582,29 @@ void Library::add(const juce::Array<juce::File>& dropped) {
         const int c = a->displayName().compareNatural(b->displayName());
         return c != 0 ? c < 0 : a->file.getFileName().compareNatural(b->file.getFileName()) < 0; });
     for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
-    // REAPER projects: to the file with the same name, else to the file in the same folder (a Moodle submission's
-    // folder), else (dropped on its own) to the selected file. In a folder with several projects: the newest.
+    sortItems();
+    // REAPER projects: to every file with the same name or in the same folder (a Moodle submission's folder, or files
+    // rendered per region next to the project); dropped on its own and nothing matches: to the selected file.
+    // In a folder with several projects each file keeps the newest.
     for (const auto& r : rpps) {
-        Item* to = nullptr;
+        std::vector<Item*> to;
         const juce::String base = r.getFileNameWithoutExtension().toLowerCase();
-        for (auto& it : items) if (it->file.getFileNameWithoutExtension().toLowerCase() == base) to = it.get();
-        if (!to) for (auto& it : items) if (it->file.getParentDirectory() == r.getParentDirectory()) {
-            const bool newer = it->rppFile == juce::File() || it->rppFile.getParentDirectory() != r.getParentDirectory()
-                             || r.getLastModificationTime() > it->rppFile.getLastModificationTime();
-            if (newer) to = it.get();
+        for (auto& it : items) {
+            const bool sameName = it->file.getFileNameWithoutExtension().toLowerCase() == base;
+            const bool sameFolder = it->file.getParentDirectory() == r.getParentDirectory();
+            if (!sameName && !sameFolder) continue;
+            const bool newer = sameName || it->rppFile == juce::File() || it->rppFile.getParentDirectory() != r.getParentDirectory()
+                             || r.getLastModificationTime() >= it->rppFile.getLastModificationTime();
+            if (newer) to.push_back(it.get());
         }
-        if (!to && droppedRpps.contains(r)) to = current();
-        if (!to) continue;
-        juce::String err;
-        if (!attachRpp(*to, r, err)) lastAddMessage = err;
-        else if (lastAddMessage.isEmpty()) lastAddMessage = TF("REAPER project {1} added to {2}", r.getFileName(), to->displayName());
+        if (to.empty() && droppedRpps.contains(r) && current()) to.push_back(current());
+        for (auto* it : to) {
+            juce::String err;
+            if (!attachRpp(*it, r, err)) { lastAddMessage = err; break; }
+        }
+        if (!to.empty() && lastAddMessage.isEmpty())
+            lastAddMessage = to.size() == 1 ? TF("REAPER project {1} added to {2}", r.getFileName(), to[0]->displayName())
+                                            : TF("REAPER project {1} added to {2} files", r.getFileName(), (int)to.size());
     }
     if (onChange) onChange();
 }
@@ -609,10 +640,47 @@ double Library::missingModelMegabytes() {
     return mb;
 }
 
+// the sense check needs Silero VAD and Whisper (as the M&E check) and the language model, but not Demucs
+static std::vector<SpeechModelInfo> senseModels() {
+    std::vector<SpeechModelInfo> v;
+    for (const auto& m : speechModels()) if (std::string(m.key) != "demucs") v.push_back(m);
+    v.push_back(senseLanguageModel());
+    return v;
+}
+
+bool Library::senseModelsReady() {
+    for (const auto& m : senseModels()) if (!modelFile(m.file).existsAsFile()) return false;
+    return speechAvailable();
+}
+
+juce::File Library::senseHelper() {
+    return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("mark-sense");
+}
+
+std::vector<SpeechModelInfo> Library::missingModels() const {
+    std::vector<SpeechModelInfo> v;
+    if (preset < 0 || preset >= (int)presetList.size()) return v;
+    auto want = [&](const SpeechModelInfo& m) {
+        if (modelFile(m.file).existsAsFile()) return;
+        for (const auto& x : v) if (std::string(x.key) == m.key) return;
+        v.push_back(m);
+    };
+    if (presetList[(size_t)preset].meCheck) for (const auto& m : speechModels()) want(m);
+    if (presetList[(size_t)preset].senseCheck) for (const auto& m : senseModels()) want(m);
+    return v;
+}
+
+double Library::missingMegabytes() const {
+    double mb = 0;
+    for (const auto& m : missingModels()) mb += m.megabytes;
+    return mb;
+}
+
 // downloads the missing models one after the other (into a .part file, renamed when complete)
 struct Library::ModelDownload : juce::Thread {
     Library& lib; std::shared_ptr<std::atomic<bool>> alive;
-    explicit ModelDownload(Library& l) : juce::Thread("MARK model download")   /* i18n: no */, lib(l), alive(l.alive) {}
+    std::vector<SpeechModelInfo> wanted;   // the models the preset needs, fixed when the download starts
+    explicit ModelDownload(Library& l) : juce::Thread("MARK model download")   /* i18n: no */, lib(l), alive(l.alive), wanted(l.missingModels()) {}
     ~ModelDownload() override { stopThread(10000); }
     void post(double p, juce::String text, bool finished, bool ok) {
         auto flag = alive; Library* l = &lib;
@@ -627,8 +695,8 @@ struct Library::ModelDownload : juce::Thread {
         const auto dir = appDataFolder().getChildFile("Models");
         dir.createDirectory();
         double total = 0, done = 0;
-        for (const auto& m : speechModels()) if (!modelFile(m.file).existsAsFile()) total += m.megabytes;
-        for (const auto& m : speechModels()) {
+        for (const auto& m : wanted) total += m.megabytes;
+        for (const auto& m : wanted) {
             if (modelFile(m.file).existsAsFile()) continue;
             const auto part = dir.getChildFile(juce::String(m.file) + ".part");
             part.deleteFile();
@@ -666,7 +734,7 @@ struct Library::ModelDownload : juce::Thread {
 };
 
 void Library::downloadSpeechModels() {
-    if (downloading || speechModelsReady()) return;
+    if (downloading || missingModels().empty()) return;
     downloading = true;
     modelDownloadText = T("Starting the download ...");
     modelDownload = std::make_unique<ModelDownload>(*this);
@@ -753,8 +821,135 @@ void Library::startSpeech(Item& it) {
 
 void Library::startSpeechSearch() {
     // the selected file first
-    if (auto* c = current()) startSpeech(*c);
-    for (auto& it : items) startSpeech(*it);
+    if (auto* c = current()) { startSpeech(*c); startSense(*c); }
+    for (auto& it : items) { startSpeech(*it); startSense(*it); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// speech sense and grammar: decode again, Whisper writes the sentences down, the helper program judges them
+
+struct Library::SenseJob final : juce::ThreadPoolJob {
+    SenseJob(Library& l, Item& i) : juce::ThreadPoolJob("MARK speech check")   /* i18n: no */, lib(&l), item(&i), alive(l.alive),
+                                    file(i.file), parts(i.parts), programme(i.dolbyProgramme) {}
+    JobStatus runJob() override {
+        auto flag = alive; Library* l = lib; Item* it = item;
+        uint32_t last = 0;
+        auto progress = [&](double p, const juce::String& stage) {
+            if (juce::Time::getMillisecondCounter() - last < 250 && p < 1.0) return;
+            last = juce::Time::getMillisecondCounter();
+            juce::MessageManager::callAsync([=] {
+                if (!*flag) return;
+                it->senseProgress = p; it->senseStage = stage;
+                for (auto& c : it->checks)   // live in the Findings row
+                    if (c.id == "sense") { c.value = juce::String("checking " + juce::String((int)(p * 100)) + " %").toStdString(); c.hint = stage.toStdString(); }   // i18n: no
+                if (l->onChange) l->onChange();
+            });
+        };
+        SenseResult res;
+        Audio audio; juce::String format, error;
+        std::atomic<bool> stop { false };
+        std::thread watch([&] { while (!stop) { if (shouldExit() || !*flag) { stop = true; break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
+        if (!decodeItem(file, parts, programme, audio, format, error)) res.error = N("The file could not be read again for the speech check.");
+        else {
+            std::string vad, whisper;
+            for (const auto& info : speechModels()) {
+                if (std::string(info.key) == "vad") vad = modelFile(info.file).getFullPathName().toStdString();
+                if (std::string(info.key) == "whisper") whisper = modelFile(info.file).getFullPathName().toStdString();
+            }
+            // part 1: the sentences (about the first 60 %)
+            res = transcribeSentences(audio, vad, whisper, [&](double p, const std::string& what) { progress(0.6 * p, juce::String(what)); }, &stop);
+            audio = Audio();   // free the memory before the language model loads
+            // part 2: the language model judges every sentence (a separate program: llama.cpp brings its own ggml)
+            if (res.error.empty() && !res.sentences.empty() && !stop) judge(res, stop, progress);
+            if (res.error.empty() && !stop) res.done = true;
+        }
+        const bool quit = stop.load();
+        stop = true;
+        watch.join();
+        if (quit) return jobHasFinished;
+        const int prog = programme;
+        juce::MessageManager::callAsync([=, res = std::move(res)]() mutable {
+            if (!*flag) return;
+            it->senseRunning = false;
+            if (it->dolbyProgramme != prog) { l->startSense(*it); return; }
+            it->report.sense = std::move(res);
+            l->apply(*it);
+            l->computeResult(*it);
+            if (it->report.sense.done) l->reviewChanged(*it);   // keep the result
+            if (l->onChange) l->onChange();
+        });
+        return jobHasFinished;
+    }
+    void judge(SenseResult& res, std::atomic<bool>& stop, const std::function<void(double, const juce::String&)>& progress) {
+        const juce::File helper = senseHelper();
+        if (!helper.existsAsFile()) { res.error = N("This build of MARK has no language model helper (mark-sense)."); return; }
+        const juce::File tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("MARK_sense_" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()));
+        tmp.createDirectory();
+        const juce::File in = tmp.getChildFile("sentences.txt"), out = tmp.getChildFile("answers.txt");
+        juce::String lines;
+        for (const auto& x : res.sentences) lines << juce::String(x.language) << "\t" << juce::String::fromUTF8(x.text.c_str()).replaceCharacters("\t\r\n", "   ") << "\n";
+        in.replaceWithText(lines, false, false, "\n");
+        juce::ChildProcess proc;
+        juce::StringArray args { helper.getFullPathName(), "--model", modelFile(senseLanguageModel().file).getFullPathName(),   // i18n: no
+                                 "--in", in.getFullPathName(), "--out", out.getFullPathName() };   // i18n: no
+        if (!proc.start(args, juce::ChildProcess::wantStdOut)) { res.error = N("The language model helper could not be started."); tmp.deleteRecursively(); return; }
+        progress(0.6, N("Loading the language model"));
+        juce::String pending;
+        char buf[256];
+        while (proc.isRunning()) {
+            if (stop) { proc.kill(); break; }
+            const int n = proc.readProcessOutput(buf, sizeof buf);
+            if (n <= 0) { juce::Thread::sleep(50); continue; }
+            pending += juce::String::fromUTF8(buf, n);
+            // "progress <done> <total>" after each sentence
+            while (pending.containsChar('\n')) {
+                const juce::String line = pending.upToFirstOccurrenceOf("\n", false, false);
+                pending = pending.fromFirstOccurrenceOf("\n", false, false);
+                juce::StringArray t; t.addTokens(line, " ", "");
+                if (t.size() == 3 && t[0] == "progress" && t[2].getIntValue() > 0)   // i18n: no
+                    progress(0.6 + 0.4 * t[1].getDoubleValue() / t[2].getDoubleValue(), "Judging sentence " + t[1] + " of " + t[2]);   // i18n: no
+            }
+        }
+        if (stop) { tmp.deleteRecursively(); return; }
+        juce::StringArray answers;
+        answers.addLines(out.loadFileAsString());
+        if (proc.getExitCode() != 0 || answers.size() < (int)res.sentences.size()) {
+            res.error = N("The language model could not judge every sentence (is the model complete?).");
+        }
+        for (int i = 0; i < (int)res.sentences.size() && i < answers.size(); ++i) {
+            std::string why;
+            res.sentences[(size_t)i].verdict = parseSenseVerdict(answers[i].toStdString(), why);
+            res.sentences[(size_t)i].reason = why;
+        }
+        tmp.deleteRecursively();   // nothing stays behind
+    }
+    Library* lib; Item* item;
+    std::shared_ptr<std::atomic<bool>> alive;
+    juce::File file;
+    juce::Array<juce::File> parts;
+    int programme = 0;
+};
+
+void Library::startSense(Item& it) {
+    if (it.removed) return;
+    if (preset < 0 || !presetList[(size_t)preset].senseCheck) return;
+    if (it.state != Item::State::Ready || it.report.sense.done || it.senseRunning) return;
+    if (!speechAvailable()) { it.report.sense.error = N("This build of MARK has no speech recognition."); apply(it); return; }
+    if (!senseModelsReady()) {
+        it.report.sense.error = "language model needed";   // i18n: no (the check says it in MARK's language)
+        it.report.sense.needModels = true;
+        double mb = 0;
+        for (const auto& m : missingModels()) mb += m.megabytes;
+        it.report.sense.modelMegabytes = mb;
+        apply(it);
+        return;
+    }
+    it.report.sense.error.clear();
+    it.report.sense.needModels = false;
+    it.senseRunning = true; it.senseProgress = 0; it.senseStage = "waiting";
+    apply(it);
+    for (auto& c : it.checks) if (c.id == "sense") c.value = "waiting for the speech check";   // i18n: no
+    speechPool.addJob(new SenseJob(*this, it), true);   // one after the other with the voice search (both use every core)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -957,6 +1152,10 @@ void Library::setDolbyProgramme(int i, int programme) {
 
 void Library::apply(Item& it) {
     it.checks = evaluate(it.report, presetList[(size_t)preset]);
+    // the findings Bernd ignored go aside: they no longer count for the verdict, the points or the sheets
+    it.ignoredList.clear();
+    for (auto c = it.checks.begin(); c != it.checks.end();)
+        if (it.ignoredChecks.count(c->id)) { it.ignoredList.push_back(*c); c = it.checks.erase(c); } else ++c;
     it.verdict = verdictOf(it.checks);
     std::vector<Marker> keep, oldAutos;
     for (auto& m : it.markers) (m.automatic ? oldAutos : keep).push_back(m);
@@ -965,10 +1164,36 @@ void Library::apply(Item& it) {
     for (auto& m : autos)
         for (const auto& o : oldAutos)
             if (o.check == m.check && std::abs(o.time - m.time) < 0.02) { m.id = o.id; m.ignored = o.ignored; m.edited = o.edited; if (o.edited) m.text = o.text; break; }   // MARK's own text: in the current language
+    for (auto& m : autos) if (it.ignoredChecks.count(m.check)) m.ignored = true;   // an ignored finding's markers too
     keep.insert(keep.end(), autos.begin(), autos.end());
     std::stable_sort(keep.begin(), keep.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
     it.markers = std::move(keep);
     if (&it == current() && !it.audio) pool.addJob(new Job(*this, it, false, true), true);
+}
+
+void Library::resetReview(Item& it, bool withMarkers) {
+    it.input = ReviewInput();
+    it.comment.clear();
+    it.qcChoice = -1;
+    it.reviewed = false;
+    it.ignoredChecks.clear();
+    std::vector<Marker> keep;
+    for (auto m : it.markers) {
+        if (m.automatic) { m.ignored = false; m.edited = false; keep.push_back(m); }   // its text comes back with apply()
+        else if (!withMarkers) { m.ignored = false; keep.push_back(m); }
+    }
+    for (auto& m : keep) if (m.automatic) m.edited = false;
+    it.markers = std::move(keep);
+    if (it.state == Item::State::Ready) { apply(it); computeResult(it); }
+    reviewChanged(it);
+}
+
+void Library::setCheckIgnored(Item& it, const std::string& id, bool ignore) {
+    if (ignore) it.ignoredChecks.insert(id); else it.ignoredChecks.erase(id);
+    for (auto& m : it.markers) if (m.check == id) m.ignored = ignore;   // back: its markers come back as well
+    if (it.state == Item::State::Ready) { apply(it); computeResult(it); }
+    reviewChanged(it);
+    if (onChange) onChange();
 }
 
 void Library::setPreset(int i) {
@@ -979,7 +1204,39 @@ void Library::setPreset(int i) {
     if (onChange) onChange();
 }
 
+void Library::setSortMode(int mode) {
+    sortBy = juce::jlimit(0, 2, mode);
+    sortItems();
+    if (onChange) onChange();
+}
+
+// the files by the list's order; the selected file stays selected
+void Library::sortItems() {
+    Item* cur = current();
+    std::stable_sort(items.begin(), items.end(), [this](const std::unique_ptr<Item>& a, const std::unique_ptr<Item>& b) {
+        if (sortBy == 0) return a->order < b->order;
+        const int c = a->displayName().compareNatural(b->displayName());   // the last name comes first in the name
+        return sortBy == 1 ? c < 0 : c > 0;
+    });
+    for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
+}
+
+int Library::quickIndex() const {
+    for (int i = 0; i < (int)presetList.size(); ++i) if (presetList[(size_t)i].quick) return i;
+    return 0;
+}
+
 void Library::setPresets(std::vector<Preset> p, int index) {
+    // the quick selection of the Start page is always there, first in the list
+    bool hasQuick = false;
+    for (auto& x : p) hasQuick = hasQuick || x.quick;
+    if (!hasQuick) {
+        Preset q;
+        q.name = N("Quick selection");   // shown in MARK's language
+        q.quick = true;
+        p.insert(p.begin(), q);
+        if (index >= 0) ++index;
+    }
     if (p.empty()) return;
     presetList = std::move(p);
     preset = -1;
@@ -1031,7 +1288,13 @@ void Library::saveReview(Item& it) {
     o->setProperty("waiveLate", it.input.waiveLate);
     o->setProperty("reviewed", it.reviewed);
     o->setProperty("dolbyProgramme", it.dolbyProgramme);
-    if (it.rppFile != juce::File()) { o->setProperty("rpp", it.rppFile.getFullPathName()); o->setProperty("rppFrames", it.rppFrames); }
+    if (it.pictureOff) o->setProperty("pictureOff", true);
+    if (!it.ignoredChecks.empty()) {
+        juce::Array<juce::var> ig;
+        for (auto& id : it.ignoredChecks) ig.add(juce::String(id));
+        o->setProperty("ignoredChecks", ig);
+    }
+    if (it.rppFile != juce::File()) { o->setProperty("rpp", it.rppFile.getFullPathName()); o->setProperty("rppFrames", it.rppFrames); o->setProperty("rppStart", it.rppStart); }
     if (it.report.me.done) {   // the voice search takes minutes: keep its result
         auto* me = new juce::DynamicObject();
         me->setProperty("regions", it.report.me.regions);
@@ -1048,6 +1311,20 @@ void Library::saveReview(Item& it) {
         }
         me->setProperty("hits", hs);
         o->setProperty("me", juce::var(me));
+    }
+    if (it.report.sense.done) {   // the speech check takes minutes too
+        auto* so = new juce::DynamicObject();
+        so->setProperty("length", it.report.durationSec);
+        juce::Array<juce::var> ss;
+        for (const auto& x : it.report.sense.sentences) {
+            auto* xo = new juce::DynamicObject();
+            xo->setProperty("t0", x.t0); xo->setProperty("t1", x.t1); xo->setProperty("text", juce::String::fromUTF8(x.text.c_str()));
+            xo->setProperty("language", juce::String(x.language)); xo->setProperty("verdict", (int)x.verdict);
+            xo->setProperty("reason", juce::String::fromUTF8(x.reason.c_str())); xo->setProperty("confidence", x.confidence);
+            ss.add(juce::var(xo));
+        }
+        so->setProperty("sentences", ss);
+        o->setProperty("sense", juce::var(so));
     }
     if (it.reel && !it.reel->clips.empty()) o->setProperty("picture", it.reel->toVar());
     juce::Array<juce::var> pts;
@@ -1079,11 +1356,14 @@ void Library::loadReview(Item& it) {
     it.input.exercisePoints = v.hasProperty("exercisePoints") ? (double)v["exercisePoints"] : -1.0;
     it.input.waiveLate = (bool)v["waiveLate"];
     it.reviewed = (bool)v["reviewed"];
+    it.pictureOff = (bool)v["pictureOff"];
+    it.ignoredChecks.clear();
+    if (auto* ig = v["ignoredChecks"].getArray()) for (auto& x : *ig) it.ignoredChecks.insert(x.toString().toStdString());
     // the REAPER project of an earlier session (a project dropped just now wins)
     if (it.rppFile == juce::File() && v.hasProperty("rpp")) {
         const juce::File r(v["rpp"].toString());
         juce::String err;
-        if (r.existsAsFile() && attachRpp(it, r, err)) it.rppFrames = (int)v["rppFrames"];
+        if (r.existsAsFile() && attachRpp(it, r, err)) { it.rppFrames = (int)v["rppFrames"]; it.rppStart = v.hasProperty("rppStart") ? (int)v["rppStart"] : -2; }
     } else if (it.rppFile != juce::File()) reviewChanged(it);
     if (v.hasProperty("dolbyProgramme") && it.report.dolbyE.decoded) {
         const int p = (int)v["dolbyProgramme"];
@@ -1106,6 +1386,19 @@ void Library::loadReview(Item& it) {
                 r.hits.push_back(x);
             }
         it.report.me = r;
+        apply(it);
+    }
+    // the earlier speech check of this file (same length: same file)
+    if (auto so = v["sense"]; so.isObject() && std::abs((double)so["length"] - it.report.durationSec) < 0.01 && it.state == Item::State::Ready) {
+        SenseResult r; r.done = true;
+        if (auto* ss = so["sentences"].getArray())
+            for (auto& x : *ss) {
+                SenseHit h; h.t0 = (double)x["t0"]; h.t1 = (double)x["t1"]; h.text = x["text"].toString().toStdString();
+                h.language = x["language"].toString().toStdString(); h.verdict = (SenseHit::Verdict)(int)x["verdict"];
+                h.reason = x["reason"].toString().toStdString(); h.confidence = (double)x["confidence"];
+                r.sentences.push_back(h);
+            }
+        it.report.sense = r;
         apply(it);
     }
     it.input.points.clear();

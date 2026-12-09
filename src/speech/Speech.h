@@ -9,6 +9,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace mark {
 
@@ -34,6 +35,13 @@ using SpeechProgress = std::function<void(double, const std::string&)>;
 // Searches the whole file. Fills MeResult::hits with Words / Walla / Singing stretches (file seconds).
 MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const SpeechProgress& progress = {},
                     const std::atomic<bool>* cancel = nullptr);
+
+// Speech sense and grammar, part 1: Silero VAD + Whisper write down every sentence (German and English).
+// The sentences come back with Verdict::Unclear; the language model helper (mark-sense) judges them.
+SenseResult transcribeSentences(const Audio& a, const std::string& vadPath, const std::string& whisperPath,
+                                const SpeechProgress& progress = {}, const std::atomic<bool>* cancel = nullptr);
+// the language model for the sense check (downloaded on demand, like the speech models)
+const SpeechModelInfo& senseLanguageModel();
 
 // band-limited resampling (windowed sinc), used for the 16 kHz (VAD, Whisper) and 44.1 kHz (Demucs) copies
 std::vector<float> resample(const float* x, size_t n, double fsIn, double fsOut);

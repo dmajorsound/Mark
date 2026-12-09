@@ -8,7 +8,16 @@ namespace mark {
 
 static std::string fmt1(const char* f, double x) { char b[96]; std::snprintf(b, sizeof b, f, x); return b; }
 
+static std::vector<Marker> autoMarkersAll(const Report& r, const Preset& p, int& nextId);
+
+// the automatic markers of the checks this preset evaluates
 std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
+    auto out = autoMarkersAll(r, p, nextId);
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const Marker& m) { return !m.check.empty() && p.isDisabled(m.check); }), out.end());
+    return out;
+}
+
+static std::vector<Marker> autoMarkersAll(const Report& r, const Preset& p, int& nextId) {
     std::vector<Marker> out;
     if (r.dataPair >= 0 && r.channels <= 2) return out;   // a Dolby E / data stream: its "clipping" is data
     for (const auto& e : r.events) {
@@ -117,6 +126,29 @@ std::vector<Marker> autoMarkers(const Report& r, const Preset& p, int& nextId) {
             }
         }
     }
+    // ---- music cut: beat jumps and the loop seam (Info: hints, no points off) ----
+    if (p.musicCheck)
+        for (const auto& h : r.music.hits) {
+            Marker m; m.automatic = true; m.time = h.time; m.status = Status::Info; m.check = "music"; m.value = h.value;
+            switch (h.kind) {
+                case MusicHit::Kind::BeatJump: m.text = fmt1(tr(h.value < 0 ? "Beat jumps %.0f ms early (cut?)" : "Beat jumps %.0f ms late (cut?)"), std::fabs(h.value)); break;
+                case MusicHit::Kind::LoopBeat: m.text = fmt1(tr(h.value < 0 ? "Loop: the beat after the seam comes %.0f ms early" : "Loop: the beat after the seam comes %.0f ms late"), std::fabs(h.value)); break;
+                case MusicHit::Kind::LoopClick: m.text = tr("Loop: click at the seam (end to start)"); break;
+                case MusicHit::Kind::LoopLevel: m.text = fmt1(tr("Loop: level jump %+.0f dB at the seam"), -h.value); break;
+            }
+            out.push_back(m);
+        }
+    // ---- speech: sentences the language model doubts (Info) ----
+    if (p.senseCheck && r.sense.done)
+        for (const auto& s : r.sense.sentences) {
+            if (s.verdict != SenseHit::Verdict::Grammar && s.verdict != SenseHit::Verdict::Nonsense) continue;
+            Marker m; m.automatic = true; m.time = s.t0; m.end = s.t1; m.status = Status::Info; m.check = "sense"; m.value = s.confidence;
+            std::string said = s.text.size() > 80 ? s.text.substr(0, 77) + "..." : s.text;
+            m.text = trf(s.verdict == SenseHit::Verdict::Grammar ? "Grammar: \"{1}\"" : "Sense?: \"{1}\"", said)
+                   + (s.reason.empty() ? std::string() : " - " + s.reason)
+                   + (s.confidence > 0 && s.confidence < 0.55 ? std::string(tr(" (maybe misheard)")) : std::string());
+            out.push_back(m);
+        }
     for (double t : r.dolbyE.badTimes) {
         Marker m; m.automatic = true; m.time = t; m.status = Status::Fail; m.check = "data";
         m.text = tr("Dolby E frame not decoded");

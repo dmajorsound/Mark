@@ -33,6 +33,7 @@ juce::var scaleToVar(const GradeScale& s);
 GradeScale scaleFromVar(const juce::var& v);
 bool loadPresets(std::vector<Preset>& out);
 void savePresets(const std::vector<Preset>& p);
+void fillPresetCombo(juce::ComboBox& c, const std::vector<Preset>& ps, bool withQuick);   // grouped by folder
 
 class SettingsWindow : public juce::DocumentWindow {
 public:

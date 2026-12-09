@@ -14,14 +14,17 @@ on:
         default: ""
 
 env:
-  VERSION: "0.5.2"            # shown in the installers
-  FILEVER: "0.5.2"            # used in the file names
-  PKGVER: "0.5.2"             # numeric version for the macOS package receipts
+  VERSION: "0.5.3"            # shown in the installers
+  FILEVER: "0.5.3"            # used in the file names
+  PKGVER: "0.5.3"             # numeric version for the macOS package receipts
   JUCE_COMMIT: 654bdbc7a9db0dae90849b44abe91f339e9f0768   # JUCE 9.0.6, the version MARK is tested with
   # the M&E voice search (all MIT): whisper.cpp (Silero VAD + Whisper), demucs.cpp, and Eigen 3.4 for demucs.cpp (MPL2)
   WHISPER_TAG: v1.9.6
   DEMUCS_COMMIT: 4edae497a114de1ccb17ac9b4a2b8fc0144714d7
   EIGEN_COMMIT: dd8c71e62852b2fe429edb6682ac91fd1c578a26   # the Eigen demucs.cpp is made for (3.4.0 fails with Apple clang)
+  # the speech sense check: llama.cpp (MIT) for the helper program mark-sense, built apart from MARK (its own ggml)
+  LLAMA_COMMIT: 4a31d3ebe52d0c407e039e34224ac7d5c9cead70
+  SENSE_MODEL_URL: https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
   # a released MARK installer for the update self-test (empty until the first release exists)
   UPDATE_TEST_URL: ""
 
@@ -78,6 +81,18 @@ jobs:
           cmake -S . -B speech -DMARK_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release -DWHISPER_SRC="$PWD/whisper-src" -DDEMUCS_SRC="$PWD/demucs-src" -DEIGEN_SRC="$PWD/eigen-src"
           cmake --build speech -j 4 --target mark_speech_tests
           speech/mark_speech_tests models/ggml-silero-v6.2.0.bin models/ggml-model-htdemucs_ft_vocals-4s-f16.bin models/ggml-small.bin whisper-src/samples/jfk.wav
+      - name: Speech sense helper (mark-sense) with the real language model (a failure here does not stop the build)
+        continue-on-error: true
+        run: |
+          git init -q llama-src && git -C llama-src fetch -q --depth 1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_COMMIT" && git -C llama-src checkout -q FETCH_HEAD
+          cmake -S tools/sense -B sense -DLLAMA_SRC="$PWD/llama-src" -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build sense -j 4 --target mark-sense >/dev/null
+          # the model MARK downloads (about 2.5 GB): does the address still work, and how does it judge?
+          curl -fsSL -o sense.gguf "$SENSE_MODEL_URL"
+          ls -la sense.gguf
+          printf 'en\tWhere are you going tonight?\nen\tHe go to school yesterday with his friends.\nen\tThe door was open because it was closed.\nde\tWir gehen morgen ins Kino.\nde\tIch habe dem Hund gestern gesehen.\nde\tDer Tisch trinkt die Farbe Mittwoch.\n' > sentences.txt
+          time sense/mark-sense --model sense.gguf --in sentences.txt --out answers.txt
+          paste sentences.txt answers.txt
       - name: Every character is in the built-in fonts
         run: |
           python3 -m pip install --quiet fonttools
@@ -116,6 +131,13 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$GITHUB_WORKSPACE/juce" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DFFMPEG_DIR="$GITHUB_WORKSPACE/ffmpeg-mac" -DWHISPER_SRC="$GITHUB_WORKSPACE/whisper-src" -DDEMUCS_SRC="$GITHUB_WORKSPACE/demucs-src" -DEIGEN_SRC="$GITHUB_WORKSPACE/eigen-src"
       - name: Build
         run: cmake --build build --config Release --target MARK mark_update_test mark_core_tests mark_media_tests mark_speech_tests mark_pdf_test -j 4
+      - name: Speech sense helper (mark-sense, Apple Silicon + Intel; without it the speech check says so)
+        continue-on-error: true
+        run: |
+          git init -q llama-src && git -C llama-src fetch -q --depth 1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_COMMIT" && git -C llama-src checkout -q FETCH_HEAD
+          cmake -S tools/sense -B sense -DLLAMA_SRC="$PWD/llama-src" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build sense -j 4 --target mark-sense
+          lipo -info sense/mark-sense
       - name: Core and media tests on the Mac
         run: |
           build/mark_core_tests
@@ -141,6 +163,8 @@ jobs:
           otool -L out/MARK.app/Contents/MacOS/MARK | grep -E "av|sw" || true
           strip -x out/MARK.app/Contents/MacOS/MARK
           lipo -info out/MARK.app/Contents/MacOS/MARK
+          # the language model helper next to MARK (built above; missing if that step failed)
+          if [ -f sense/mark-sense ]; then cp sense/mark-sense out/MARK.app/Contents/MacOS/ && strip -x out/MARK.app/Contents/MacOS/mark-sense && codesign --force -s - out/MARK.app/Contents/MacOS/mark-sense; else echo "mark-sense missing: the speech check will say so"; fi
           for f in out/MARK.app/Contents/Frameworks/*.dylib; do lipo -info "$f"; codesign --force -s - "$f"; done
           codesign --force --deep -s - out/MARK.app
           du -sh out/*

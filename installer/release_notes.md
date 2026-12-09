@@ -2,6 +2,20 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.3:
+- Start: a quick selection of what is evaluated (tiles), no preset loaded by itself; or pick a saved exercise preset.
+- Presets: folders (by class or kind of delivery); every parameter has a checkbox (active / not active). A parameter that is not active is left out completely: no finding, no marker, no points, not on the sheet or the QC report. Help text for the criteria (points, automatic check).
+- Extra analyses per preset (hints only, never points off): Music cut finds beats that jump at a cut and checks the loop seam (beat, click, level). Speech check: Whisper writes down every German and English sentence, a small language model on the Mac (Qwen3 4B, about 2.5 GB, downloaded once) marks sentences with doubtful grammar or sense. It can be wrong and Whisper can mishear: listen to the markers.
+- Findings: warnings and fails can be ignored (x on the row); the result is calculated again, "n ignored - show" brings them back.
+- Markers: a click (list or waveform) jumps there and keeps playing.
+- Goniometer (stereo) and a 5.1 surround analyzer under the meters; click to hide.
+- REAPER project: colours, item gain and polarity, FX on tracks and items, fades and crossfades as drawn, waveforms when the media is found, volume and pan envelopes per track (V / P, or the buttons). Regions: each rendered region file starts at its region; the start can be chosen; a project can be assigned by hand (right-click).
+- Picture: off for audio-only deliveries, or remove all clips; the picture window is now Ctrl+9.
+- File list: search by name, sort by last name A-Z / Z-A.
+- Crash safety: the session is saved every few seconds; "Continue the last session" on the Start page.
+- Reset single submissions or a whole exercise (with or without markers).
+- After an export: "Show in Finder"; File > Show the last export. File > Finish the review empties the list and deletes MARK's temporary files (the unpacked Moodle ZIPs); points and comments stay.
+
 New in 0.5.2:
 - REAPER project under the player: drop the student's .rpp (it goes to the file with the same name or in the same folder, else to the selected file). Its tracks and items run on the viewer's time line with one playhead; the items playing now are lit and named. The offset comes from the project's render range and can be corrected with -1 fr / +1 fr / -1 s / +1 s (Auto resets). The sound is always the rendered file.
 - Grading in points by default: one total per submission (e.g. 4 of 5), MARK suggests it from the checks, you overwrite it per submission. Passed from 3 of 5 (more than half). 5 of 5 now reads 100 %. Grading presets: save a grading and load it into any exercise.

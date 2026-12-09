@@ -88,4 +88,91 @@ bool isWhisperFiller(const std::string& text) {
     return t.find("untertitel") != std::string::npos || t.find("amara") != std::string::npos || t.find("subtitles by") != std::string::npos;
 }
 
+SenseHit::Verdict parseSenseVerdict(const std::string& answer, std::string& reason) {
+    // the first non-empty line; the model is told to answer in exactly this form
+    std::string a = answer;
+    const size_t b = a.find_first_not_of(" \t\r\n\"'*`");
+    if (b == std::string::npos) { reason.clear(); return SenseHit::Verdict::Unclear; }
+    a = a.substr(b);
+    const size_t nl = a.find('\n');
+    if (nl != std::string::npos) a = a.substr(0, nl);
+    std::string up;
+    for (char c : a.substr(0, 10)) up += (char)std::toupper((unsigned char)c);
+    auto rest = [&](size_t n) {
+        std::string x = a.size() > n ? a.substr(n) : std::string();
+        const size_t s = x.find_first_not_of(" :.-\t");
+        x = s == std::string::npos ? std::string() : x.substr(s);
+        while (!x.empty() && (x.back() == ' ' || x.back() == '\r' || x.back() == '"' || x.back() == '*')) x.pop_back();
+        return x;
+    };
+    if (up.rfind("OK", 0) == 0) { reason.clear(); return SenseHit::Verdict::Ok; }
+    if (up.rfind("GRAMMAR", 0) == 0) { reason = rest(7); return SenseHit::Verdict::Grammar; }
+    if (up.rfind("NONSENSE", 0) == 0) { reason = rest(8); return SenseHit::Verdict::Nonsense; }
+    reason = a;
+    return SenseHit::Verdict::Unclear;
+}
+
+static int wordCount(const std::string& t) {
+    int n = 0; bool in = false;
+    for (unsigned char c : t) { const bool l = std::isalnum(c) || c >= 0x80; if (l && !in) ++n; in = l; }
+    return n;
+}
+
+std::vector<SenseHit> splitSentences(const std::vector<TimedText>& segments) {
+    std::vector<SenseHit> out;
+    SenseHit cur; bool open = false; double confSum = 0, confW = 0, lastEnd = -1e9;
+    auto close = [&](double end) {
+        if (!open) return;
+        std::string t = cur.text;
+        while (!t.empty() && t.front() == ' ') t.erase(t.begin());
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        cur.text = t.size() > 300 ? t.substr(0, 297) + "..." : t;
+        cur.t1 = std::max(cur.t0 + 0.1, end);
+        cur.confidence = confW > 0 ? confSum / confW : 0.0;
+        if (wordCount(cur.text) >= 3) out.push_back(cur);
+        cur = SenseHit(); open = false; confSum = confW = 0;
+    };
+    static const char* abbrev[] = { "dr", "mr", "mrs", "ms", "st", "nr", "ca", "bzw", "usw", "z.b", "vgl", "etc", "prof", "jr", "sr" };
+    for (const auto& s : segments) {
+        if (open && (s.t0 - lastEnd > 1.5 || (!s.language.empty() && !cur.language.empty() && s.language != cur.language))) close(lastEnd);
+        const std::string& tx = s.text;
+        const double span = std::max(0.0, s.t1 - s.t0);
+        auto timeAt = [&](size_t i) { return s.t0 + (tx.empty() ? 0.0 : span * (double)i / (double)tx.size()); };
+        size_t from = 0;
+        for (size_t i = 0; i < tx.size(); ++i) {
+            const char c = tx[i];
+            if (c != '.' && c != '!' && c != '?') continue;
+            if (i + 1 < tx.size() && tx[i + 1] != ' ' && tx[i + 1] != '"' && tx[i + 1] != '.') continue;   // 3.5, z.B.
+            if (c == '.') {
+                // the word before: a number ("am 3. Mai") or an abbreviation is no sentence end
+                size_t w = i; while (w > 0 && tx[w - 1] != ' ') --w;
+                std::string word = tx.substr(w, i - w);
+                for (auto& ch : word) ch = (char)std::tolower((unsigned char)ch);
+                bool skip = !word.empty() && std::isdigit((unsigned char)word.back());
+                for (const char* a : abbrev) if (word == a) skip = true;
+                if (skip) continue;
+            }
+            size_t j = i; while (j + 1 < tx.size() && (tx[j + 1] == '.' || tx[j + 1] == '!' || tx[j + 1] == '?' || tx[j + 1] == '"')) ++j;
+            const std::string part = tx.substr(from, j + 1 - from);
+            if (!open) { cur.t0 = timeAt(from); cur.language = s.language; open = true; }
+            cur.text += part;
+            confSum += s.confidence * (double)part.size(); confW += (double)part.size();
+            close(timeAt(j + 1));
+            from = j + 1;
+            i = j;
+        }
+        if (from < tx.size()) {
+            const std::string part = tx.substr(from);
+            if (part.find_first_not_of(' ') != std::string::npos) {
+                if (!open) { cur.t0 = timeAt(from + part.find_first_not_of(' ')); cur.language = s.language; open = true; }
+                cur.text += part;
+                confSum += s.confidence * (double)part.size(); confW += (double)part.size();
+            }
+        }
+        lastEnd = s.t1;
+    }
+    close(lastEnd);
+    return out;
+}
+
 } // namespace mark

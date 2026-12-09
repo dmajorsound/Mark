@@ -401,9 +401,15 @@ void Viewer::paint(juce::Graphics& g) {
         const double zoom = duration() / vlen;
         g.drawText("TC " + juce::String(formatTimecode(item->tcStart + play, fps)) + " · "_u + TF("zoom {1}", zoom < 1.05 ? juce::String("1:1") : juce::String(zoom, 1) + "x"),   // i18n: no
                    bottom.withWidth(halfW), juce::Justification::centredLeft, false);
-        if (item->state == Item::State::Ready)
-            g.drawText(juce::String(rp.integratedLufs > -900 ? rp.integratedLufs : -99.0, 1) + " LUFS · LRA "_u   /* i18n: no */ + juce::String(rp.loudnessRangeLu, 1) + " · TP "_u + juce::String(rp.truePeakDbtp > -900 ? rp.truePeakDbtp : -99.0, 1),
-                       bottom.withTrimmedLeft(halfW + 12.0f), juce::Justification::centredRight, false);
+        if (item->state == Item::State::Ready) {
+            // only the values of active parameters
+            auto on = [this](const char* id) { return std::find(inactive.begin(), inactive.end(), std::string(id)) == inactive.end(); };
+            juce::StringArray parts;
+            if (on("lufs")) parts.add(juce::String(rp.integratedLufs > -900 ? rp.integratedLufs : -99.0, 1) + " LUFS");   // i18n: no
+            if (on("lra")) parts.add("LRA " + juce::String(rp.loudnessRangeLu, 1));   // i18n: no
+            if (on("tp")) parts.add("TP " + juce::String(rp.truePeakDbtp > -900 ? rp.truePeakDbtp : -99.0, 1));   // i18n: no
+            g.drawText(parts.joinIntoString(" · "_u), bottom.withTrimmedLeft(halfW + 12.0f), juce::Justification::centredRight, false);
+        }
     } else {
         g.drawText(T("No file"), top.withHeight(14.0f), juce::Justification::topLeft, false);
     }

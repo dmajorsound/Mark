@@ -145,6 +145,28 @@ void Lnf::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::C
     g.strokePath(path, juce::PathStrokeType(1.0f));
 }
 
+void Lnf::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool over, bool) {
+    const auto& p = pal();
+    const float box = 18.0f;
+    const auto r = juce::Rectangle<float>(2.0f, (b.getHeight() - box) * 0.5f, box, box);
+    const bool on = b.getToggleState();
+    g.setColour(on ? p.accent : (over ? p.btnHi : p.btn));
+    g.fillRoundedRectangle(r, 4.0f);
+    g.setColour(on ? p.accent.darker(0.15f) : p.mu.withAlpha(0.7f));
+    g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
+    if (on) {
+        juce::Path tick;
+        tick.startNewSubPath(r.getX() + 4.5f, r.getCentreY() + 0.5f);
+        tick.lineTo(r.getX() + 7.8f, r.getBottom() - 5.0f);
+        tick.lineTo(r.getRight() - 4.0f, r.getY() + 5.0f);
+        g.setColour(p.accentInk);
+        g.strokePath(tick, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    g.setColour(b.isEnabled() ? (on ? p.ink : p.mu) : p.mu.withAlpha(0.5f));
+    g.setFont(uiFont(12.5f));
+    g.drawText(b.getButtonText(), (int)r.getRight() + 10, 0, b.getWidth() - (int)r.getRight() - 10, b.getHeight(), juce::Justification::centredLeft, true);
+}
+
 // small drawn icons (no font has the same triangles on every system)
 static juce::Path iconPath(const juce::String& icon, juce::Rectangle<float> r) {
     juce::Path p;

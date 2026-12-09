@@ -76,6 +76,21 @@ void saveGradingPresets(const std::vector<std::pair<juce::String, Grading>>& lis
     gradingPresetsFile().replaceWithText(juce::JSON::toString(juce::var(a)));
 }
 
+// a preset menu grouped by folder: the presets without a folder first, then each folder under its heading
+void fillPresetCombo(juce::ComboBox& c, const std::vector<Preset>& ps, bool withQuick) {
+    c.clear(juce::dontSendNotification);
+    std::vector<std::string> folders;
+    for (const auto& p : ps) if (!p.folder.empty() && std::find(folders.begin(), folders.end(), p.folder) == folders.end()) folders.push_back(p.folder);
+    std::sort(folders.begin(), folders.end());
+    for (int i = 0; i < (int)ps.size(); ++i)
+        if (ps[(size_t)i].folder.empty() && (withQuick || !ps[(size_t)i].quick)) c.addItem(T(u(ps[(size_t)i].name)), i + 1);
+    for (const auto& f : folders) {
+        c.addSectionHeading(u(f));
+        for (int i = 0; i < (int)ps.size(); ++i)
+            if (ps[(size_t)i].folder == f && (withQuick || !ps[(size_t)i].quick)) c.addItem(T(u(ps[(size_t)i].name)), i + 1);
+    }
+}
+
 juce::var presetToVar(const Preset& p) {
     auto* o = new juce::DynamicObject();
     o->setProperty("name", u(p.name));
@@ -87,7 +102,13 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("surroundOrder", p.surroundOrder);
     o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
     o->setProperty("hintMarkers", p.hintMarkers);
+    o->setProperty("musicCheck", p.musicCheck); o->setProperty("senseCheck", p.senseCheck);
     o->setProperty("grading", gradingToVar(p.grading));
+    juce::Array<juce::var> off;
+    for (auto& id : p.disabledChecks) off.add(juce::String(id));
+    o->setProperty("disabledChecks", off);
+    if (p.quick) o->setProperty("quick", true);
+    if (!p.folder.empty()) o->setProperty("folder", u(p.folder));
     return juce::var(o);
 }
 
@@ -104,8 +125,12 @@ Preset presetFromVar(const juce::var& v) {
     p.surroundOrder = (int)num(v, "surroundOrder", 1);
     if (v.hasProperty("meCheck")) p.meCheck = (bool)v["meCheck"];
     if (v.hasProperty("hintMarkers")) p.hintMarkers = (bool)v["hintMarkers"];
+    p.musicCheck = (bool)v["musicCheck"]; p.senseCheck = (bool)v["senseCheck"];
     p.meSensitivity = juce::jlimit(0, 2, (int)num(v, "meSensitivity", 1));
     if (v["grading"].isObject()) p.grading = gradingFromVar(v["grading"]);
+    if (auto* off = v["disabledChecks"].getArray()) for (auto& x : *off) p.disabledChecks.push_back(x.toString().toStdString());
+    p.quick = (bool)v["quick"];
+    p.folder = s8(v["folder"].toString());
     return p;
 }
 
@@ -162,20 +187,26 @@ void savePresets(const std::vector<Preset>& ps) {
 namespace {
 
 struct Form : juce::Component {
-    struct Row { juce::String label, note; juce::Component* control = nullptr; int width = 200; bool section = false; };
+    // help == true: a muted multi-line explanation over the full width, h px tall
+    struct Row { juce::String label, note; juce::Component* control = nullptr; int width = 200; bool section = false; bool help = false; int h = 40; bool full = false; };
     std::vector<Row> rows;
     juce::OwnedArray<juce::Component> owned;
     int labelW = 230;
     template <class C> C* own(C* c) { owned.add(c); addAndMakeVisible(c); return c; }
     void section(const juce::String& t) { rows.push_back({ t, {}, nullptr, 0, true }); }
     void row(const juce::String& label, juce::Component* c, int w, const juce::String& note = {}) { rows.push_back({ label, note, c, w, false }); }
-    int heightFor() const { int h = 16; for (auto& r : rows) h += r.section ? 40 : 40; return h + 16; }
+    // a control that is taller than one line (e.g. a grid of checkboxes); h = the row's height
+    void tall(juce::Component* c, int h) { Row r; r.control = c; r.width = 100000; r.h = h; r.full = true; rows.push_back(r); }
+    // explanation text below a section title; one entry per line, each line about 20 px
+    void help(const juce::StringArray& lines) { Row r; r.label = lines.joinIntoString("\n"); r.help = true; r.h = 12 + 20 * lines.size(); rows.push_back(r); }
+    int heightFor() const { int h = 16; for (auto& r : rows) h += r.h; return h + 16; }
     void resized() override {
         int y = 16;
         for (auto& r : rows) {
-            if (r.section) { y += 40; continue; }
-            if (r.control) r.control->setBounds(24 + labelW, y + 4, std::min(r.width, getWidth() - labelW - 48), 30);
-            y += 40;
+            if (r.section || r.help) { y += r.h; continue; }
+            if (r.control && r.full) r.control->setBounds(24, y + 4, getWidth() - 48, r.h - 8);   // tall: full width
+            else if (r.control) r.control->setBounds(24 + labelW, y + 4, std::min(r.width, getWidth() - labelW - 48), 30);
+            y += r.h;
         }
     }
     void paint(juce::Graphics& g) override {
@@ -188,6 +219,15 @@ struct Form : juce::Component {
                 g.setColour(p.ln); g.fillRect(24, y + 37, getWidth() - 48, 1);
                 y += 40; continue;
             }
+            if (r.help) {
+                g.setFont(uiFont(12.0f)); g.setColour(p.mu);
+                int ly = y + 8;
+                for (auto& line : juce::StringArray::fromLines(r.label)) {
+                    g.drawText(line, 24, ly, getWidth() - 48, 20, juce::Justification::centredLeft, true);
+                    ly += 20;
+                }
+                y += r.h; continue;
+            }
             g.setFont(uiFont(12.5f)); g.setColour(p.ink);
             g.drawText(r.label, 24, y + 4, labelW - 12, 30, juce::Justification::centredLeft, true);
             if (r.note.isNotEmpty() && r.control) {
@@ -195,7 +235,7 @@ struct Form : juce::Component {
                 g.setFont(uiFont(11.0f)); g.setColour(p.mu);
                 g.drawText(r.note, x, y + 4, std::max(0, getWidth() - x - 24), 30, juce::Justification::centredLeft, true);
             }
-            y += 40;
+            y += r.h;
         }
     }
 };
@@ -443,13 +483,37 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         if (rebuild) { list.updateContent(); list.selectRow(current, false, true); buildForm(); }
         list.repaint();
     }
+    // the list grouped by folder (presets without a folder first); the selected preset stays selected
+    void sortByFolder() {
+        const Preset* sel = &work[(size_t)current];
+        std::vector<std::pair<int, Preset>> tagged;
+        for (int i = 0; i < (int)work.size(); ++i) tagged.push_back({ i, work[(size_t)i] });
+        const int selIndex = (int)(sel - work.data());
+        std::stable_sort(tagged.begin(), tagged.end(), [](const auto& a, const auto& b) {
+            if (a.second.quick != b.second.quick) return a.second.quick;
+            return a.second.folder < b.second.folder;
+        });
+        work.clear();
+        for (int i = 0; i < (int)tagged.size(); ++i) { if (tagged[(size_t)i].first == selIndex) current = i; work.push_back(tagged[(size_t)i].second); }
+        list.updateContent(); list.selectRow(current, false, true);
+    }
     int getNumRows() override { return (int)work.size(); }
     void paintListBoxItem(int row, juce::Graphics& g, int w, int hgt, bool sel) override {
         if (row < 0 || row >= (int)work.size()) return;
         const auto& p = pal();
         g.fillAll(sel ? p.sel : p.pn);
         g.setFont(uiFont(12.5f, sel)); g.setColour(sel ? p.selInk : p.ink);
-        g.drawText(T(u(work[(size_t)row].name)), 10, 0, w - 20, hgt, juce::Justification::centredLeft, true);
+        // the folder on the right (muted), a line above the first preset of each folder
+        const juce::String folder = u(work[(size_t)row].folder);
+        int fw = 0;
+        if (folder.isNotEmpty()) {
+            fw = std::min(w / 2, juce::GlyphArrangement::getStringWidthInt(uiFont(11.0f), folder) + 12);
+            g.setFont(uiFont(11.0f)); g.setColour(sel ? p.selInk.withAlpha(0.7f) : p.mu);
+            g.drawText(folder, w - fw - 6, 0, fw, hgt, juce::Justification::centredRight, true);
+        }
+        if (row > 0 && work[(size_t)row].folder != work[(size_t)row - 1].folder) { g.setColour(p.ln); g.fillRect(8, 0, w - 16, 1); }
+        g.setFont(uiFont(12.5f, sel)); g.setColour(sel ? p.selInk : p.ink);
+        g.drawText(T(u(work[(size_t)row].name)), 10, 0, w - 20 - fw, hgt, juce::Justification::centredLeft, true);
     }
     void selectedRowsChanged(int row) override { if (row >= 0 && row != current) { current = row; buildForm(); h.lib->setPresets(work, current); if (h.presetsChanged) h.presetsChanged(); } }
 
@@ -464,7 +528,85 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         Preset* P = &work[(size_t)current];
         auto ch = [this] { changed(false); };
         form->section(T(h.getStudio() ? "Delivery spec" : "Exercise"));
+        {
+            // the folder: one of the existing ones or a new name (the list and the menus group by it)
+            auto* fb = new juce::ComboBox();
+            form->own(fb);
+            fb->setEditableText(true);
+            juce::StringArray folders;
+            for (auto& x : work) if (!x.folder.empty()) folders.addIfNotAlreadyThere(u(x.folder));
+            folders.sort(true);
+            fb->addItemList(folders, 1);
+            fb->setText(u(P->folder), juce::dontSendNotification);
+            fb->setTextWhenNothingSelected(T("No folder"));
+            fb->getProperties().set("hint", T("Folder of this preset (e.g. a class or a kind of delivery): choose one or type a new name"));
+            fb->onChange = [this, P, fb] {
+                const juce::String f = fb->getText().trim();
+                if (u(P->folder) == f) return;
+                P->folder = s8(f);
+                sortByFolder();
+                laterRebuild();
+            };
+            form->row(T("Folder"), fb, 240, T("groups the presets in the lists"));
+        }
         form->row(T("Name"), textField(*form, T(u(P->name)), [this, P](const juce::String& t) { P->name = s8(t); savePresets(work); h.lib->setPresets(work, current); list.repaint(); if (h.presetsChanged) h.presetsChanged(); }), 320);
+        // what this preset evaluates: a parameter that is not active is not shown, sets no markers and costs no points
+        form->section(T("Active parameters"));
+        {
+            static const std::vector<std::pair<const char*, std::vector<const char*>>> params = {
+                { N("Sample rate"), { "rate" } }, { N("Bit depth"), { "bits" } }, { N("Channels"), { "channels" } }, { N("Length"), { "length" } },
+                { N("Integrated loudness"), { "lufs" } }, { N("Loudness range"), { "lra" } }, { N("Max short-term"), { "stmax" } }, { N("True peak"), { "tp" } },
+                { N("Clipping"), { "clip" } }, { N("Dropouts"), { "gaps" } }, { N("Stereo (mono as stereo)"), { "stereo" } }, { N("Correlation"), { "phase" } },
+                { N("5.1: order, LFE, centre, surrounds, front, downmix"), { "layout", "lfe", "center", "surrounds", "front", "downmix" } },
+                { N("Encoded streams (Dolby E, data)"), { "data" } } };
+            // one checkbox per parameter, in columns: ticked = active (measured, shown, marked, graded)
+            struct CheckGrid : juce::Component {
+                juce::OwnedArray<juce::ToggleButton> boxes;
+                void resized() override {
+                    const int cols = 2, cw = std::min(480, getWidth() / cols);
+                    for (int i = 0; i < boxes.size(); ++i) boxes[i]->setBounds((i % cols) * cw, (i / cols) * 32, cw - 12, 30);
+                }
+            };
+            auto* grid = form->own(new CheckGrid());
+            for (const auto& [label, ids] : params) {
+                auto* b = grid->boxes.add(new juce::ToggleButton(T(label)));
+                grid->addAndMakeVisible(b);
+                b->setToggleState(!P->isDisabled(ids[0]), juce::dontSendNotification);
+                b->getProperties().set("hint", T("Ticked: active (measured, shown in the findings and on the sheet, markers, points). Not ticked: left out completely."));
+                auto idsCopy = ids;
+                b->onClick = [b, P, idsCopy, ch] {
+                    const bool on = b->getToggleState();
+                    for (auto* id : idsCopy) {
+                        auto it = std::find(P->disabledChecks.begin(), P->disabledChecks.end(), std::string(id));
+                        if (on && it != P->disabledChecks.end()) P->disabledChecks.erase(it);
+                        if (!on && it == P->disabledChecks.end()) P->disabledChecks.push_back(id);
+                    }
+                    ch();
+                };
+            }
+            // rows for the widest case (2 columns) so nothing is cut off
+            form->tall(grid, ((int)params.size() + 1) / 2 * 32 + 8);
+            auto* all = form->own(new ButtonRow());
+            all->add(T("All active"), T("Tick every parameter"), [this, P, ch] { P->disabledChecks.clear(); ch(); laterRebuild(); });
+            all->add(T("None active"), T("Untick every parameter"), [this, P, ch] {
+                P->disabledChecks = { "rate", "bits", "channels", "length", "lufs", "lra", "stmax", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data" };
+                ch(); laterRebuild(); });
+            form->row("", all, 400);
+            // extra analyses: off unless switched on (they take longer; hints only, no points off)
+            form->help({ T("Extra analyses: hints as Info markers, they never take points off.") });
+            auto* extra = form->own(new CheckGrid());
+            auto addExtra = [&](const juce::String& text, const juce::String& hint, bool& flag) {
+                auto* b = extra->boxes.add(new juce::ToggleButton(text));
+                extra->addAndMakeVisible(b);
+                b->setToggleState(flag, juce::dontSendNotification);
+                b->getProperties().set("hint", hint);
+                bool* f = &flag;
+                b->onClick = [b, f, ch] { *f = b->getToggleState(); ch(); };
+            };
+            addExtra(T("Music cut (beat jumps, loop seam)"), T("Finds beats that jump at a cut and checks whether the music loops cleanly (beat, click, level at the seam)."), P->musicCheck);
+            addExtra(T("Speech: sense and grammar (DE, EN)"), T("Whisper writes down every sentence, a small language model on this computer judges sense and grammar. Needs about 3 GB of models, downloaded once."), P->senseCheck);
+            form->tall(extra, 40);
+        }
         form->section(T("Delivery"));
         const int rateIdx = P->sampleRate <= 0 ? 0 : P->sampleRate < 46000 ? 1 : P->sampleRate < 90000 ? 2 : 3;
         form->row(T("Sample rate"), choice(*form, { T("any"), T("44.1 kHz"), T("48 kHz"), T("96 kHz") }, rateIdx, [P, ch](int i) { P->sampleRate = i == 0 ? 0.0 : i == 1 ? 44100.0 : i == 2 ? 48000.0 : 96000.0; ch(); }), 160);
@@ -554,13 +696,19 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->row(T("Late: minus per day (%)"), numberField(*form, G->latePercentPerDay, [G, ch](double v) { G->latePercentPerDay = std::max(0.0, v); ch(); }), 110);
         form->row(T("Late: at most (%)"), numberField(*form, G->lateMaxPercent, [G, ch](double v) { G->lateMaxPercent = std::max(0.0, v); ch(); }), 110);
         form->section(T("Criteria (points)"));
+        // short help: what the points and the automatic check mean
+        form->help({ T("Each criterion has a maximum of points. Together they make 100 %."),
+                     T("Automatic check on: MARK takes points off this criterion for every WARN or FAIL of an evaluated parameter."),
+                     T("How much is set above (minus per WARN / FAIL). Parameters that are not active never take points off."),
+                     T("Automatic check off: the criterion keeps its full points until you change them (e.g. creativity, sound design)."),
+                     T("The suggestion is scaled to the total and rounded. Points you enter yourself always win.") });
         for (size_t i = 0; i < G->criteria.size(); ++i) {
             auto* row = form->own(new juce::Component());
             auto* name = new juce::TextEditor(); name->setFont(uiFont(12.5f)); name->setIndents(8, 6); name->setText(T(u(G->criteria[i].name)), false);
             auto* pts = new juce::TextEditor(); pts->setFont(monoFont(12.5f)); pts->setIndents(8, 6); pts->setJustification(juce::Justification::centredRight);
             pts->setText(juce::String(formatNumber(G->criteria[i].maxPoints, 2)), false); pts->setInputRestrictions(6, "0123456789.,");
-            auto* checks = new juce::TextButton(T("Machine checks")); checks->setClickingTogglesState(true); checks->setToggleState(!G->criteria[i].checks.empty(), juce::dontSendNotification);
-            checks->getProperties().set("hint", T("The automatic checks (loudness, true peak, clipping ...) take points off here"));
+            auto* checks = new juce::TextButton(T("Automatic check")); checks->setClickingTogglesState(true); checks->setToggleState(!G->criteria[i].checks.empty(), juce::dontSendNotification);
+            checks->getProperties().set("hint", T("On: WARN and FAIL of the evaluated parameters (loudness, true peak, clipping ...) take points off this criterion"));
             auto* rm = new juce::TextButton(T("Remove"));
             for (auto* c : { (juce::Component*)name, (juce::Component*)pts, (juce::Component*)checks, (juce::Component*)rm }) row->addAndMakeVisible(c);
             struct Layout : juce::ComponentListener {

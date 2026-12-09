@@ -58,6 +58,12 @@ static std::string channelText(int n) {
     return trf("{1} channels", n);
 }
 
+bool Preset::isDisabled(const std::string& id) const {
+    if (id == "music") return !musicCheck;   // the extra analyses are off unless switched on
+    if (id == "sense") return !senseCheck;
+    return std::find(disabledChecks.begin(), disabledChecks.end(), id) != disabledChecks.end();
+}
+
 std::vector<Check> evaluate(const Report& r, const Preset& p) {
     std::vector<Check> out;
     auto add = [&](const char* id, const char* label, std::string value, Status s, std::string hint) {
@@ -254,6 +260,40 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
             else add("me", "Dialogue (M&E)", tr("no speech found"), Status::Pass, hint);
         }
     }
+    // ---- music cut (hints only) ----
+    if (p.musicCheck && r.music.done) {
+        const auto& m = r.music;
+        int jumps = 0, loop = 0;
+        for (const auto& h : m.hits) (h.kind == MusicHit::Kind::BeatJump ? jumps : loop)++;
+        if (!m.rhythmic && jumps == 0)
+            add("music", "Music cut", tr("no steady beat"), Status::Info, tr("No passage with a steady beat long enough to check the cuts."));
+        else {
+            // short (the row is narrow): tempo and the number of hints; the markers say what they are
+            std::string v = fmt("%.0f BPM", m.bpm);   // i18n: no
+            const int n = jumps + loop;
+            v += " · " + (n ? trf(n == 1 ? "{1} hint" : "{1} hints", n) : std::string(tr(m.rhythmic ? "loops cleanly" : "no jumps")));
+            add("music", "Music cut", v, Status::Info,
+                jumps || loop ? tr("Hints, no points off: listen to the markers (a beat jump can be a cut off the grid; the loop seam is end to start).")
+                              : tr("The beat runs on over the cuts and over the loop seam."));
+        }
+    }
+    // ---- speech: sense and grammar (hints only) ----
+    if (p.senseCheck) {
+        const auto& sr = r.sense;
+        if (!sr.done)
+            add("sense", "Speech check", tr(sr.error.empty() ? "not checked yet" : sr.needModels ? "language model needed" : "not checked"), Status::Info,
+                sr.error.empty() ? std::string(tr("The speech check runs after the analysis."))
+                : sr.needModels ? trf("The speech check needs its models ({1} MB): Download in Findings.", (int)std::lround(sr.modelMegabytes)) : tr(sr.error));
+        else {
+            const int n = (int)sr.sentences.size(), f = sr.flagged();
+            add("sense", "Speech check",
+                n == 0 ? std::string(tr("no speech found")) : f ? trf("{1} of {2} sentences", f, n)
+                                                               : trf(n == 1 ? "{1} sentence, fine" : "{1} sentences, fine", n),
+                Status::Info, tr("Sentences the language model doubts (see the markers). Hints from a small language model on this computer, no points off: it can be wrong, and Whisper can mishear."));
+        }
+    }
+    // the checks this preset leaves out
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const Check& c) { return p.isDisabled(c.id); }), out.end());
     return out;
 }
 

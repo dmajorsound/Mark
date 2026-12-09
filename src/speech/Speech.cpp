@@ -27,6 +27,14 @@ const std::vector<SpeechModelInfo>& speechModels() {
     return m;
 }
 
+const SpeechModelInfo& senseLanguageModel() {
+    // Qwen3 4B Instruct 2507 (Apache 2.0), 4-bit: German and English, runs on the Mac's GPU
+    static const SpeechModelInfo m { "llm", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2500.0,
+        "Qwen3 4B (language model)" };
+    return m;
+}
+
 // ---- resampling: windowed sinc, 16 zero crossings each side (Blackman window) ----
 std::vector<float> resample(const float* x, size_t n, double fsIn, double fsOut) {
     if (n == 0 || fsIn <= 0 || fsOut <= 0) return {};
@@ -112,32 +120,24 @@ int countWords(const std::string& t) {
 
 struct Region { double t0, t1; };
 
-} // namespace
-
-MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const SpeechProgress& progress, const std::atomic<bool>* cancel) {
-    MeResult res;
-    auto report = [&](double p, const std::string& what) { if (progress) progress(std::clamp(p, 0.0, 1.0), what); };
-    auto stopped = [&] { return cancel && cancel->load(); };
+// Silero VAD over the whole file, in 10-minute pieces (keeps memory small). False: the model could not be loaded.
+bool findVoices(const Audio& a, const std::string& vadPath, std::vector<Region>& regions,
+                const std::function<void(double)>& progress, const std::function<bool()>& stopped) {
     const double fs = a.sampleRate;
-    if (a.channels() == 0 || fs <= 0) { res.error = N("No audio."); return res; }
-    whisper_log_set([](ggml_log_level, const char*, void*) {}, nullptr);   // quiet
-
-    // ---- 1. Silero VAD over the whole file, in 10-minute pieces (keeps memory small) ----
     whisper_vad_context_params vcp = whisper_vad_default_context_params();
     vcp.n_threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
     vcp.use_gpu = false;
-    whisper_vad_context* vad = whisper_vad_init_from_file_with_params(models.vad.c_str(), vcp);
-    if (!vad) { res.error = N("The voice activity model (Silero VAD) could not be loaded."); return res; }
+    whisper_vad_context* vad = whisper_vad_init_from_file_with_params(vadPath.c_str(), vcp);
+    if (!vad) return false;
     whisper_vad_params vp = whisper_vad_default_params();
     vp.threshold = 0.35f;                 // a little more sensitive than the default 0.5: rather listen once too often
     vp.min_speech_duration_ms = 200;
     vp.min_silence_duration_ms = 400;
     vp.max_speech_duration_s = 20.0f;
     vp.speech_pad_ms = 150;
-    std::vector<Region> regions;
     const int64_t piece = (int64_t)(fs * 600.0), len = a.length();
     for (int64_t s = 0; s < len && !stopped(); s += piece) {
-        report(0.15 * (double)s / (double)len, "Listening for voices");
+        progress((double)s / (double)len);
         const auto mono16 = resample(monoOf(fold(a, s, s + piece)).data(), (size_t)std::min(piece, len - s), fs, 16000.0);
         if (mono16.size() < 16000) continue;
         whisper_vad_segments* segs = whisper_vad_segments_from_samples(vad, vp, mono16.data(), (int)mono16.size());
@@ -150,6 +150,24 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
         whisper_vad_free_segments(segs);
     }
     whisper_vad_free(vad);
+    return true;
+}
+
+} // namespace
+
+MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const SpeechProgress& progress, const std::atomic<bool>* cancel) {
+    MeResult res;
+    auto report = [&](double p, const std::string& what) { if (progress) progress(std::clamp(p, 0.0, 1.0), what); };
+    auto stopped = [&] { return cancel && cancel->load(); };
+    const double fs = a.sampleRate;
+    if (a.channels() == 0 || fs <= 0) { res.error = N("No audio."); return res; }
+    whisper_log_set([](ggml_log_level, const char*, void*) {}, nullptr);   // quiet
+
+    // ---- 1. Silero VAD over the whole file ----
+    std::vector<Region> regions;
+    if (!findVoices(a, models.vad, regions, [&](double p) { report(0.15 * p, "Listening for voices"); }, stopped)) {
+        res.error = N("The voice activity model (Silero VAD) could not be loaded."); return res;
+    }
     if (stopped()) { res.error = N("Stopped."); return res; }
     // join close stretches, cut long ones into 20 s pieces (Demucs and Whisper work in short windows anyway)
     std::sort(regions.begin(), regions.end(), [](const Region& x, const Region& y) { return x.t0 < y.t0; });
@@ -266,11 +284,84 @@ MeResult runMeCheck(const Audio& a, const SpeechModelPaths& models, const Speech
     return res;
 }
 
+SenseResult transcribeSentences(const Audio& a, const std::string& vadPath, const std::string& whisperPath,
+                                const SpeechProgress& progress, const std::atomic<bool>* cancel) {
+    SenseResult res;
+    auto report = [&](double p, const std::string& what) { if (progress) progress(std::clamp(p, 0.0, 1.0), what); };
+    auto stopped = [&] { return cancel && cancel->load(); };
+    const double fs = a.sampleRate;
+    if (a.channels() == 0 || fs <= 0) { res.error = N("No audio."); return res; }
+    whisper_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
+    std::vector<Region> regions;
+    if (!findVoices(a, vadPath, regions, [&](double p) { report(0.1 * p, "Listening for voices"); }, stopped)) {
+        res.error = N("The voice activity model (Silero VAD) could not be loaded."); return res;
+    }
+    if (stopped()) { res.error = N("Stopped."); return res; }
+    // join stretches with short pauses (a sentence can pause), then pieces of at most 28 s (Whisper hears 30 s)
+    std::sort(regions.begin(), regions.end(), [](const Region& x, const Region& y) { return x.t0 < y.t0; });
+    std::vector<Region> work;
+    for (const auto& r : regions) {
+        if (!work.empty() && r.t0 - work.back().t1 < 1.0 && r.t1 - work.back().t0 < 28.0) work.back().t1 = std::max(work.back().t1, r.t1);
+        else work.push_back(r);
+    }
+    if (work.empty()) { res.done = true; report(1.0, "No voices found"); return res; }
+    report(0.1, "Loading the speech model");
+    whisper_context_params wcp = whisper_context_default_params();
+    wcp.use_gpu = true;
+    whisper_context* wctx = whisper_init_from_file_with_params(whisperPath.c_str(), wcp);
+    if (!wctx) { res.error = N("The speech recognition model (Whisper) could not be loaded."); return res; }
+    std::vector<TimedText> segs;
+    for (size_t k = 0; k < work.size() && !stopped(); ++k) {
+        report(0.1 + 0.9 * (double)k / (double)work.size(), "Writing down " + std::to_string(k + 1) + " of " + std::to_string(work.size()));
+        const Region& r = work[k];
+        const double pad = 0.25;
+        const int64_t s0 = (int64_t)std::floor(std::max(0.0, r.t0 - pad) * fs), s1 = (int64_t)std::ceil((r.t1 + pad) * fs);
+        const auto mono16 = resample(monoOf(fold(a, s0, s1)).data(), (size_t)std::max<int64_t>(0, std::min(s1, a.length()) - s0), fs, 16000.0);
+        if (mono16.size() < 8000) continue;
+        whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        wp.n_threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
+        wp.language = "auto";
+        wp.translate = false;
+        wp.no_context = true;
+        wp.print_progress = wp.print_realtime = wp.print_timestamps = wp.print_special = false;
+        wp.suppress_blank = true;
+        wp.suppress_nst = true;
+        wp.temperature = 0.0f;
+        wp.no_speech_thold = 0.6f;
+        if (whisper_full(wctx, wp, mono16.data(), (int)mono16.size()) != 0) continue;
+        const int lid = whisper_full_lang_id(wctx);
+        const std::string lang = lid >= 0 ? whisper_lang_str(lid) : "";
+        if (lang != "de" && lang != "en") continue;   // the check knows German and English
+        const double base = (double)s0 / fs;
+        for (int i = 0; i < whisper_full_n_segments(wctx); ++i) {
+            const std::string st = whisper_full_get_segment_text(wctx, i);
+            if (whisper_full_get_segment_no_speech_prob(wctx, i) > 0.6f || isWhisperFiller(st)) continue;
+            double psum = 0; int pn = 0;
+            for (int j = 0; j < whisper_full_n_tokens(wctx, i); ++j)
+                if (whisper_full_get_token_id(wctx, i, j) < whisper_token_eot(wctx)) { psum += whisper_full_get_token_p(wctx, i, j); ++pn; }
+            TimedText t;
+            t.t0 = base + whisper_full_get_segment_t0(wctx, i) * 0.01;
+            t.t1 = base + whisper_full_get_segment_t1(wctx, i) * 0.01;
+            t.text = st; t.language = lang; t.confidence = pn ? psum / pn : 0.0;
+            segs.push_back(t);
+        }
+    }
+    whisper_free(wctx);
+    if (stopped()) { res.error = N("Stopped."); return res; }
+    res.sentences = splitSentences(segs);
+    for (auto& x : res.sentences) x.verdict = SenseHit::Verdict::Unclear;   // the language model judges them next
+    report(1.0, "Done");
+    return res;
+}
+
 #else   // ---- no speech libraries in this build ----
 
 bool speechAvailable() { return false; }
 MeResult runMeCheck(const Audio&, const SpeechModelPaths&, const SpeechProgress&, const std::atomic<bool>*) {
     MeResult r; r.error = N("This build of MARK has no voice search."); return r;
+}
+SenseResult transcribeSentences(const Audio&, const std::string&, const std::string&, const SpeechProgress&, const std::atomic<bool>*) {
+    SenseResult r; r.error = N("This build of MARK has no speech recognition."); return r;
 }
 
 #endif

@@ -26,6 +26,9 @@ public:
     void setFps(double f) { fps = f; repaint(); }
     bool studio = false;
     void setTarget(double lufs);   // the preset's loudness target (dashed line)
+    // the preset's parameters that are not active: their values are left out of the header line
+    void setInactive(std::vector<std::string> ids) { inactive = std::move(ids); repaint(); }
+    std::vector<std::string> inactive;
 
     void zoomTime(double factor);            // > 1 zooms in, around the playhead when it is in view
     void zoomHeight(double factor);

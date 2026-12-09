@@ -313,6 +313,7 @@ Report analyze(const Audio& a) {
     }
 
     std::sort(r.events.begin(), r.events.end(), [](const Event& x, const Event& y) { return x.start < y.start; });
+    r.music = analyzeMusic(a);   // music cut hints (judged only when the preset asks for them)
     return r;
 }
 

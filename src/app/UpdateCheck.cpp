@@ -277,7 +277,7 @@ void UpdateCheck::run() {
         if (threadShouldExit()) return;
         if (!ok) continue;   // this source doesn't answer: the next one
         js = body.toUTF8();
-        if (js.contains("\"tag_name\"")) break;   // a release: done
+        if (js.contains("\"tag_name\"")) break;   // a release: done   // i18n: no (JSON key)
         js.clear();
     }
     if (js.isEmpty()) { g_state = 2; return; }   // nobody answered (quietly: no note)

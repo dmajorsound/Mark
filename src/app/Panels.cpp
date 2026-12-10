@@ -516,7 +516,7 @@ void Findings::mouseDown(const juce::MouseEvent& e) {
         juce::PopupMenu m;
         m.addSectionHeader(T("Judge it yourself"));
         m.addItem(1, T("Pass"), true, byHand && now == Status::Pass);
-        m.addItem(2, T("Warning"), true, byHand && now == Status::Warn);
+        m.addItem(2, T("Warn"), true, byHand && now == Status::Warn);
         m.addItem(3, T("Fail"), true, byHand && now == Status::Fail);
         m.addItem(4, T("MARK's own judgment"), byHand, false);
         m.addSeparator();

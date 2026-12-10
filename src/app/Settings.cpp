@@ -800,14 +800,14 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->row(T("True peak at most (dBTP)"), numberField(*form, P->truePeakMax, [P, ch](double v) { P->truePeakMax = v; ch(); }), 110);
         form->row(T("True peak warn up to (dBTP)"), numberField(*form, P->truePeakWarn, [P, ch](double v) { P->truePeakWarn = v; ch(); }), 110, T("beyond: fail"));
         form->row(T("Mono as stereo"), toggle(*form, T("Flag it"), P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
-        form->row(T("Dropouts (digital silence)"), toggle(*form, T("Flag them"), P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
+        form->row(T("Dropouts (digital silence)"), toggle(*form, T("Flag it"), P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
         form->row(T("Hint markers"), toggle(*form, T("Set them"), P->hintMarkers, [P, ch](bool b) { P->hintMarkers = b; ch(); }), 110,
                   T("loudest moment, highest true peak, silence at start / end"));
         form->row(T("Loudness markers"), toggle(*form, T("Set them"), P->loudnessHints, [P, ch](bool b) { P->loudnessHints = b; ch(); }), 110,
                   T("loud / quiet passages, loudness jumps and drops: for mixing exercises"));
         form->section(T("Copies and sync"));
         form->row(T("Report copies from (%)"), numberField(*form, P->dupPercent, [P, ch](double v) { P->dupPercent = juce::jlimit(80.0, 100.0, v); ch(); }), 110, T("80-100; 100 = only identical audio"));
-        form->row(T("Sync to the picture"), toggle(*form, T("Check it"), P->syncCheck, [P, ch](bool b) { P->syncCheck = b; ch(); }), 140);
+        form->row(T("Sync to picture"), toggle(*form, T("Check it"), P->syncCheck, [P, ch](bool b) { P->syncCheck = b; ch(); }), 140);
         {
             // what the sync is judged by: one switch per method
             auto* by = form->own(new ButtonRow());
@@ -831,7 +831,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
                                         [P, ch](int i) { P->meSensitivity = i; ch(); }), 300, T("singing is always allowed"));
         if (!h.getStudio()) {   // Studio QC: no grading
         Grading* G = &P->grading;
-        form->section(T("Grading"));
+        form->section(T("Grade"));
         // a saved grading into this exercise, or this exercise's grading saved under a name
         {
             auto gp = loadGradingPresets();

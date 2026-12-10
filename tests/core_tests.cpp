@@ -10,6 +10,7 @@
 #include "../src/core/Fingerprint.h"
 #include "../src/core/Sync.h"
 #include "../src/core/Assignment.h"
+#include "../src/core/I18n.h"
 #include <algorithm>
 #include <random>
 #include <cmath>
@@ -711,6 +712,18 @@ int main() {
         check(f == "Katharina" && l == "Aberger", "names: 'Aberger Katharina' with the last name first -> Katharina / Aberger");
         splitName("Anna Maria Huber", f, l);
         check(f == "Anna Maria" && l == "Huber", "names: 'Anna Maria Huber' -> Anna Maria / Huber");
+    }
+    // ---- switching German -> English while MARK runs: the German on screen turns back into the right English ----
+    // (the last test here: the table stays loaded only for this block)
+    {
+        loadTranslations("\"Review\" = \"Prüfen\"\n\"Check it\" = \"Ja, prüfen\"\n\"Marker\" = \"Marker\"\n\"Markers\" = \"Marker\"\n"
+                         "\"Mono as stereo\" = \"Mono als Stereo\"\n\"mono as stereo\" = \"Mono als Stereo\"\n");
+        check(retranslate("Prüfen", Lang::En) == "Review" && retranslate("Ja, prüfen", Lang::En) == "Check it",
+              "language: 'Prüfen' back to 'Review', 'Ja, prüfen' to 'Check it'");
+        check(retranslate("Marker", Lang::En) == "Marker", "language: 'Marker' back to the same word, not 'Markers'");
+        check(retranslate("Mono als Stereo", Lang::En) == "Mono as stereo", "language: a capital German word comes back with a capital");
+        check(retranslate("Review", Lang::De) == "Prüfen", "language: English -> German");
+        loadTranslations("");
     }
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);
     return failures ? 1 : 0;

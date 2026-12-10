@@ -717,8 +717,8 @@ int main(int argc, char** argv) {
                     x.quick = false; x.name = "Musik und Sprache (Test)"; x.musicCheck = true; x.senseCheck = true; x.channels = 2;
                     ps.push_back(x);
                     MusicResult mr; mr.done = true; mr.rhythmic = true; mr.bpm = 118.0; mr.confidence = 0.8; mr.loopShiftMs = 92.0;
-                    MusicHit j; j.kind = MusicHit::Kind::BeatJump; j.time = 16.3; j.value = -126.0;
-                    MusicHit lb; lb.kind = MusicHit::Kind::LoopBeat; lb.time = it->report.durationSec - 1.0; lb.value = 92.0;
+                    MusicHit j; j.kind = MusicHit::Kind::BeatJump; j.time = 16.3; j.value = -126.0; j.share = -0.25; j.accuracyMs = 4.0;   // 126 ms of a 508 ms beat at 118 BPM
+                    MusicHit lb; lb.kind = MusicHit::Kind::LoopBeat; lb.time = it->report.durationSec - 1.0; lb.value = 92.0; lb.share = 0.18; lb.accuracyMs = 4.0;
                     mr.hits = { j, lb };
                     it->report.music = mr;
                     SenseResult sr; sr.done = true;

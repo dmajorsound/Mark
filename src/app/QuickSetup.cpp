@@ -60,7 +60,7 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
         };
         addAndMakeVisible(b);
     }
-    for (auto [lab, text] : { std::pair<juce::Label*, const char*> { &chLabel, N("Channels") }, { &ldLabel, N("Standard") }, { &ptLabel, N("Points") }, { &passLabel, N("passed from") },
+    for (auto [lab, text] : { std::pair<juce::Label*, const char*> { &chLabel, N("Channels") }, { &rtLabel, N("Sample rate") }, { &ldLabel, N("Standard") }, { &ptLabel, N("Points") }, { &passLabel, N("passed from") },
                               { &matLabel, N("Handed in") }, { &tpLabel, N("True peak") }, { &tpUnit, "dBTP" }, { &cpLabel, N("Copies from") }, { &cpUnit, "%" }, { &syLabel, N("Sync within") }, { &syUnit, N("frames") } }) {
         lab->setText(juce::String(text) == "dBTP" || juce::String(text) == "%" ? juce::String(text) : T(text), juce::dontSendNotification);   // i18n: no (units)
         lab->setFont(uiFont(12.5f));
@@ -70,6 +70,10 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
     channels.addItemList({ T("any"), T("Mono"), T("Stereo"), "5.1" }, 1);   // i18n: no (5.1)
     channels.getProperties().set("hint", "The channels the files must have");
     channels.onChange = [this] { const int i = channels.getSelectedItemIndex(); apply([i](Preset& p) { p.channels = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 2 : 6; }); };
+    // the sample rate the files must have (exactly; "any": not checked), the same list as in the criteria window
+    rate.addItemList(sampleRateNames(), 1);
+    rate.getProperties().set("hint", "The sample rate the files must have: only exactly this rate passes");
+    rate.onChange = [this] { const int i = rate.getSelectedItemIndex(); if (i >= 0) apply([i](Preset& p) { p.sampleRate = sampleRateAt(i); }); };
     // "None" first: the loudness is not evaluated (as the loudness tile off); a standard switches it on again
     loudness.addItem(T("None"), 1);
     loudness.addItemList({ "EBU R128 -23 LUFS", "ATSC A/85 -24 LKFS", "Netflix -27 LKFS", T("Streaming -16 LUFS"), T("Web -14 LUFS") }, 2);   // i18n: no (standards)
@@ -121,7 +125,7 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
     passPoints.getProperties().set("hint", "Passed from this many points (more than half: 3 of 5)");
     maxPoints.onTextChange = [this] { const double v = maxPoints.getText().replaceCharacter(',', '.').getDoubleValue(); if (v > 0) apply([v](Preset& p) { p.grading.mode = Grading::Mode::Points; p.grading.pointsMax = v; }); };
     passPoints.onTextChange = [this] { const double v = passPoints.getText().replaceCharacter(',', '.').getDoubleValue(); if (v > 0) apply([v](Preset& p) { p.grading.passPoints = v; }); };
-    for (auto* c : { &channels, &loudness }) addAndMakeVisible(c);
+    for (auto* c : { &channels, &rate, &loudness }) addAndMakeVisible(c);
     saveBtn.setButtonText(T("Save as preset ..."));
     saveBtn.getProperties().set("hint", "Keep this selection as a named exercise preset");
     saveBtn.onClick = [this] { saveAsPreset(); };
@@ -212,6 +216,7 @@ void QuickSetup::refresh() {
         tileBtns[i]->setVisible(q);
     }
     channels.setSelectedItemIndex(p.channels == 0 ? 0 : p.channels == 1 ? 1 : p.channels == 2 ? 2 : 3, juce::dontSendNotification);
+    rate.setSelectedItemIndex(sampleRateIndex(p.sampleRate), juce::dontSendNotification);
     int li = 1;   // 0 = None (the loudness is not evaluated)
     for (int i = 0; i < 5; ++i) if (std::abs(p.targetLufs - kLufs[i]) < 0.05) li = i + 1;
     if (p.isDisabled("lufs")) li = 0;
@@ -224,7 +229,7 @@ void QuickSetup::refresh() {
     if (!truePeak.hasKeyboardFocus(true)) truePeak.setText(juce::String(formatNumber(p.truePeakMax)), false);
     if (!copies.hasKeyboardFocus(true)) copies.setText(juce::String(formatNumber(p.dupPercent)), false);
     if (!syncTol.hasKeyboardFocus(true)) syncTol.setText(juce::String(formatNumber(p.syncTolFrames)), false);
-    for (juce::Component* c : { (juce::Component*)&channels, (juce::Component*)&loudness, (juce::Component*)&chLabel, (juce::Component*)&ldLabel, (juce::Component*)&saveBtn,
+    for (juce::Component* c : { (juce::Component*)&channels, (juce::Component*)&rate, (juce::Component*)&rtLabel, (juce::Component*)&loudness, (juce::Component*)&chLabel, (juce::Component*)&ldLabel, (juce::Component*)&saveBtn,
                                 (juce::Component*)&material, (juce::Component*)&matLabel, (juce::Component*)&criteriaBtn, (juce::Component*)&truePeak, (juce::Component*)&tpLabel, (juce::Component*)&tpUnit })
         c->setVisible(q);
     videoBtn.setVisible(q && p.material >= 1);
@@ -265,9 +270,10 @@ void QuickSetup::resized() {
     label(line, matLabel); material.setBounds(line.removeFromLeft(std::min(270, line.getWidth() / 2))); line.removeFromLeft(10);
     videoBtn.setBounds(line);
     r.removeFromTop(8);
-    // channels and loudness standard
+    // channels, sample rate and loudness standard
     line = r.removeFromTop(32);
-    label(line, chLabel); channels.setBounds(line.removeFromLeft(110)); line.removeFromLeft(18);
+    label(line, chLabel); channels.setBounds(line.removeFromLeft(100)); line.removeFromLeft(14);
+    label(line, rtLabel); rate.setBounds(line.removeFromLeft(100)); line.removeFromLeft(14);
     label(line, ldLabel); loudness.setBounds(line);
     r.removeFromTop(8);
     // the values of the tiles: true peak, copies, sync

@@ -34,9 +34,9 @@ private:
     juce::Label matLabel, tpLabel, tpUnit, cpLabel, cpUnit, syLabel, syUnit;
     std::shared_ptr<juce::FileChooser> chooser;
     juce::OwnedArray<juce::TextButton> tileBtns;
-    juce::ComboBox presetBox, channels, loudness;
+    juce::ComboBox presetBox, channels, rate, loudness;
     juce::TextEditor maxPoints, passPoints;
-    juce::Label chLabel, ldLabel, ptLabel, passLabel;
+    juce::Label chLabel, rtLabel, ldLabel, ptLabel, passLabel;
     bool updating = false, studio = false;
 };
 

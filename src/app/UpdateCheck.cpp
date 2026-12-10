@@ -8,7 +8,14 @@
 namespace mark {
 
 // (if the repository is renamed, GitHub forwards the request)
-static const char* kApi = "https://api.github.com/repos/dmajorsound/Mark/releases?per_page=1";   // newest, betas included
+// Where the newest release (betas included) comes from, in this order. All three answer in the shape of GitHub's API
+// ("tag_name", "html_url", "assets"). GitHub's API allows only 60 requests an hour per internet connection, so it is the
+// last resort: the first two are plain files that have no such limit.
+static const char* kSources[] = {
+    "https://dmajorsound.com/software/dl.php?t=mark&info=release",
+    "https://raw.githubusercontent.com/dmajorsound/Collector/versions/releases/Mark.json",
+    "https://api.github.com/repos/dmajorsound/Mark/releases?per_page=1",
+};
 static const char* kPages = "https://github.com/dmajorsound/";   // (any repository of ours: the page survives a rename)
 
 static std::atomic<int> g_state { 0 };
@@ -249,8 +256,9 @@ void UpdateCheck::reveal(const std::string& path) { juce::File(path).revealToUse
 
 void UpdateCheck::run() {
     juce::String js;
-    {
-        juce::WebInputStream in(juce::URL(kApi), false);
+    for (const char* source : kSources) {
+        if (threadShouldExit()) return;
+        juce::WebInputStream in(juce::URL(source), false);
         in.withExtraHeaders("Accept: application/vnd.github+json\r\nUser-Agent: MARK/" MARK_VERSION_STRING "\r\n")   // i18n: no (internal, not shown)
           .withConnectionTimeout(4000)
           .withNumRedirectsToFollow(3);
@@ -266,9 +274,13 @@ void UpdateCheck::run() {
             if (juce::Time::getMillisecondCounterHiRes() > until) ok = false;
         }
         { const juce::ScopedLock l(streamLock); stream = nullptr; }
-        if (!ok || threadShouldExit()) { if (!threadShouldExit()) g_state = 2; return; }
+        if (threadShouldExit()) return;
+        if (!ok) continue;   // this source doesn't answer: the next one
         js = body.toUTF8();
+        if (js.contains("\"tag_name\"")) break;   // a release: done
+        js.clear();
     }
+    if (js.isEmpty()) { g_state = 2; return; }   // nobody answered (quietly: no note)
     const juce::var v = juce::JSON::parse(js);
     const juce::var first = v.isArray() && v.size() > 0 ? v[0] : juce::var();
     const std::string tag = first["tag_name"].toString().toStdString(), url = first["html_url"].toString().toStdString();

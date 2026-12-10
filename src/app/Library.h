@@ -72,6 +72,7 @@ struct Item {
     // Bernd's review: kept on disk (Reviews folder), so nothing is lost when MARK quits
     ReviewInput input;
     std::string comment;              // the feedback text for the student
+    std::string callName;             // how the student is addressed on the sheet ("Hallo Lena,"); empty: the first name from Moodle (see History.h)
     int qcChoice = -1;                // -1 = MARK's suggestion, else (int)Verdict
     bool reviewed = false;            // Bernd changed something in the Grade tab
     bool reviewLoaded = false;

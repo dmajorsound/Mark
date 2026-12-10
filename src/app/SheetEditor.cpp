@@ -262,7 +262,7 @@ struct SheetsPage : juce::Component, private juce::Timer {
     explicit SheetsPage(SettingsHost& h) : host(h) {
         t = loadSheetTemplates();
         kind = host.getStudio && host.getStudio() ? SheetKind::Report : SheetKind::Feedback;
-        fonts.add("Mulish"); fonts.add("Red Hat Mono");   // i18n: no
+        fonts.add("Titillium Web"); fonts.add("Ubuntu"); fonts.add("Mulish"); fonts.add("Red Hat Mono");   // i18n: no
         for (auto& f : juce::Font::findAllTypefaceNames()) if (!fonts.contains(f)) fonts.add(f);
 
         for (auto* b : { &kindFb, &kindRep }) { b->setClickingTogglesState(false); addAndMakeVisible(*b); }
@@ -492,11 +492,16 @@ struct SheetsPage : juce::Component, private juce::Timer {
         {
             auto* box = own(new juce::Component());
             const std::pair<const char*, juce::String*> cs[] = { { N("Accent"), &l.colAccent }, { N("Text"), &l.colText }, { N("Muted"), &l.colMuted },
-                                                                  { N("Lines"), &l.colLine }, { N("Background"), &l.colBackground }, { N("Pass"), &l.colPass },
+                                                                  { N("Lines"), &l.colLine }, { N("Rules"), &l.colRule }, { N("Background"), &l.colBackground }, { N("Pass"), &l.colPass },
                                                                   { N("Warn"), &l.colWarn }, { N("Fail"), &l.colFail }, { N("Info"), &l.colInfo } };
             for (auto& [n, v] : cs) { auto* s = swatch(T(n), *v); left.removeChildComponent(s); box->addAndMakeVisible(s); }
-            rows.push_back({ {}, box, -1, false, 3 * 44 });
+            rows.push_back({ {}, box, -1, false, 4 * 44 });
         }
+
+        section(T("Status and shapes"));
+        row(T("Status display"), combo({ T("Solid bar"), T("Outlined bar"), T("Small chip") }, l.statusStyle, [&l](int i) { l.statusStyle = i; }), 160);
+        row(T("Icons"), combo({ T("None"), T("Lines"), T("Circle badge"), T("Square badge"), T("Traffic light"), T("Package") }, l.iconStyle, [&l](int i) { l.iconStyle = i; }), 160);
+        row(T("Corner radius (px)"), number(l.cornerPx, 0, 16), 80);
 
         section(T("Logo, header and footer"));
         {
@@ -526,12 +531,18 @@ struct SheetsPage : juce::Component, private juce::Timer {
         row(T("Header text"), text(l.headerText, true), 300, 60);
         row(T("Footer text"), text(l.footerText, true), 300, 60);
         {
-            auto* note = own(new juce::Label({}, T("Placeholders: {first} {course} {teacher} {exercise} {file} {date} {time}")));
+            auto* note = own(new juce::Label({}, T("Placeholders: {first} {course} {teacher} {exercise} {file} {csv} {date} {time}")));
             note->setFont(uiFont(11.0f)); note->setColour(juce::Label::textColourId, pal().mu);
             row({}, note, 330, 24);
         }
 
         section(T("Page and files"));
+        row(T("File names"), text(l.fileName, false), 300);
+        {
+            auto* note = own(new juce::Label({}, T("Names of the sheet, marker CSV and voice notes (without ending). Placeholders: {file} {student} {first} {last} {date}")));
+            note->setFont(uiFont(11.0f)); note->setColour(juce::Label::textColourId, pal().mu);
+            row({}, note, 330, 40);
+        }
         row(T("Paper"), combo({ "A4", T("US Letter") }, l.paper, [&l](int i) { l.paper = i; }), 140);
         row(T("Margin (mm)"), number(l.marginMm, 5, 40), 80);
         {
@@ -561,8 +572,8 @@ struct SheetsPage : juce::Component, private juce::Timer {
                 const auto b = r.c->getLocalBounds();
                 if (r.c->getNumChildComponents() == 4 && dynamic_cast<juce::TextEditor*>(r.c->getChildComponent(0))) {
                     for (int k = 0; k < 4; ++k) r.c->getChildComponent(k)->setBounds(k * (b.getWidth() / 4), 0, b.getWidth() / 4 - 6, b.getHeight());
-                } else if (r.c->getNumChildComponents() == 9) {
-                    for (int k = 0; k < 9; ++k) r.c->getChildComponent(k)->setBounds((k % 3) * (b.getWidth() / 3), (k / 3) * 44, b.getWidth() / 3 - 6, 40);
+                } else if (r.c->getNumChildComponents() == 10) {
+                    for (int k = 0; k < 10; ++k) r.c->getChildComponent(k)->setBounds((k % 3) * (b.getWidth() / 3), (k / 3) * 44, b.getWidth() / 3 - 6, 40);
                 } else if (r.c->getNumChildComponents() == 2) {
                     auto bb = b;
                     if (auto* first = dynamic_cast<juce::TextButton*>(r.c->getChildComponent(0)); first && (first->isConnectedOnLeft() || first->isConnectedOnRight())) {

@@ -22,4 +22,10 @@ void recordHistory(const Item& it, const HistoryEntry& e);
 // every entry of this student, oldest first (the current exercise included)
 std::vector<HistoryEntry> fullHistoryOf(const Item& it);
 
+// how a student is addressed on the sheet: the call name set for this review, else the one saved for the student (names.json,
+// kept from earlier exercises), else the first name from Moodle ("" without a name)
+juce::String greetingName(const Item& it);
+// saves (or, with an empty text, forgets) the call name of the student for the next exercises
+void saveCallName(const Item& it, const juce::String& name);
+
 } // namespace mark

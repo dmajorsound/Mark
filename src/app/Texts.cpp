@@ -171,11 +171,12 @@ LangTexts defaultsEn() {
     return t;
 }
 
+static bool& textsLoaded() { static bool b = false; return b; }
+
 std::map<juce::String, LangTexts>& store() {
     static std::map<juce::String, LangTexts> s;
-    static bool loaded = false;
-    if (!loaded) {
-        loaded = true;
+    if (!textsLoaded()) {
+        textsLoaded() = true;
         s["de"] = defaultsDe();
         s["en"] = defaultsEn();
         // Bernd's edits: a language's phrases and / or help replace the defaults as a whole
@@ -255,6 +256,9 @@ bool sameGroup(const juce::String& a, const juce::String& b) {
     }
     return false;
 }
+
+// read texts.json again (after an import of settings)
+void reloadTexts() { textsLoaded() = false; store(); }
 
 juce::File textsFile() { return appDataFolder().getChildFile("texts.json"); }
 

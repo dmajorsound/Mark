@@ -60,4 +60,4 @@ cmake --build build --target MARK -j 8
 open build/MARK_artefacts/Release/MARK.app
 ```
 
-Fonts: Mulish and Red Hat Mono (SIL Open Font License, `resources/fonts`), built into the app.
+Fonts: Mulish, Red Hat Mono, Titillium Web (SIL Open Font License) and Ubuntu (Ubuntu Font Licence), in `resources/fonts`, built into the app. The sheets use Titillium Web for headings and Ubuntu for text (Latin subsets).

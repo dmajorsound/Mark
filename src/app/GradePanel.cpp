@@ -124,6 +124,16 @@ GradePanel::GradePanel(Library& l) : lib(l) {
     content.waive.getProperties().set("hint", "Waive the late penalty this time");
     content.waive.onClick = [this] { if (Item* it = lib.current(); it && !loading) { it->input.waiveLate = content.waive.getToggleState(); changed(); } };
     content.addAndMakeVisible(content.waive);
+    content.callName.setFont(uiFont(12.5f));
+    content.callName.getProperties().set("hint", "How the sheet addresses the student (\"Hello Lena,\"). Empty: the first name from Moodle. It is kept for the next exercises");
+    content.callName.onTextChange = [this] {
+        Item* it = lib.current();
+        if (!it || loading) return;
+        it->callName = content.callName.getText().trim().toStdString();
+        saveCallName(*it, content.callName.getText());   // kept for the student's next exercises
+        changed();
+    };
+    content.addAndMakeVisible(content.callName);
     content.comment.getProperties().set("hint", "Feedback for the student · misspelled words are underlined, right-click for suggestions"_u);
     content.comment.setTextToShowWhenEmpty(T("Your feedback for the student ..."), pal().mu);
     content.comment.language = [this] { return feedbackLanguage ? feedbackLanguage() : juce::String("en"); };
@@ -229,6 +239,14 @@ void GradePanel::refresh() {
     content.late.setEnabled(ready);
     content.waive.setToggleState(ready && it->input.waiveLate, juce::dontSendNotification);
     content.waive.setEnabled(ready);
+    {   // the call name: shown when it differs from the first name; grey hint: the first name
+        const juce::String first = ready ? juce::String::fromUTF8(it->firstName.c_str()) : juce::String();
+        const juce::String call = ready ? greetingName(*it) : juce::String();
+        content.callName.setTextToShowWhenEmpty(first.isNotEmpty() ? first : T("Name on the sheet"), p.mu.withAlpha(0.6f));
+        content.callName.setText(call == first ? juce::String() : call, false);
+        content.callName.setEnabled(ready);
+        content.callName.applyColourToAllText(p.ink);
+    }
     const juce::String text = ready ? juce::String::fromUTF8(it->comment.c_str()) : juce::String();
     if (content.comment.getText() != text) content.comment.setText(text, false);
     content.comment.setEnabled(ready);
@@ -297,7 +315,7 @@ bool GradePanel::Content::pointsMode() const {
 }
 
 int GradePanel::Content::preferredHeight(int) const {
-    return (history.isEmpty() ? 0 : historyHeight()) + 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 30 + 150 + 36 + 12;
+    return (history.isEmpty() ? 0 : historyHeight()) + 12 + 22 + 32 + 22 + 14 + 22 + (pointsMode() ? 44 : points.size() * 36) + 6 + 36 + 14 + 76 + 14 + 36 + 30 + 150 + 36 + 12;
 }
 
 void GradePanel::Content::resized() {
@@ -339,6 +357,8 @@ void GradePanel::Content::resized() {
     r.removeFromTop(14);
     resultBox = r.removeFromTop(76);
     r.removeFromTop(14);
+    callLabel = r.removeFromTop(36);
+    callName.setBounds(callLabel.removeFromRight(170).withSizeKeepingCentre(170, 28));
     commentLabel = r.removeFromTop(30);
     // the comment, and under it its two helpers (the label row keeps its room for "2 typos?")
     auto ed = r.withTrimmedBottom(12).withHeight(std::max(150, r.getHeight() - 12));
@@ -409,6 +429,10 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         lr.removeFromRight(162);
         g.setFont(uiFont(12.5f)); g.setColour(p.ink);
         g.drawText(T("Days late"), lr, juce::Justification::centredLeft, true);
+    }
+    {
+        g.setFont(uiFont(12.5f)); g.setColour(p.ink);
+        g.drawText(T("Salutation on the sheet"), callLabel, juce::Justification::centredLeft, true);
     }
     // the result
     g.setColour(p.tb); g.fillRoundedRectangle(resultBox.toFloat(), 8.0f);

@@ -16,8 +16,8 @@ struct FeedbackInfo {
 // the sheet's blocks, and the whole page in a layout (nullptr: the active layout from the settings)
 SheetContent feedbackContent(const Item& it, const Preset& preset, const FeedbackInfo& info, const SheetLayout& layout);
 juce::String feedbackHtml(const Item& it, const Preset& preset, const FeedbackInfo& info, const SheetLayout* layout = nullptr);
-// "<file>_feedback.html"; oneFolder (all sheets together): "<Last>_<First>_<file>_feedback.html" if the name lacks the student
-juce::String feedbackFileName(const Item& it, const juce::String& lang, bool oneFolder = false);
+// "<file>_feedback.html" (the pattern is in the layout); oneFolder (all sheets together): "<Last>_<First>_<file>_feedback.html" if the name lacks the student
+juce::String feedbackFileName(const Item& it, const juce::String& lang, bool oneFolder = false, const SheetLayout* layout = nullptr);
 // the short text for Moodle's "Feedback comments" column
 juce::String moodleComment(const Item& it, const Preset& preset, const FeedbackInfo& info);
 // the value for Moodle's "Grade" column ("" = no grade, e.g. "needs correction")

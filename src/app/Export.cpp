@@ -29,7 +29,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
 
     c.blocks["title"] = "<div class=\"sub\">" + esc(T(juce::String(preset.name))) + " &middot; " + esc(it.format)   /* i18n: no */
                       + " &middot; " + esc(juce::String(formatTimecode(it.report.durationSec, fps))) + "</div>";   // i18n: no
-    c.blocks["status"] = "QC: <span class=\"pill\" style=\"background:" + vcol(it.qc()) + "\">" + juce::String::fromUTF8(verdictText(it.qc())) + "</span>"
+    c.blocks["status"] = "QC: <span class=\"pill\" style=\"--c:" + vcol(it.qc()) + "\">" + juce::String::fromUTF8(verdictText(it.qc())) + "</span>"
                        + (it.tcStart > 0 ? " &middot; " + T("start TC") + " <span class=\"mono\">" + esc(juce::String(formatTimecode(it.tcStart, fps))) + "</span>" : juce::String());   // i18n: no
     {
         const Report& r = it.report;
@@ -53,7 +53,7 @@ SheetContent reportContent(const Item& it, const Preset& preset, double fps, con
         juce::String h;
         h << "<table><tr><th></th><th>" << T("Check") << "</th><th>" << T("Value") << "</th><th>" << T("Note") << "</th></tr>\n";
         for (const auto& ch : it.checks)
-            h << "<tr><td><span class=\"pill\" style=\"background:" << col(ch.status) << "\">" << chipText(ch.status) << "</span></td><td>"
+            h << "<tr><td><span class=\"pill\" style=\"--c:" << col(ch.status) << "\">" << chipText(ch.status) << "</span></td><td>"
               << esc(juce::String(ch.label)) << "</td><td class=\"mono\">" << esc(juce::String(ch.value)) << "</td><td class=\"hint\">" << esc(juce::String(ch.hint)) << "</td></tr>\n";
         h << "</table>";
         c.blocks["findings"] = h;
@@ -101,15 +101,31 @@ juce::String qcListCsv(const Item& it, double fps) {
     return juce::String(juce::CharPointer_UTF8("\xEF\xBB\xBF")) + rows.joinIntoString("\n") + "\n";   // i18n: no
 }
 
-juce::File qcListFileFor(const Item& it, const juce::File& folder) {
-    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_QC.csv");
+static juce::String u8(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+
+juce::String exportBaseName(const Item& it, const SheetLayout& layout, bool oneFolder) {
+    juce::String file = it.file.getFileNameWithoutExtension();
+    const juce::String student = (u8(it.lastName) + "_" + u8(it.firstName)).replaceCharacters(" ", "_");
+    // all together in one folder: the student in front, so two "Mix.wav" do not land on the same name
+    if (oneFolder && it.moodle.ok && !it.lastName.empty() && !file.containsIgnoreCase(u8(it.lastName))) file = student + "_" + file;
+    if (it.moodle.ok && file.startsWith(u8(it.moodle.prefix))) file = file.substring(u8(it.moodle.prefix).length());
+    const juce::String pattern = layout.fileName.trim().isEmpty() ? SheetLayout().fileName : layout.fileName.trim();
+    juce::String n = pattern.replace("{file}", file).replace("{student}", it.moodle.ok ? student : juce::String())
+                            .replace("{first}", u8(it.firstName)).replace("{last}", u8(it.lastName))
+                            .replace("{date}", juce::Time::getCurrentTime().formatted("%Y-%m-%d"));
+    n = n.replaceCharacters("/\\:*?\"<>|", "_________").trim();
+    return n.isEmpty() ? file + "_feedback" : n;   // a pattern with nothing left: the standard
 }
 
-juce::File markersFileFor(const Item& it, const juce::File& folder) {
-    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_markers.csv");
+juce::File qcListFileFor(const Item& it, const juce::File& folder, const SheetLayout* layout) {
+    return folder.getChildFile(exportBaseName(it, layout ? *layout : activeSheetLayout(SheetKind::Report)) + "_QC.csv");
 }
-juce::File reportFileFor(const Item& it, const juce::File& folder) {
-    return folder.getChildFile(it.file.getFileNameWithoutExtension() + "_report.html");
+
+juce::File markersFileFor(const Item& it, const juce::File& folder, const SheetLayout* layout) {
+    return folder.getChildFile(exportBaseName(it, layout ? *layout : activeSheetLayout(SheetKind::Report)) + ".csv");
+}
+juce::File reportFileFor(const Item& it, const juce::File& folder, const SheetLayout* layout) {
+    return folder.getChildFile(exportBaseName(it, layout ? *layout : activeSheetLayout(SheetKind::Report)) + ".html");
 }
 
 int exportItems(const std::vector<Item*>& items, const Preset& preset, double fps, ExportWhat what, const juce::File& folder, juce::String& error) {
@@ -118,16 +134,16 @@ int exportItems(const std::vector<Item*>& items, const Preset& preset, double fp
     for (const Item* it : items) {
         if (!it || it->state != Item::State::Ready) continue;
         if (what == ExportWhat::QcList) {
-            if (qcListFileFor(*it, folder).replaceWithText(qcListCsv(*it, fps), false, false, "\n")) ++written;
-            else error = TF("Could not write {1}", qcListFileFor(*it, folder).getFileName());
+            if (qcListFileFor(*it, folder, &layout).replaceWithText(qcListCsv(*it, fps), false, false, "\n")) ++written;
+            else error = TF("Could not write {1}", qcListFileFor(*it, folder, &layout).getFileName());
             continue;
         }
         if (what != ExportWhat::Report) {
-            if (markersFileFor(*it, folder).replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers, it->tcStart).c_str()), false, false, "\n")) ++written;
-            else error = TF("Could not write {1}", markersFileFor(*it, folder).getFileName());
+            if (markersFileFor(*it, folder, &layout).replaceWithText(juce::String::fromUTF8(reaperCsv(it->markers, it->tcStart).c_str()), false, false, "\n")) ++written;
+            else error = TF("Could not write {1}", markersFileFor(*it, folder, &layout).getFileName());
         }
         if (what != ExportWhat::Markers) {
-            written += writeSheetFiles(reportFileFor(*it, folder), reportHtml(*it, preset, fps, &layout), layout, error);
+            written += writeSheetFiles(reportFileFor(*it, folder, &layout), reportHtml(*it, preset, fps, &layout), layout, error);
         }
     }
     return written;

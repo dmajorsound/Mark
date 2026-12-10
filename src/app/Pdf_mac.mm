@@ -5,6 +5,7 @@
 #include <cmath>
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <CoreText/CoreText.h>
 
 // waits for the page to load (WebKit tells its navigation delegate)
 @interface MarkPdfLoad : NSObject <WKNavigationDelegate>
@@ -39,6 +40,63 @@ template <class F> static bool spinUntil(F done, double seconds) {
         [[NSRunLoop currentRunLoop] runMode: NSDefaultRunLoopMode beforeDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]];
     }
     return true;
+}
+
+
+// WebKit has no @page footer boxes: the footer text (left) and "page / pages" (right) are drawn onto each page afterwards
+static bool stampFooter(const juce::MemoryBlock& in, const juce::String& text, double marginPt, juce::MemoryBlock& out) {
+    CGDataProviderRef prov = CGDataProviderCreateWithData(nullptr, in.getData(), in.getSize(), nullptr);
+    if (prov == nullptr) return false;
+    CGPDFDocumentRef doc = CGPDFDocumentCreateWithProvider(prov);
+    CGDataProviderRelease(prov);
+    if (doc == nullptr) return false;
+    NSMutableData* data = [NSMutableData data];
+    CGDataConsumerRef cons = CGDataConsumerCreateWithCFData((CFMutableDataRef) data);
+    CGContextRef ctx = CGPDFContextCreate(cons, nullptr, nullptr);
+    CGDataConsumerRelease(cons);
+    if (ctx == nullptr) { CGPDFDocumentRelease(doc); return false; }
+    CTFontRef font = CTFontCreateWithName(CFSTR("Helvetica"), 8.0, nullptr);   // i18n: no
+    const CGFloat grey[4] = { 0.35f, 0.38f, 0.41f, 1.0f };
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGColorRef col = CGColorCreate(rgb, grey);
+    CGColorSpaceRelease(rgb);
+    NSDictionary* attrs = @{ (id) kCTFontAttributeName: (id) font, (id) kCTForegroundColorAttributeName: (id) col };
+    const size_t n = CGPDFDocumentGetNumberOfPages(doc);
+    for (size_t i = 1; i <= n; ++i) {
+        CGPDFPageRef page = CGPDFDocumentGetPage(doc, i);
+        CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+        CGContextBeginPage(ctx, &box);
+        CGContextDrawPDFPage(ctx, page);
+        const double y = marginPt * 0.45;
+        CTLineRef l = CTLineCreateWithAttributedString((CFAttributedStringRef) [[[NSAttributedString alloc] initWithString: [NSString stringWithUTF8String: text.toRawUTF8()] attributes: attrs] autorelease]);
+        CGContextSetTextPosition(ctx, box.origin.x + marginPt, box.origin.y + y);
+        CTLineDraw(l, ctx);
+        CFRelease(l);
+        NSString* pg = [NSString stringWithFormat: @"%zu / %zu", i, n];
+        CTLineRef r = CTLineCreateWithAttributedString((CFAttributedStringRef) [[[NSAttributedString alloc] initWithString: pg attributes: attrs] autorelease]);
+        const double w = CTLineGetTypographicBounds(r, nullptr, nullptr, nullptr);
+        CGContextSetTextPosition(ctx, box.origin.x + box.size.width - marginPt - w, box.origin.y + y);
+        CTLineDraw(r, ctx);
+        CFRelease(r);
+        CGContextEndPage(ctx);
+    }
+    CGPDFContextClose(ctx);
+    CGContextRelease(ctx);
+    CGColorRelease(col);
+    CFRelease(font);
+    CGPDFDocumentRelease(doc);
+    if ([data length] < 100) return false;
+    out.replaceAll([data bytes], [data length]);
+    return true;
+}
+
+// the footer text the sheet carries in <meta name="mark-footer" content="...">, entities undone
+static juce::String footerFromHtml(const juce::String& html) {
+    const int a = html.indexOf("<meta name=\"mark-footer\" content=\"");
+    if (a < 0) return {};
+    const int s = html.indexOf(a, "content=\"") + 9, e = html.indexOf(s, "\"");   // i18n: no
+    if (e < 0) return {};
+    return html.substring(s, e).replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");   // i18n: no
 }
 
 bool htmlToPdf(const juce::String& html, int paper, double marginMm, juce::MemoryBlock& out, juce::String& error) {
@@ -86,7 +144,12 @@ bool htmlToPdf(const juce::String& html, int paper, double marginMm, juce::Memor
             [op runOperationModalForWindow: win delegate: printed didRunSelector: @selector(printOperationDidRun:success:contextInfo:) contextInfo: nullptr];
             if (!spinUntil([&] { return (bool) printed.done; }, 30.0) || !printed.ok) error = N("Printing the PDF failed.");
             else if (!tmp.existsAsFile() || !tmp.loadFileAsData(out) || out.getSize() < 100) error = N("The PDF came out empty.");
-            else ok = true;
+            else {
+                ok = true;
+                const juce::String ft = footerFromHtml(html);
+                juce::MemoryBlock stamped;
+                if (ft.isNotEmpty() && stampFooter(out, ft, m, stamped)) out = stamped;   // keeps the plain PDF if stamping fails
+            }
             [printed release];
             [pi release];
         }

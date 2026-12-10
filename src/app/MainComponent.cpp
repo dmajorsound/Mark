@@ -1502,7 +1502,7 @@ void MainComponent::moveDataFolderTo(juce::File to) {
 }
 
 // the files that hold MARK's own settings besides the settings file (all in the data folder)
-static const char* const kSettingsFiles[] = { "presets.json", "grading_presets.json", "sheet_layouts.json", "rename_templates.json" };   // i18n: no
+static const char* const kSettingsFiles[] = { "presets.json", "grading_presets.json", "sheet_layouts.json", "rename_templates.json", "texts.json" };   // i18n: no
 
 void MainComponent::exportSettingsFile() {
     saveSettings();
@@ -1523,7 +1523,24 @@ void MainComponent::exportSettingsFile() {
         auto* files = new juce::DynamicObject();
         for (auto* name : kSettingsFiles)
             if (const auto f = appDataFolder().getChildFile(name); f.existsAsFile()) files->setProperty(name, f.loadFileAsString());
+        // the sheet logos travel inside the file (their paths belong to this Mac): "@logo:<name>" in the layouts
+        auto* logos = new juce::DynamicObject();
+        {
+            juce::var layouts = juce::JSON::parse(files->getProperty("sheet_layouts.json").toString());
+            if (auto* arr = layouts["layouts"].getArray()) {
+                for (auto& l : *arr) {
+                    const juce::File logo(l["logoPath"].toString());
+                    if (l["logoPath"].toString().isEmpty() || !logo.existsAsFile() || logo.getSize() > 4 * 1024 * 1024) continue;
+                    juce::MemoryBlock mb;
+                    if (!logo.loadFileAsData(mb)) continue;
+                    logos->setProperty(logo.getFileName(), juce::Base64::toBase64(mb.getData(), mb.getSize()));
+                    if (auto* obj = l.getDynamicObject()) obj->setProperty("logoPath", "@logo:" + logo.getFileName());
+                }
+                files->setProperty("sheet_layouts.json", juce::JSON::toString(layouts));
+            }
+        }
         o->setProperty("files", juce::var(files));
+        o->setProperty("logos", juce::var(logos));
         const auto out = c.getResult().withFileExtension("marksettings");
         if (!out.replaceWithText(juce::JSON::toString(juce::var(o))))
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(T("Export settings"))
@@ -1547,10 +1564,26 @@ void MainComponent::importSettingsFile() {
         if (auto* opts = v["options"].getDynamicObject())
             for (auto& p : opts->getProperties()) s->setValue(p.name.toString(), p.value);
         s->saveIfNeeded();
+        // the logos go into <data folder>/Logos; the layouts point to them
+        juce::StringArray logoNames;
+        if (auto* logos = v["logos"].getDynamicObject())
+            for (auto& p : logos->getProperties()) {
+                juce::MemoryOutputStream mo;
+                if (!juce::Base64::convertFromBase64(mo, p.value.toString())) continue;
+                const juce::File dest = appDataFolder().getChildFile("Logos").getChildFile(p.name.toString().replaceCharacters("/\\:", "___"));
+                dest.getParentDirectory().createDirectory();
+                if (dest.replaceWithData(mo.getData(), mo.getDataSize())) logoNames.add(p.name.toString());
+            }
         if (auto* files = v["files"].getDynamicObject())
             for (auto& p : files->getProperties())
-                for (auto* name : kSettingsFiles)
-                    if (p.name.toString() == name) appDataFolder().getChildFile(name).replaceWithText(p.value.toString());
+                for (auto* name : kSettingsFiles) {
+                    if (p.name.toString() != name) continue;
+                    juce::String text = p.value.toString();
+                    for (auto& ln : logoNames)   // "@logo:name" -> the file in this Mac's data folder
+                        text = text.replace("\"@logo:" + ln + "\"", juce::JSON::toString(appDataFolder().getChildFile("Logos").getChildFile(ln.replaceCharacters("/\\:", "___")).getFullPathName(), true));
+                    appDataFolder().getChildFile(name).replaceWithText(text);
+                }
+        reloadTexts();   // the phrases and help texts from the file
         // everything from the file: options, presets, grading, look, language
         const Lang lang = s->getValue("language", "de") == "en" ? Lang::En : Lang::De;
         self->loadSettings();
@@ -1699,7 +1732,7 @@ void MainComponent::exportFeedbackSheets() {
             const SheetLayout layout = activeSheetLayout(SheetKind::Feedback);
             juce::String err;
             for (Item* it : items)
-                if (writeSheetFiles(dir.getChildFile(feedbackFileName(*it, self->feedbackLang, true)), feedbackHtml(*it, p, self->feedbackInfo(), &layout), layout, err) > 0) ++n;
+                if (writeSheetFiles(dir.getChildFile(feedbackFileName(*it, self->feedbackLang, true, &layout)), feedbackHtml(*it, p, self->feedbackInfo(), &layout), layout, err) > 0) ++n;
             self->flash = TF(n == 1 ? "Saved {1} feedback sheet to {2}" : "Saved {1} feedback sheets to {2}", n, dir.getFileName());
             self->flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
             self->repaint();

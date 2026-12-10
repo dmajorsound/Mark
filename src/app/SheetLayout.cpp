@@ -54,7 +54,7 @@ SheetLayout defaultSheetLayout(SheetKind k) {
     l.kind = k;
     for (auto& b : sheetBlocks(k)) { SheetBlock x; x.id = b.id; l.blocks.push_back(x); }
     if (k == SheetKind::Feedback) {
-        for (auto& b : l.blocks) if (b.id == "header") b.on = false;   // as before: no header until there is a logo
+        l.headerText = "Quality Control (QC) and Feedback Report";   // i18n: no (same in German and English)
     } else {
         for (auto& b : l.blocks) if (b.id == "header" || b.id == "notes") b.on = false;
     }
@@ -85,8 +85,8 @@ juce::String sheetDefaultTitle(SheetKind k, const juce::String& id, bool de) {
 juce::String sheetDefaultText(SheetKind k, const juce::String& id, bool de) {
     if (k != SheetKind::Feedback) return {};
     if (id == "greeting") return de ? "hier ist das Feedback zu deiner Abgabe {file}." : "here is the feedback on your submission {file}.";
-    if (id == "reaper") return de ? "Die Marker kannst du in REAPER importieren: View > Region/Marker Manager > Import (die CSV-Datei im selben Ordner)."
-                                  : "You can import the markers in REAPER: View > Region/Marker Manager > Import (the CSV file in the same folder).";
+    if (id == "reaper") return de ? "Marker in REAPER: Neues Projekt anlegen, deine Abgabe importieren, dann im Region/Marker Manager (View) auf Import gehen und {csv} wählen (liegt im selben Ordner)."_u
+                                  : juce::String("Markers in REAPER: create a new project, import your submission, then open the Region/Marker Manager (View), click Import and pick {csv} (in the same folder).");
     return {};
 }
 bool sheetTextReplacesBody(const juce::String& id) { return id == "greeting" || id == "reaper"; }
@@ -112,13 +112,15 @@ juce::var sheetLayoutToVar(const SheetLayout& l) {
     o->setProperty("fontHeading", l.fontHeading); o->setProperty("fontBody", l.fontBody); o->setProperty("fontMono", l.fontMono);
     o->setProperty("sizeTitle", l.sizeTitle); o->setProperty("sizeHeading", l.sizeHeading); o->setProperty("sizeBody", l.sizeBody); o->setProperty("sizeSmall", l.sizeSmall);
     o->setProperty("colAccent", l.colAccent); o->setProperty("colText", l.colText); o->setProperty("colMuted", l.colMuted);
-    o->setProperty("colLine", l.colLine); o->setProperty("colBackground", l.colBackground);
+    o->setProperty("colLine", l.colLine); o->setProperty("colRule", l.colRule); o->setProperty("colBackground", l.colBackground);
     o->setProperty("colPass", l.colPass); o->setProperty("colWarn", l.colWarn); o->setProperty("colFail", l.colFail); o->setProperty("colInfo", l.colInfo);
     o->setProperty("logoPath", l.logoPath); o->setProperty("logoAlign", l.logoAlign); o->setProperty("logoHeightMm", l.logoHeightMm);
-    o->setProperty("headerText", l.headerText); o->setProperty("footerText", l.footerText);
+    o->setProperty("headerText", l.headerText); o->setProperty("footerText", l.footerText); o->setProperty("fileName", l.fileName);
+    o->setProperty("statusStyle", l.statusStyle); o->setProperty("iconStyle", l.iconStyle); o->setProperty("cornerPx", l.cornerPx);
     o->setProperty("paper", l.paper); o->setProperty("marginMm", l.marginMm);
     o->setProperty("writeHtml", l.writeHtml); o->setProperty("writePdf", l.writePdf);
     o->setProperty("sizesV2", true);   // the sizes are 0.5.2's (no migration)
+    o->setProperty("hdr056", true); o->setProperty("pkg056", true); o->setProperty("look056", true);   // the status colours and the logo size are 0.5.6's (no migration)
     return juce::var(o);
 }
 
@@ -164,12 +166,16 @@ SheetLayout sheetLayoutFromVar(const juce::var& v) {
     }
     str("fontHeading", l.fontHeading); str("fontBody", l.fontBody); str("fontMono", l.fontMono);
     dbl("sizeTitle", l.sizeTitle, 8, 48); dbl("sizeHeading", l.sizeHeading, 6, 36); dbl("sizeBody", l.sizeBody, 6, 24); dbl("sizeSmall", l.sizeSmall, 5, 20);
-    str("colAccent", l.colAccent); str("colText", l.colText); str("colMuted", l.colMuted); str("colLine", l.colLine); str("colBackground", l.colBackground);
+    str("colAccent", l.colAccent); str("colText", l.colText); str("colMuted", l.colMuted); str("colLine", l.colLine); str("colRule", l.colRule); str("colBackground", l.colBackground);
     str("colPass", l.colPass); str("colWarn", l.colWarn); str("colFail", l.colFail); str("colInfo", l.colInfo);
     str("logoPath", l.logoPath);
     if (v.hasProperty("logoAlign")) l.logoAlign = juce::jlimit(0, 2, (int)v["logoAlign"]);
     dbl("logoHeightMm", l.logoHeightMm, 4, 60);
-    str("headerText", l.headerText); str("footerText", l.footerText);
+    str("headerText", l.headerText); str("footerText", l.footerText); str("fileName", l.fileName);
+    if (l.fileName.trim().isEmpty()) l.fileName = SheetLayout().fileName;
+    if (v.hasProperty("statusStyle")) l.statusStyle = juce::jlimit(0, 2, (int)v["statusStyle"]);
+    if (v.hasProperty("iconStyle")) l.iconStyle = juce::jlimit(0, 5, (int)v["iconStyle"]);
+    dbl("cornerPx", l.cornerPx, 0, 16);
     if (v.hasProperty("paper")) l.paper = juce::jlimit(0, 1, (int)v["paper"]);
     dbl("marginMm", l.marginMm, 5, 40);
     bol("writeHtml", l.writeHtml); bol("writePdf", l.writePdf);
@@ -178,7 +184,31 @@ SheetLayout sheetLayoutFromVar(const juce::var& v) {
     // old standard values take the new ones; values Bernd set himself stay
     const bool oldSizes = (l.sizeTitle == 22.0 || l.sizeTitle == 20.0) && l.sizeHeading == 15.0 && (l.sizeBody == 14.0 || l.sizeBody == 13.0) && l.sizeSmall == 12.0;
     if (oldSizes && !v.hasProperty("sizesV2")) { l.sizeTitle = 14.0; l.sizeHeading = 12.0; l.sizeBody = 10.0; l.sizeSmall = 8.0; }
-    if (l.footerText == "{date}, {time}" || l.footerText == "{date} {time}") l.footerText = SheetLayout().footerText;
+    if (l.footerText == "{date}, {time}" || l.footerText == "{date} {time}" || l.footerText == "{date}, {time} / Bernd Dormayer" || l.footerText == "Feedback \"{exercise}\" | {teacher} | {date}") l.footerText = SheetLayout().footerText;
+    // 0.5.6: framed verdict with the package icon (the traffic-light bar of the first drafts is replaced)
+    if (!v.hasProperty("pkg056") && k == SheetKind::Feedback) { l.statusStyle = 1; l.iconStyle = 5; }
+    // 0.5.6: the verdict sits in the points row, the header carries the title; greeting and verdict are no longer side by side
+    if (!v.hasProperty("hdr056") && k == SheetKind::Feedback) {
+        if (l.logoAlign == 0) l.logoAlign = 2;   // the logo (red star) sits at the right, the title at the left
+        if (l.headerText.isEmpty()) { l.headerText = defaultSheetLayout(k).headerText; for (auto& b : l.blocks) if (b.id == "header") b.on = true; }
+        SheetBlock *g = nullptr, *st = nullptr;
+        for (auto& b : l.blocks) { if (b.id == "greeting") g = &b; if (b.id == "status") st = &b; }
+        if (g && st && g->width == BlockWidth::Half && st->width == BlockWidth::Half) { g->width = BlockWidth::Full; st->width = BlockWidth::Full; }
+    }
+    // 0.5.5: the plainer sheet - the old pastel blue accent and line colour of the standard become the new ones
+    if (l.colAccent.equalsIgnoreCase("#8cc8f2")) l.colAccent = SheetLayout().colAccent;
+    if (l.colLine.equalsIgnoreCase("#e3e6e9")) l.colLine = SheetLayout().colLine;
+    // 0.5.6: brighter status colours and a smaller logo; only the old standard values change, own choices stay
+    if (!v.hasProperty("look056")) {
+        const SheetLayout d;
+        if (l.colPass.equalsIgnoreCase("#2f7a43")) l.colPass = d.colPass;
+        if (l.colWarn.equalsIgnoreCase("#b8741a")) l.colWarn = d.colWarn;
+        if (l.colFail.equalsIgnoreCase("#b3372e")) l.colFail = d.colFail;
+        if (l.colWarn.equalsIgnoreCase("#ff9500")) l.colWarn = d.colWarn;
+        if (l.fontHeading == "Mulish") l.fontHeading = d.fontHeading;   // the new standard fonts (only the old standard changes)
+        if (l.fontBody == "Mulish") l.fontBody = d.fontBody;
+        if (l.logoHeightMm == 14.0) l.logoHeightMm = d.logoHeightMm;
+    }
     return l;
 }
 
@@ -252,11 +282,48 @@ static juce::String colour(const juce::String& c, const char* fallback) {
 
 juce::String sheetStatusColour(const SheetLayout& l, int status) {
     switch (status) {
-        case 0: return colour(l.colPass, "#2f7a43");
-        case 1: return colour(l.colWarn, "#b8741a");
-        case 2: return colour(l.colFail, "#b3372e");
+        case 0: return colour(l.colPass, "#12b04a");
+        case 1: return colour(l.colWarn, "#ffb020");
+        case 2: return colour(l.colFail, "#f0372c");
         default: return colour(l.colInfo, "#5c6670");
     }
+}
+
+// light colours (orange, yellow) get dark text, the others white: the words must be readable on the bar
+static bool isLightColour(const juce::String& hex) {
+    const auto c = juce::Colour::fromString("ff" + hex.substring(1));
+    return 0.299f * c.getFloatRed() + 0.587f * c.getFloatGreen() + 0.114f * c.getFloatBlue() > 0.62f;
+}
+
+juce::String sheetStatusBanner(const SheetLayout& l, int status, const juce::String& text) {
+    const juce::String c = sheetStatusColour(l, status);
+    // small chip: a colour square and the word (the layout's choice)
+    if (l.statusStyle == 2) return "<div class=\"stw\"><span class=\"pill\" style=\"--c:" + c + "\">" + esc(text) + "</span></div>";
+    const bool outline = l.statusStyle == 1;
+    const juce::String ink = isLightColour(c) ? "#000000" : "#ffffff";
+    // the symbol, drawn as SVG so it looks the same in the PDF and on every computer
+    const char* glyph = status == 0 ? "<polyline points=\"6 12.5 10.5 17 18 7.5\"/>"                                                              // check
+                      : status == 1 ? "<line x1=\"12\" y1=\"6\" x2=\"12\" y2=\"13.5\"/><line x1=\"12\" y1=\"17.5\" x2=\"12\" y2=\"17.6\"/>"   // exclamation mark
+                      : "<line x1=\"7\" y1=\"7\" x2=\"17\" y2=\"17\"/><line x1=\"17\" y1=\"7\" x2=\"7\" y2=\"17\"/>";                           // cross
+    juce::String svg;
+    if (l.iconStyle == 1) svg = juce::String("<svg viewBox=\"0 0 24 24\" class=\"ic\" aria-hidden=\"true\">") + glyph + "</svg>";
+    else if (l.iconStyle == 5) {   // a parcel with a mark: accepted (check), marked (exclamation mark), rejected (cross)
+        const char* mk = status == 0 ? "<polyline points=\"16.4 19 18.4 21 21.8 17\"/>"
+                       : status == 1 ? "<line x1=\"19\" y1=\"15.8\" x2=\"19\" y2=\"19.6\"/><line x1=\"19\" y1=\"21.6\" x2=\"19\" y2=\"21.7\"/>"
+                       : "<line x1=\"16.8\" y1=\"16.8\" x2=\"21.2\" y2=\"21.2\"/><line x1=\"21.2\" y1=\"16.8\" x2=\"16.8\" y2=\"21.2\"/>";
+        svg = juce::String("<svg viewBox=\"0 0 26 26\" class=\"pkg\" aria-hidden=\"true\"><polygon points=\"11 2 19.5 6.5 19.5 16 11 20.5 2.5 16 2.5 6.5\"/><polyline points=\"2.5 6.5 11 11 19.5 6.5\"/><line x1=\"11\" y1=\"11\" x2=\"11\" y2=\"20.5\"/>"
+                            "<circle cx=\"19\" cy=\"19\" r=\"6\" class=\"dot\"/><g class=\"mk\">") + mk + "</g></svg>";
+    } else if (l.iconStyle == 4) {   // a small traffic light: the lit lamp in the status colour (fail left, warn middle, pass right), the others dark
+        // upright: red on top, then orange, green at the bottom
+        // flat and quiet: no housing; the lit lamp in the bar's ink, the other two faint
+        auto lamp = [&](int i, const char* y) { return juce::String("<circle cx=\"6\" cy=\"") + y + "\" r=\"3.4\" fill=\"currentColor\" opacity=\"" + (i == (status == 2 ? 0 : status == 1 ? 1 : 2) ? "1" : ".2") + "\"/>"; };
+        svg = juce::String("<svg viewBox=\"0 0 12 28\" class=\"lamp\" aria-hidden=\"true\">") + lamp(0, "5") + lamp(1, "14") + lamp(2, "23") + "</svg>";
+    } else if (l.iconStyle >= 2)   // a badge: filled circle or square with the symbol cut out in the bar's colour
+        svg = juce::String("<svg viewBox=\"0 0 24 24\" class=\"ic badge\" aria-hidden=\"true\">") + (l.iconStyle == 2 ? "<circle cx=\"12\" cy=\"12\" r=\"12\" class=\"bg\"/>" : "<rect x=\"0\" y=\"0\" width=\"24\" height=\"24\" class=\"bg\"/>")
+            + "<g class=\"gl\">" + glyph + "</g></svg>";
+    // solid: bar in the status colour; outlined: white with a coloured frame and coloured words
+    const juce::String vars = outline ? "--c:" + c + ";--fg:var(--text);--bf:" + c + ";--bs:#ffffff" : "--c:" + c + ";--fg:" + ink + ";--bf:" + ink + ";--bs:" + c;
+    return "<div class=\"stw\"><div class=\"status" + juce::String(outline ? " outline" : "") + "\" style=\"" + vars + "\">" + svg + "<span>" + esc(text) + "</span></div></div>";
 }
 
 static juce::String fill(const juce::String& text, const SheetContent& c) {
@@ -265,6 +332,15 @@ static juce::String fill(const juce::String& text, const SheetContent& c) {
     t = t.replace("{date}", now.formatted("%d.%m.%Y")).replace("{time}", now.formatted("%H:%M"));
     for (auto& [k, v] : c.values) t = t.replace("{" + k + "}", v);
     return t;
+}
+
+// the page footer for engines that know @page margin boxes (Chrome): the text left, "page / pages" right
+static juce::String footerBox(const SheetLayout& l, const SheetContent& c) {
+    const juce::String text = fill(l.footerText, c).trim();
+    if (text.isEmpty()) return {};
+    const juce::String q = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ");
+    const juce::String st = "font-size:" + juce::String(l.sizeSmall, 1) + "pt;font-family:" + family(l.fontBody, false) + ";color:#596067;";
+    return "@bottom-left{content:\"" + q + "\";" + st + "}@bottom-right{content:counter(page) \" / \" counter(pages);" + st + "}";
 }
 
 // the logo as a data URL, so the sheet is one self-contained file
@@ -279,7 +355,7 @@ static juce::String logoUrl(const juce::String& path) {
     return "data:" + mime + ";base64," + juce::Base64::toBase64(mb.getData(), mb.getSize());   // standard Base64 (MemoryBlock::toBase64Encoding is JUCE's own format)
 }
 
-// MARK's own fonts (Mulish, Red Hat Mono) travel inside the sheet when the layout uses them, so the HTML and the
+// MARK's own fonts (Mulish, Red Hat Mono, Titillium Web, Ubuntu) travel inside the sheet when the layout uses them, so the HTML and the
 // PDF show them on any computer. Other fonts: the PDF embeds them, an HTML file needs them installed.
 static juce::String builtInFontFaces(const SheetLayout& l) {
     auto uses = [&](const char* n) { return l.fontHeading == n || l.fontBody == n || l.fontMono == n; };
@@ -290,6 +366,12 @@ static juce::String builtInFontFaces(const SheetLayout& l) {
     juce::String css;
     if (uses("Mulish")) css << face("Mulish", 400, MarkData::Mulish400_ttf, MarkData::Mulish400_ttfSize) << face("Mulish", 600, MarkData::Mulish600_ttf, MarkData::Mulish600_ttfSize);
     if (uses("Red Hat Mono")) css << face("Red Hat Mono", 400, MarkData::RedHatMono400_ttf, MarkData::RedHatMono400_ttfSize) << face("Red Hat Mono", 600, MarkData::RedHatMono500_ttf, MarkData::RedHatMono500_ttfSize);
+    if (uses("Titillium Web")) css << face("Titillium Web", 400, MarkData::TitilliumWebRegular_ttf, MarkData::TitilliumWebRegular_ttfSize)
+                                   << face("Titillium Web", 600, MarkData::TitilliumWebSemiBold_ttf, MarkData::TitilliumWebSemiBold_ttfSize)
+                                   << face("Titillium Web", 700, MarkData::TitilliumWebBold_ttf, MarkData::TitilliumWebBold_ttfSize);
+    if (uses("Ubuntu")) css << face("Ubuntu", 400, MarkData::UbuntuRegular_ttf, MarkData::UbuntuRegular_ttfSize)
+                            << face("Ubuntu", 600, MarkData::UbuntuMedium_ttf, MarkData::UbuntuMedium_ttfSize)
+                            << face("Ubuntu", 700, MarkData::UbuntuBold_ttf, MarkData::UbuntuBold_ttfSize);
     return css;
 }
 
@@ -301,42 +383,55 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
     juce::String h;
     h << "<!DOCTYPE html>\n<html lang=\"" << c.lang << "\"><head><meta charset=\"utf-8\">\n<title>" << esc(c.title) << "</title>\n<style>\n"
       << builtInFontFaces(l)
-      << "@page{size:" << paper << ";margin:" << m << "}\n"
-      << ":root{--accent:" << colour(l.colAccent, "#8cc8f2") << ";--text:" << colour(l.colText, "#1e2124") << ";--muted:" << colour(l.colMuted, "#596067")
-      << ";--line:" << colour(l.colLine, "#e3e6e9") << ";--bg:" << colour(l.colBackground, "#ffffff") << "}\n"
+      << "@page{size:" << paper << ";margin:" << m << ";" << footerBox(l, c) << "}\n"
+      << "@media print{.footer{display:none}}\n"
+      << ":root{--accent:" << colour(l.colAccent, "#2b3440") << ";--text:" << colour(l.colText, "#1e2124") << ";--muted:" << colour(l.colMuted, "#596067")
+      << ";--rule:" << colour(l.colRule, "#e2003c") << ";--line:" << colour(l.colLine, "#e3e6e9") << ";--bg:" << colour(l.colBackground, "#ffffff") << "}\n"
       << "html{background:var(--bg)}\n"
       << "body{font-family:" << family(l.fontBody, false) << ";font-size:" << sz(l.sizeBody) << ";line-height:1.5;color:var(--text);background:var(--bg);margin:0 auto;padding:" << m
       << ";max-width:" << (l.paper == 1 ? "216mm" : "210mm") << ";box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}\n"
       << "@media print{body{padding:0;max-width:none}}\n"
-      << "h1{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeTitle) << ";font-weight:600;margin:0 0 4px;line-height:1.25}\n"
-      << "h2{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeHeading) << ";font-weight:600;margin:0 0 8px;color:var(--text)}\n"
+      << "h1{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeTitle) << ";font-weight:700;margin:0 0 4px;line-height:1.25}\n"
+      << "h2{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeHeading) << ";font-weight:700;margin:0 0 8px;color:var(--text);border-top:1.5px solid var(--rule);padding-top:6px}\n"
       << ".blk{margin:0 0 22px;break-inside:avoid}\n"
       << ".row{display:flex;gap:24px;align-items:flex-start;margin:0 0 22px}.row>.blk{min-width:0;margin:0}\n"
       << ".own{white-space:pre-wrap;margin:0 0 8px}\n"
       << ".sub,.muted,.hint{color:var(--muted)}\n"
       << ".small{font-size:" << sz(l.sizeSmall) << "}\n"
-      << ".pill{display:inline-block;color:#fff;border-radius:999px;padding:2px 12px;font-size:" << sz(l.sizeSmall) << ";font-weight:600}\n"
-      << ".result{border:1px solid var(--line);border-radius:10px;padding:12px 16px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}\n"
-      << ".big{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeTitle) << ";font-weight:600}\n"
-      << "ul{margin:0;padding-left:0;list-style:none}li{padding:6px 0;border-bottom:1px solid var(--line)}\n"
+      << ".pill{display:inline-flex;align-items:center;gap:7px;font-weight:600;white-space:nowrap}.pill::before{content:'';width:0.775em;height:0.775em;background:var(--c,var(--text));flex:none}\n"
+      // the status bar: a solid field, large, so the verdict is seen before anything is read
+      << ".stw{text-align:right}\n"
+      << ".status{display:inline-flex;align-items:center;gap:6px;max-width:100%;text-align:left;background:var(--c);color:var(--fg);padding:3px 9px 3px 6px;font-family:" << family(l.fontHeading, false)
+      << ";font-size:" << sz(l.sizeBody * 1.05) << ";font-weight:700;line-height:1.2}\n"
+      << ".status svg.lamp{width:.9em;height:2.1em;fill:none;stroke:none}\n"
+      << ".status.outline{background:transparent;border:2px solid var(--c);padding:3px 11px 3px 8px;gap:8px}.status.outline svg{color:var(--c)}\n"
+      << ".status svg.pkg{width:1.9em;height:1.9em;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}.status svg.pkg .dot{fill:var(--c);stroke:var(--bs);stroke-width:1.6}.status svg.pkg .mk{stroke:var(--bs);stroke-width:1.7}\n"
+      << ".status svg{width:1.15em;height:1.15em;flex:none;fill:none;stroke:currentColor;stroke-width:3.2;stroke-linecap:square;stroke-linejoin:miter}\n"
+      << ".status svg.badge{width:1.3em;height:1.3em}.status svg.badge .bg{fill:var(--bf);stroke:none}.status svg.badge .gl{stroke:var(--bs);stroke-width:3.4}\n"
+      << ".status,.bar,.bar>span,.crit .bar{border-radius:" << juce::String(l.cornerPx, 1) << "px}.status svg.badge rect.bg{rx:" << juce::String(l.cornerPx / 2.0, 1) << "px}\n"
+      << ".pill::before{border-radius:min(" << juce::String(l.cornerPx, 1) << "px,50%)}\n"
+      << ".result{border-top:1.5px solid var(--rule);padding:10px 0 0;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}\n"
+      << ".result .rl{grid-column:1;grid-row:1;text-align:left}.result .stw{grid-column:2;grid-row:1;text-align:center}.result>.pill{grid-column:3;grid-row:1;justify-self:end}.result .only{grid-column:1/-1;grid-row:2;text-align:center;margin-top:6px}\n"
+      << ".big{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeTitle) << ";font-weight:700}\n"
+      << "ul{margin:0;padding-left:0;list-style:none}li{padding:6px 0;border-bottom:1px solid var(--line)}li:last-child{border-bottom:none}\n"
       << ".tc,.mono{font-family:" << family(l.fontMono, true) << ";font-size:" << sz(l.sizeSmall + 0.5) << "}.tc{color:var(--muted);margin-right:10px}\n"
-      << ".comment{white-space:pre-wrap;border-left:3px solid var(--accent);padding:4px 0 4px 14px}\n"
+      << ".comment{white-space:pre-wrap}\n"
       << "table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}\n"
       << "th{font-size:" << sz(l.sizeSmall) << ";color:var(--muted);font-weight:600}td.n{text-align:right}td.mono{white-space:nowrap}\n"
-      << ".header{display:flex;align-items:center;gap:16px;padding-bottom:12px;border-bottom:2px solid var(--accent)}\n"
+      << ".header{display:flex;align-items:center;gap:16px;padding-bottom:10px;border-bottom:1.5px solid var(--rule)}\n"
       << ".header img{height:" << juce::String(l.logoHeightMm, 1) << "mm;width:auto}\n"
-      << ".header .text{color:var(--muted);font-size:" << sz(l.sizeSmall) << ";white-space:pre-wrap}\n"
+      << ".header .text{font-family:" << family(l.fontHeading, false) << ";font-weight:700;color:var(--text);font-size:" << sz(l.sizeBody) << ";white-space:nowrap}\n"
       << ".footer{color:var(--muted);font-size:" << sz(l.sizeSmall) << ";border-top:1px solid var(--line);padding-top:8px;white-space:pre-wrap}\n"
       << ".grid{display:grid;grid-template-columns:auto 1fr;gap:2px 18px}\n"
       // "The most important": numbered points, why and how under each
-      << ".pt{display:grid;grid-template-columns:22px 1fr;gap:0 10px;padding:8px 0;border-bottom:1px solid var(--line);break-inside:avoid}\n"
+      << ".pt{display:grid;grid-template-columns:18px 1fr;gap:0 10px;padding:8px 0;border-bottom:1px solid var(--line);break-inside:avoid}.pt:last-child{border-bottom:none}\n"
       << ".pt .no{font-family:" << family(l.fontHeading, false) << ";font-weight:600;color:var(--muted)}\n"
       << ".pt .what{font-weight:600}.pt .why,.pt .how{color:var(--muted);margin-top:2px}.pt .how b,.pt .why b{color:var(--text);font-weight:600}\n"
       // criteria as bars
       << ".crit{display:grid;grid-template-columns:minmax(120px,38%) 1fr auto;gap:6px 14px;align-items:center}\n"
-      << ".bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden}.bar>span{display:block;height:100%;background:var(--accent)}\n"
+      << ".bar{height:4px;background:var(--line)}.bar>span{display:block;height:100%;background:var(--accent)}\n"
       << ".crit .n{font-family:" << family(l.fontMono, true) << ";font-size:" << sz(l.sizeSmall + 0.5) << ";text-align:right;white-space:nowrap}\n"
-      << ".crit .tot{font-weight:600;border-top:1px solid var(--line);padding-top:6px}\n"
+      << ".crit .tot{font-weight:600;padding-top:4px}\n"
       << ".sep{color:var(--muted);font-size:" << sz(l.sizeSmall) << ";margin:10px 0 2px}\n"
       << "</style></head><body>\n";
 
@@ -354,7 +449,8 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
         }
         if (b.id == "footer") {
             const juce::String text = fill(l.footerText, c);
-            return text.trim().isEmpty() ? juce::String() : "<div class=\"footer\">" + esc(text) + "</div>";
+            // on screen: a line at the end; in print: the page footer (@page box here, stamped on the Mac - see Pdf_mac.mm)
+            return text.trim().isEmpty() ? juce::String() : "<meta name=\"mark-footer\" content=\"" + esc(text) + "\"><div class=\"footer\">" + esc(text) + "</div>";
         }
         // heading (own or standard), own text, then what MARK generated
         const bool de = c.lang == "de";
@@ -381,7 +477,7 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
         juce::String st;
         if (b.fontSize > 0) st << "font-size:" << sz(b.fontSize) << ";";
         if (const auto tc = colour(b.colText, ""); tc.isNotEmpty()) st << "--text:" << tc << ";--muted:" << tc << ";color:" << tc << ";";
-        if (const auto fc = colour(b.colFill, ""); fc.isNotEmpty()) st << "background:" << fc << ";padding:10px 14px;border-radius:8px;";
+        if (const auto fc = colour(b.colFill, ""); fc.isNotEmpty()) st << "background:" << fc << ";padding:10px 14px;border-radius:" << juce::String(l.cornerPx, 1) << "px;";
         return st.isEmpty() ? juce::String() : " style=\"" + st + "\"";
     };
     // blocks side by side while they fit in one row (2/3 + 1/3, 1/2 + 1/2, 1/3 x 3); a full-width block stands alone
@@ -400,7 +496,7 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
             const juce::String own = fill(b.text, c).trim();
             appendixAt = parts.size();
             parts.push_back({ "<h2>" + esc(title) + "</h2>" + (own.isNotEmpty() ? "<div class=\"own muted\">" + esc(own) + "</div>" : juce::String()),
-                              " style=\"break-before:page;page-break-before:always;border-top:2px solid var(--accent);padding-top:10px\"", 1.0 });
+                              " style=\"break-before:page;page-break-before:always;border-top:2px solid var(--rule);padding-top:10px\"", 1.0 });
             continue;
         }
         if (inAppendix && !c.appendix && b.id != "footer") continue;   // the preset leaves the appendix out

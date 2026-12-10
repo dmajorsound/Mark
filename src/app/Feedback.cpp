@@ -19,9 +19,9 @@ static juce::String u(const std::string& s) { return juce::String::fromUTF8(s.c_
 static juce::String esc(const juce::String& s) {
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
 }
-// a marker's voice note as the student gets it: <file>_note03.wav, next to the feedback sheet
-static juce::String voiceNoteName(const Item& it, const Marker& m) {
-    return it.file.getFileNameWithoutExtension() + "_note" + juce::String(m.id).paddedLeft('0', 2) + ".wav";
+// a marker's voice note as the student gets it: <name>_note03.wav, next to the feedback sheet (same name as the sheet)
+static juce::String voiceNoteName(const Item& it, const Marker& m, const SheetLayout& l) {
+    return exportBaseName(it, l) + "_note" + juce::String(m.id).paddedLeft('0', 2) + ".wav";
 }
 // numbers the German way (comma) in German sheets
 static juce::String num(double v, bool de, int dec = 1) {
@@ -118,16 +118,10 @@ static juce::String qcText(Verdict v, bool de) {
     return de ? "Bitte korrigieren" : "Please correct";
 }
 
-// "<the submitted file's name>_feedback.html" (Bernd's wish, 2026-12-07); in a Moodle folder the name has
-// Moodle's own prefix already taken off (that is the folder's name)
-juce::String feedbackFileName(const Item& it, const juce::String&, bool oneFolder) {
-    juce::String n = it.file.getFileNameWithoutExtension();
-    // all sheets in one folder: the student in front, so two "Mix.wav" do not land on the same name
-    if (oneFolder && it.moodle.ok && !it.lastName.empty() && !n.containsIgnoreCase(u(it.lastName)))
-        n = (u(it.lastName) + "_" + u(it.firstName)).replaceCharacters(" ", "_") + "_" + n;
-    if (it.moodle.ok && n.startsWith(u(it.moodle.prefix))) n = n.substring(u(it.moodle.prefix).length());
-    n = n.replaceCharacters("/\\:", "___");
-    return n + "_feedback.html";
+// "<name>.html": the layout's file name pattern, standard "<the submitted file's name>_feedback" (Bernd's wish, 2026-12-07);
+// in a Moodle folder the name has Moodle's own prefix already taken off (that is the folder's name)
+juce::String feedbackFileName(const Item& it, const juce::String&, bool oneFolder, const SheetLayout* layout) {
+    return exportBaseName(it, layout ? *layout : activeSheetLayout(SheetKind::Feedback), oneFolder) + ".html";
 }
 
 // the sheet's blocks (the layout decides which are shown, in which order and how they look)
@@ -143,7 +137,8 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
     c.values["teacher"] = info.teacher;
     c.values["file"] = it.file.getFileName();
     c.values["exercise"] = T(u(p.name));
-    c.values["first"] = it.moodle.ok && !it.firstName.empty() ? u(it.firstName) : juce::String();
+    c.values["csv"] = markersFileFor(it, juce::File(), &l).getFileName();   // the marker file the student gets
+    c.values["first"] = greetingName(it);   // the call name, else the first name
     auto qcCol = [&](Verdict v) { return sheetStatusColour(l, v == Verdict::Approved ? 0 : v == Verdict::ApprovedWithNotes ? 1 : 2); };
 
     {
@@ -153,21 +148,21 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
           << (info.course.isNotEmpty() ? " &middot; " + esc(info.course) : juce::String()) << ".</div>";
         c.blocks["greeting"] = h;
     }
-    c.blocks["status"] = "<span class=\"pill\" style=\"background:" + qcCol(qc) + "\">" + qcText(qc, de) + "</span>";
+    // the verdict (traffic light) sits in the middle of the points row, see the result block
+    const juce::String banner = sheetStatusBanner(l, qc == Verdict::Approved ? 0 : qc == Verdict::ApprovedWithNotes ? 1 : 2, qcText(qc, de));
 
     // the result
     {
         juce::String h;
         if (qc != Verdict::NeedsCorrection) {
-            h << "<div class=\"result\"><span class=\"big\">";
+            h << "<div class=\"result\">" << banner << "<div class=\"rl\"><span class=\"big\">";
             if (g.mode == Grading::Mode::Grade) h << (de ? "Note " : "Grade ") << res.grade << " &middot; " << esc(u(de ? res.gradeLabelDe : res.gradeLabelEn));
             else h << num(res.exercisePoints, de) << (de ? " von " : " of ") << num(g.pointsMax, de) << (de ? " Punkten" : " points");
-            h << "</span><span class=\"pill\" style=\"background:" << sheetStatusColour(l, res.passed ? 0 : 2) << "\">" << (res.passed ? (de ? "Bestanden" : "Passed") : (de ? "Nicht bestanden" : "Not passed")) << "</span>";
-            h << "<span class=\"muted\">" << num(res.percent, de) << " %";
+            h << "</span><br><span class=\"muted pc\">" << num(res.percent, de) << " %";
             if (res.latePenaltyPercent > 0) h << (de ? " (Abzug Verspätung "_u : " (late penalty ") << num(res.latePenaltyPercent, de) << " %)";
-            h << "</span></div>";
+            h << "</span></div><span class=\"pill\" style=\"--c:" << sheetStatusColour(l, res.passed ? 0 : 2) << "\">" << (res.passed ? (de ? "Bestanden" : "Passed") : (de ? "Nicht bestanden" : "Not passed")) << "</span></div>";
         } else {
-            h << "<div class=\"result\"><span class=\"muted\">" << (de ? "Diese Abgabe kann so noch nicht bewertet werden. Bitte korrigiere die Punkte unten und gib neu ab."
+            h << "<div class=\"result\">" << banner << "<span class=\"muted only\">" << (de ? "Diese Abgabe kann so noch nicht bewertet werden. Bitte korrigiere die Punkte unten und gib neu ab."
                                                                 : "This submission cannot be graded yet. Please fix the points below and hand it in again.") << "</span></div>";
         }
         c.blocks["result"] = h;
@@ -203,7 +198,7 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
         if (m.ignored || m.check == "hint" || m.check == "dup" || juce::String(m.check).startsWith("rpp_")) continue;
         juce::String line = tcOf(m) + esc(markerText(m, de));
         if (!m.voiceNote.empty() && juce::File(u(m.voiceNote)).existsAsFile())   // the recording comes along in the folder
-            line << " <span class=\"muted\">&middot; " << (de ? "Sprachnotiz: " : "Voice note: ") << esc(voiceNoteName(it, m)) << "</span>";
+            line << " <span class=\"muted\">&middot; " << (de ? "Sprachnotiz: " : "Voice note: ") << esc(voiceNoteName(it, m, l)) << "</span>";
         if (!m.automatic) tips.add(line);
         else if (m.status == Status::Fail) fix.add(line);
         else if (m.status == Status::Info) hints.add(line);   // music and speech hints: to listen to, not faults
@@ -261,8 +256,8 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
         h << "<div class=\"tot\">" << (de ? "Gesamt" : "Total") << "</div><div class=\"tot\"></div><div class=\"n tot\">" << num(res.total, de) << " / " << num(res.totalMax, de) << "</div>\n</div>";
         c.blocks["criteria"] = h;
     }
-    c.blocks["reaper"] = "<div class=\"small muted\">" + juce::String(de ? "Die Marker kannst du in REAPER importieren: View &rsaquo; Region/Marker Manager &rsaquo; Import (die CSV-Datei im selben Ordner)."
-                                                                         : "You can import the markers in REAPER: View &rsaquo; Region/Marker Manager &rsaquo; Import (the CSV file in the same folder).") + "</div>";
+    // the hint at the bottom: the layout's own text replaces it (placeholders as everywhere, also {csv})
+    c.blocks["reaper"] = "<div class=\"small muted\">" + esc(sheetDefaultText(SheetKind::Feedback, "reaper", de).replace("{csv}", c.values["csv"])) + "</div>";
     return c;
 }
 
@@ -340,7 +335,7 @@ juce::String statisticsHtml(Library& lib, const FeedbackInfo& info, const juce::
     h << "<!DOCTYPE html>\n<html lang=\"" << info.lang << "\"><head><meta charset=\"utf-8\"><title>" << esc(exercise) << " - " << L("Klassenbericht", "Class report") << "</title>\n<style>\n"
       << "body{font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#1e2124;background:#fff;margin:0;padding:32px 40px;max-width:1000px}\n"
       << "h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 10px}.muted{color:#55606b}.small{font-size:12px}\n"
-      << ".tiles{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}.tile{border:1px solid " << line << ";border-radius:10px;padding:10px 14px;min-width:120px}"
+      << ".tiles{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}.tile{border:1px solid " << line << ";padding:10px 14px;min-width:120px}"
       << ".tile .v{font:600 22px 'SF Mono',Menlo,monospace}.tile .k{font-size:12px;color:#55606b;margin-top:2px}\n"
       << "table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid " << line << ";padding:5px 6px;text-align:left}th{font-weight:600;color:#55606b}"
       << "td.n{font-family:'SF Mono',Menlo,monospace;text-align:right}\n"
@@ -372,8 +367,8 @@ juce::String statisticsHtml(Library& lib, const FeedbackInfo& info, const juce::
             const double wa = maxV > 0 ? barW * a / maxV : 0, wb = maxV > 0 ? barW * b / maxV : 0;
             h << "<g><title>" << esc(tip) << "</title>";
             h << "<text x=\"0\" y=\"" << y + 17 << "\" font-size=\"13\">" << esc(label) << "</text>";
-            h << "<rect x=\"" << labelW << "\" y=\"" << y + 5 << "\" width=\"" << juce::String(std::max(0.0, wa), 1) << "\" height=\"16\" rx=\"3\" fill=\"" << colA << "\"/>";
-            if (wb > 0) h << "<rect x=\"" << juce::String(labelW + wa + (wa > 0 ? 2 : 0), 1) << "\" y=\"" << y + 5 << "\" width=\"" << juce::String(wb, 1) << "\" height=\"16\" rx=\"3\" fill=\"" << colB << "\"/>";
+            h << "<rect x=\"" << labelW << "\" y=\"" << y + 5 << "\" width=\"" << juce::String(std::max(0.0, wa), 1) << "\" height=\"16\" fill=\"" << colA << "\"/>";
+            if (wb > 0) h << "<rect x=\"" << juce::String(labelW + wa + (wa > 0 ? 2 : 0), 1) << "\" y=\"" << y + 5 << "\" width=\"" << juce::String(wb, 1) << "\" height=\"16\" fill=\"" << colB << "\"/>";
             h << "<text x=\"" << juce::String(labelW + wa + wb + 8, 1) << "\" y=\"" << y + 17 << "\" font-size=\"12\" fill=\"#55606b\">" << esc(num(a + b, de, 0) + unit) << "</text></g>";
             y += rowH;
         }
@@ -602,18 +597,18 @@ MoodleExportResult exportForMoodle(Library& lib, const FeedbackInfo& info, const
             auto* mb = keep.add(new juce::MemoryBlock(text.toRawUTF8(), text.getNumBytesAsUTF8()));
             zip.addEntry(new juce::MemoryInputStream(*mb, false), 9, folder.trimCharactersAtEnd("/") + "/" + fileName, juce::Time::getCurrentTime());
         };
-        for (auto& [fileName, data] : sheetFileData(feedbackFileName(it, info.lang).upToLastOccurrenceOf(".", false, false), feedbackHtml(it, p, info, &layout), layout)) {
+        for (auto& [fileName, data] : sheetFileData(feedbackFileName(it, info.lang, false, &layout).upToLastOccurrenceOf(".", false, false), feedbackHtml(it, p, info, &layout), layout)) {
             auto* mb = keep.add(new juce::MemoryBlock(data));
             zip.addEntry(new juce::MemoryInputStream(*mb, false), 9, folder.trimCharactersAtEnd("/") + "/" + fileName, juce::Time::getCurrentTime());
         }
-        add(markersFileFor(it, juce::File()).getFileName(), juce::String::fromUTF8(reaperCsv(it.markers, it.tcStart).c_str()));
+        add(markersFileFor(it, juce::File(), &layout).getFileName(), juce::String::fromUTF8(reaperCsv(it.markers, it.tcStart).c_str()));
         // the voice notes at the markers
         for (const auto& m : it.markers) {
             const juce::File nf(u(m.voiceNote));
             if (m.ignored || m.voiceNote.empty() || !nf.existsAsFile()) continue;
             auto* mb = keep.add(new juce::MemoryBlock());
             if (!nf.loadFileAsData(*mb)) continue;
-            zip.addEntry(new juce::MemoryInputStream(*mb, false), 0, folder.trimCharactersAtEnd("/") + "/" + voiceNoteName(it, m), juce::Time::getCurrentTime());
+            zip.addEntry(new juce::MemoryInputStream(*mb, false), 0, folder.trimCharactersAtEnd("/") + "/" + voiceNoteName(it, m, layout), juce::Time::getCurrentTime());
         }
         // the student's history: this exercise in short, shown at the next exercise
         {

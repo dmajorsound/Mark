@@ -1381,6 +1381,7 @@ void Library::saveReview(Item& it) {
     auto* o = new juce::DynamicObject();
     o->setProperty("file", it.file.getFullPathName());
     o->setProperty("comment", juce::String::fromUTF8(it.comment.c_str()));
+    if (!it.callName.empty()) o->setProperty("callName", juce::String::fromUTF8(it.callName.c_str()));
     o->setProperty("qc", it.qcChoice);
     o->setProperty("lateDays", it.input.lateDays);
     o->setProperty("exercisePoints", it.input.exercisePoints);
@@ -1451,6 +1452,7 @@ void Library::loadReview(Item& it) {
     const juce::var v = juce::JSON::parse(f);
     if (!v.isObject()) return;
     it.comment = v["comment"].toString().toStdString();
+    it.callName = v["callName"].toString().toStdString();
     it.qcChoice = (int)v["qc"];
     it.input.lateDays = (int)v["lateDays"];
     it.input.exercisePoints = v.hasProperty("exercisePoints") ? (double)v["exercisePoints"] : -1.0;

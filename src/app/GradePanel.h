@@ -58,6 +58,7 @@ private:
         bool pointsMode() const;
         juce::TextEditor late;
         juce::TextButton waive { T("Waive") };
+        juce::TextEditor callName;                    // how the student is addressed on the sheet (empty: the first name)
         SpellEditor comment;
         juce::TextButton fixTypos { T("Fix typos") };   // autocorrect the feedback text (Cmd+Z takes it back)
         juce::TextButton phrasesBtn { T("Phrases") };   // ready sentences per criterion (Settings > Texts)
@@ -65,7 +66,7 @@ private:
         juce::String fixNote;                        // "4 corrections" for a moment
         juce::String history;                         // "Last time (Ex 2, 12.11.): ...", empty: none
         juce::Rectangle<int> historyBox;
-        juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, commentLabel, totalRow;
+        juce::Rectangle<int> qcLabel, qcNote, critLabel, lateLabel, resultBox, callLabel, commentLabel, totalRow;
         std::vector<juce::Rectangle<int>> critRows;
     };
     void rebuildCriteria();

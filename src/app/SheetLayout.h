@@ -33,19 +33,29 @@ struct SheetLayout {
     std::vector<SheetBlock> blocks;
 
     // fonts (any installed font; the PDF embeds it, an HTML file needs it on the reader's computer)
-    juce::String fontHeading = "Mulish", fontBody = "Mulish", fontMono = "Red Hat Mono";   // i18n: no (a name; "Standard" is shown translated)
+    juce::String fontHeading = "Titillium Web", fontBody = "Ubuntu", fontMono = "Red Hat Mono";   // i18n: no (a name; "Standard" is shown translated)
     double sizeTitle = 14.0, sizeHeading = 12.0, sizeBody = 10.0, sizeSmall = 8.0;   // pt
 
     // colours (#rrggbb)
-    juce::String colAccent = "#8cc8f2", colText = "#1e2124", colMuted = "#596067", colLine = "#e3e6e9", colBackground = "#ffffff";
-    juce::String colPass = "#2f7a43", colWarn = "#b8741a", colFail = "#b3372e", colInfo = "#5c6670";
+    juce::String colAccent = "#2b3440", colText = "#1e2124", colMuted = "#5a6168", colLine = "#dcdfe3", colRule = "#e2003c", colBackground = "#ffffff";
+    // status colours: bright, so a pass or a fail is seen at a glance (0.5.6; before: #2f7a43 / #b8741a / #b3372e)
+    juce::String colPass = "#12b04a", colWarn = "#ffb020", colFail = "#f0372c", colInfo = "#5c6670";
+
+    // colRule: the rules between the sections and under the header (standard: the red of the HTL Spengergasse logo)
+    // the look of the status bar and the shapes (0.5.6): the status as 0 solid bar / 1 outlined bar / 2 small chip;
+    // the icon as 0 none / 1 lines / 2 circle badge / 3 square badge / 4 traffic light; the corner radius of bars, fields and badges in px
+    int statusStyle = 1, iconStyle = 5;
+    double cornerPx = 0.0;
 
     // logo and the texts around the sheet. Placeholders: {course} {teacher} {date} {time} {file} {exercise}
     juce::String logoPath;                    // PNG / JPG / SVG; embedded into the sheet
     // Placeholders also: {first} (the student's first name)
     int logoAlign = 2;                        // 0 left, 1 centre, 2 right
-    double logoHeightMm = 14.0;
-    juce::String headerText, footerText = "{date}, {time} / Bernd Dormayer";   // i18n: no (Bernd's standard footer)
+    double logoHeightMm = 9.0;                // small, in the corner (0.5.6; before: 14)
+    // the names of the files MARK writes for a submission, without the ending: <name>.html / .pdf / .csv / _note03.wav.
+    // Placeholders: {file} (the submission), {student} (Last_First), {first}, {last}, {date}
+    juce::String fileName = "{file}_feedback";
+    juce::String headerText, footerText = "Feedback {exercise} | {teacher} | {date}";   // i18n: no (Bernd's standard footer)
 
     // page and output
     int paper = 0;                            // 0 A4, 1 US Letter
@@ -90,6 +100,8 @@ struct SheetContent {
 // the whole page: CSS from the style, the blocks in the layout's order
 juce::String renderSheet(const SheetLayout& l, const SheetContent& c);
 juce::String sheetStatusColour(const SheetLayout& l, int status);   // 0 pass, 1 warn, 2 fail, 3 info
+// the big status bar at the top of a sheet: a solid field in the status colour with a symbol and the words
+juce::String sheetStatusBanner(const SheetLayout& l, int status, const juce::String& text);
 
 // writes "<base>.html" and/or "<base>.pdf" as the layout says; returns the number of files written
 int writeSheetFiles(const juce::File& base, const juce::String& html, const SheetLayout& l, juce::String& error);

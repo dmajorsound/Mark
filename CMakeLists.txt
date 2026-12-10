@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: must be set before project(); ignored on other systems. Universal (Apple Silicon + Intel).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-project(MARK VERSION 0.5.5 LANGUAGES C CXX)
+project(MARK VERSION 0.5.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -109,10 +109,12 @@ endif()
 set(JUCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../juce" CACHE PATH "JUCE source folder")
 add_subdirectory(${JUCE_DIR} juce EXCLUDE_FROM_ALL)
 
-# fonts (SIL Open Font License, resources/fonts/OFL-*.txt), icon and logos are built in
+# fonts (SIL Open Font License, resources/fonts/OFL-*.txt; Ubuntu: Ubuntu Font Licence, resources/fonts/UFL-Ubuntu.txt), icon and logos are built in
 juce_add_binary_data(MarkData NAMESPACE MarkData HEADER_NAME MarkData.h
   SOURCES resources/fonts/Mulish-400.ttf resources/fonts/Mulish-600.ttf
           resources/fonts/RedHatMono-400.ttf resources/fonts/RedHatMono-500.ttf
+          resources/fonts/TitilliumWeb-Regular.ttf resources/fonts/TitilliumWeb-SemiBold.ttf resources/fonts/TitilliumWeb-Bold.ttf
+          resources/fonts/Ubuntu-Regular.ttf resources/fonts/Ubuntu-Medium.ttf resources/fonts/Ubuntu-Bold.ttf
           resources/MARK_icon.svg resources/MARK_icon.png resources/dm_logo.png resources/dm_logo_white.png
           resources/i18n/de.txt)
 set_target_properties(MarkData PROPERTIES POSITION_INDEPENDENT_CODE ON)

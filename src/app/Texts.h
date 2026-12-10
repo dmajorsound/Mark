@@ -27,6 +27,7 @@ void setPhrasesFromText(const juce::String& lang, const juce::String& text);
 void setHelpFromText(const juce::String& lang, const juce::String& text);
 void resetTexts(const juce::String& lang, bool phrasesToo, bool helpToo);   // back to the built-in defaults
 juce::File textsFile();
+void reloadTexts();   // after texts.json was replaced (import of settings)
 // a group name and a criterion name mean the same (case, and the built-in names in German and English)
 bool sameGroup(const juce::String& a, const juce::String& b);
 

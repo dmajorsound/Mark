@@ -346,7 +346,7 @@ struct GeneralPage : juce::Component {
         form.row(T("Data folder"), data, data->widthNeeded(), appDataFolder().getFullPathName());
         // all settings in one file: to take them to another Mac, or to give colleagues the same presets and sheets
         auto* io = form.own(new ButtonRow());
-        io->add(T("Export ..."), T("Save all settings, presets, grading presets and sheet layouts in one file"), [&h] { if (h.exportSettings) h.exportSettings(); });
+        io->add(T("Export ..."), T("Save all settings, presets, texts, sheet layouts and the logo in one file, to use MARK on another computer"), [&h] { if (h.exportSettings) h.exportSettings(); });
         io->add(T("Import ..."), T("Load settings from a file exported by MARK (replaces the current settings)"), [&h] { if (h.importSettings) h.importSettings(); });
         form.row(T("Settings"), io, io->widthNeeded(), T("presets, grading, sheets, all options"));
         vp.setViewedComponent(&form, false); vp.setScrollBarsShown(true, false);

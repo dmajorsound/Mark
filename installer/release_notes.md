@@ -2,6 +2,16 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.6:
+- Feedback sheet redesigned: plain and square, red rules (Spengergasse red), headings in Titillium Web, text in Ubuntu
+- Header "Quality Control (QC) and Feedback Report" left, logo right
+- Result row: points and percent left, verdict in a colored frame with a package icon (accepted / notes / rejected) in the middle, "Passed" right
+- Page footer: Feedback exercise | teacher | date, with page numbers
+- Students get the sheet (HTML + PDF), the marker CSV and voice notes; files are named after the submission + "_feedback" (adjustable)
+- Layout settings: status display, icons, corner radius, rule color, footer and REAPER hint text
+- Salutation on the sheet: set a student's preferred name by hand
+- Settings export/import now includes texts and the sheet logo
+
 New in 0.5.5:
 - Grading by keyboard: Option 1 / 2 / 3 sets the QC (approved, notes, correction; again: MARK's suggestion). A digit starts the points, Return goes on to the next file not reviewed yet (also Shift Down). The views moved to Shift 1 / 2, the pages to Cmd 1 / 2 / 3.
 - Listen to the problem spots (L, or the button in the marker panel): 2 s before each marker to 3 s after it, one after the other - the markers the list shows. L, Space or Esc stops.

@@ -58,4 +58,29 @@ void recordHistory(const Item& it, const HistoryEntry& h) {
     historyFile().replaceWithText(juce::JSON::toString(all));
 }
 
+static juce::File namesFile() { return appDataFolder().getChildFile("names.json"); }
+
+juce::String greetingName(const Item& it) {
+    if (!it.callName.empty()) return juce::String::fromUTF8(it.callName.c_str());
+    if (!it.moodle.ok || it.firstName.empty()) return {};
+    if (const juce::String key = historyKey(it); key.isNotEmpty()) {
+        const juce::var v = juce::JSON::parse(namesFile());
+        if (v.hasProperty(juce::Identifier(key)) && v[juce::Identifier(key)].toString().trim().isNotEmpty()) return v[juce::Identifier(key)].toString().trim();
+    }
+    return juce::String::fromUTF8(it.firstName.c_str());
+}
+
+void saveCallName(const Item& it, const juce::String& name) {
+    const juce::String key = historyKey(it);
+    if (key.isEmpty()) return;
+    juce::var v = juce::JSON::parse(namesFile());
+    if (!v.isObject()) v = juce::var(new juce::DynamicObject());
+    if (auto* d = v.getDynamicObject()) {
+        if (name.trim().isEmpty()) d->removeProperty(juce::Identifier(key));
+        else d->setProperty(juce::Identifier(key), name.trim());
+    }
+    namesFile().getParentDirectory().createDirectory();
+    namesFile().replaceWithText(juce::JSON::toString(v));
+}
+
 } // namespace mark

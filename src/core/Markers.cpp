@@ -82,7 +82,7 @@ static std::vector<Marker> autoMarkersAll(const Report& r, const Preset& p, int&
         }
         // loud and quiet passages: short-term 8 LU over the target for 2 s or more, or 12 LU under it for 5 s or more
         // (not for an M&E: it has no target). Quiet means sound, not silence (above -60 LUFS).
-        if (!p.meCheck && !st.empty()) {
+        if (p.loudnessHints && !p.meCheck && !st.empty()) {
             auto passages = [&](bool loud) {
                 int count = 0;
                 size_t k = 0;
@@ -105,13 +105,12 @@ static std::vector<Marker> autoMarkersAll(const Report& r, const Preset& p, int&
         }
         // silence at the start / end
         if (r.headSilenceSec >= 0.5 && r.headSilenceSec < r.durationSec) hint(0.0, r.headSilenceSec, fmt1(tr("Silence at the start: %.1f s"), r.headSilenceSec), "hint");
-        else if (r.headSilenceSec < 0.01) hint(0.0, -1.0, tr("Sound from the first sample (no silence before)"), "hint");
         if (r.tailSilenceSec >= 0.5 && r.tailSilenceSec < r.durationSec) hint(r.durationSec - r.tailSilenceSec, r.durationSec, fmt1(tr("Silence at the end: %.1f s"), r.tailSilenceSec), "hint");
         else if (r.tailSilenceSec < 0.01) hint(std::max(0.0, r.durationSec - 0.5), -1.0, tr("Sound up to the last sample (cut off?)"), "hint");
         // loudness jumps: the short-term level 10 LU higher or lower than 3 s before (a hard cut between scenes),
         // at most one per 3 s. The moment itself: the 100 ms step with the biggest change - for a rise the window's
         // end has just reached the louder sound, for a drop its start has just left the loud part.
-        if (st.size() > 30) {
+        if (p.loudnessHints && st.size() > 30) {
             double lastJump = -10.0; int count = 0;
             for (size_t k = 30; k < st.size() && count < 20; ++k) {
                 const float d = st[k] - st[k - 30];
@@ -131,8 +130,16 @@ static std::vector<Marker> autoMarkersAll(const Report& r, const Preset& p, int&
         for (const auto& h : r.music.hits) {
             Marker m; m.automatic = true; m.time = h.time; m.status = Status::Info; m.check = "music"; m.value = h.value;
             switch (h.kind) {
-                case MusicHit::Kind::BeatJump: m.text = fmt1(tr(h.value < 0 ? "Beat jumps %.0f ms early (cut?)" : "Beat jumps %.0f ms late (cut?)"), std::fabs(h.value)); break;
-                case MusicHit::Kind::LoopBeat: m.text = fmt1(tr(h.value < 0 ? "Loop: the beat after the seam comes %.0f ms early" : "Loop: the beat after the seam comes %.0f ms late"), std::fabs(h.value)); break;
+                // the accuracy with it: the shift in ms, as a share of one beat, and how exact that is
+                case MusicHit::Kind::BeatJump: {
+                    const std::string ms = fmt1("%.0f", std::fabs(h.value)), pc = fmt1("%.0f", std::fabs(h.share) * 100.0), acc = fmt1("%.0f", h.accuracyMs);
+                    if (std::fabs(h.share) >= 0.4) m.text = trf("Music cut on the off-beat: the beat comes {1} ms off ({2} % of a beat, +-{3} ms)", { ms, pc, acc });
+                    else m.text = trf(h.value < 0 ? "Music cut off the beat: the beat comes {1} ms early ({2} % of a beat, +-{3} ms)" : "Music cut off the beat: the beat comes {1} ms late ({2} % of a beat, +-{3} ms)", { ms, pc, acc });
+                    break; }
+                case MusicHit::Kind::BarJump: m.text = trf(h.value < 0 ? "Music cut on the beat, but the bar is {1} beat(s) short (the downbeat moves)" : "Music cut on the beat, but the bar is {1} beat(s) long (the downbeat moves)", { fmt1("%.0f", std::fabs(h.value)) }); break;
+                case MusicHit::Kind::LoopBeat: m.text = trf(h.value < 0 ? "Loop: the beat after the seam comes {1} ms early ({2} % of a beat, +-{3} ms)" : "Loop: the beat after the seam comes {1} ms late ({2} % of a beat, +-{3} ms)",
+                                                            { fmt1("%.0f", std::fabs(h.value)), fmt1("%.0f", std::fabs(h.share) * 100.0), fmt1("%.0f", h.accuracyMs) }); break;
+                case MusicHit::Kind::LoopBars: m.text = trf("Loop: {1} beats long, not whole bars (the downbeat moves every round)", { fmt1("%.0f", h.value) }); break;
                 case MusicHit::Kind::LoopClick: m.text = tr("Loop: click at the seam (end to start)"); break;
                 case MusicHit::Kind::LoopLevel: m.text = fmt1(tr("Loop: level jump %+.0f dB at the seam"), -h.value); break;
             }

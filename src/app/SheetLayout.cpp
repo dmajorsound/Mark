@@ -116,7 +116,7 @@ juce::var sheetLayoutToVar(const SheetLayout& l) {
     o->setProperty("colPass", l.colPass); o->setProperty("colWarn", l.colWarn); o->setProperty("colFail", l.colFail); o->setProperty("colInfo", l.colInfo);
     o->setProperty("logoPath", l.logoPath); o->setProperty("logoAlign", l.logoAlign); o->setProperty("logoHeightMm", l.logoHeightMm);
     o->setProperty("headerText", l.headerText); o->setProperty("footerText", l.footerText); o->setProperty("fileName", l.fileName);
-    o->setProperty("statusStyle", l.statusStyle); o->setProperty("iconStyle", l.iconStyle); o->setProperty("cornerPx", l.cornerPx);
+    o->setProperty("statusStyle", l.statusStyle); o->setProperty("iconStyle", l.iconStyle); o->setProperty("cornerPx", l.cornerPx); o->setProperty("statusPos", l.statusPos);
     o->setProperty("paper", l.paper); o->setProperty("marginMm", l.marginMm);
     o->setProperty("writeHtml", l.writeHtml); o->setProperty("writePdf", l.writePdf);
     o->setProperty("sizesV2", true);   // the sizes are 0.5.2's (no migration)
@@ -173,6 +173,7 @@ SheetLayout sheetLayoutFromVar(const juce::var& v) {
     dbl("logoHeightMm", l.logoHeightMm, 4, 60);
     str("headerText", l.headerText); str("footerText", l.footerText); str("fileName", l.fileName);
     if (l.fileName.trim().isEmpty()) l.fileName = SheetLayout().fileName;
+    if (v.hasProperty("statusPos")) l.statusPos = juce::jlimit(0, 4, (int)v["statusPos"]);
     if (v.hasProperty("statusStyle")) l.statusStyle = juce::jlimit(0, 2, (int)v["statusStyle"]);
     if (v.hasProperty("iconStyle")) l.iconStyle = juce::jlimit(0, 5, (int)v["iconStyle"]);
     dbl("cornerPx", l.cornerPx, 0, 16);
@@ -410,8 +411,9 @@ juce::String renderSheet(const SheetLayout& l, const SheetContent& c) {
       << ".status svg.badge{width:1.3em;height:1.3em}.status svg.badge .bg{fill:var(--bf);stroke:none}.status svg.badge .gl{stroke:var(--bs);stroke-width:3.4}\n"
       << ".status,.bar,.bar>span,.crit .bar{border-radius:" << juce::String(l.cornerPx, 1) << "px}.status svg.badge rect.bg{rx:" << juce::String(l.cornerPx / 2.0, 1) << "px}\n"
       << ".pill::before{border-radius:min(" << juce::String(l.cornerPx, 1) << "px,50%)}\n"
-      << ".result{border-top:1.5px solid var(--rule);padding:10px 0 0;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}\n"
+      << ".result{border-top:1.5px solid var(--rule);padding:10px 0 0;display:grid;grid-template-columns:1fr auto 1fr;column-gap:28px;align-items:center}\n"
       << ".result .rl{grid-column:1;grid-row:1;text-align:left}.result .stw{grid-column:2;grid-row:1;text-align:center}.result>.pill{grid-column:3;grid-row:1;justify-self:end}.result .only{grid-column:1/-1;grid-row:2;text-align:center;margin-top:6px}\n"
+      << ".result.vr .stw{grid-column:3;justify-self:end}.result.vr>.pill{grid-column:2;justify-self:center}.stblock .stw{text-align:inherit}\n"
       << ".big{font-family:" << family(l.fontHeading, false) << ";font-size:" << sz(l.sizeTitle) << ";font-weight:700}\n"
       << "ul{margin:0;padding-left:0;list-style:none}li{padding:6px 0;border-bottom:1px solid var(--line)}li:last-child{border-bottom:none}\n"
       << ".tc,.mono{font-family:" << family(l.fontMono, true) << ";font-size:" << sz(l.sizeSmall + 0.5) << "}.tc{color:var(--muted);margin-right:10px}\n"

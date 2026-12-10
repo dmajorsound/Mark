@@ -14,6 +14,7 @@ public:
     void setStudio(bool s) { studio = s; refresh(); }   // studio QC: no points
     int preferredHeight() const;
     std::function<void()> onChanged;         // presets or the choice changed: save the settings
+    std::function<void()> onCriteria;        // "Assessment criteria ...": the window with every value of the selection
     void paint(juce::Graphics&) override;
     void resized() override;
 
@@ -26,7 +27,12 @@ private:
     void saveAsPreset();
 
     Library& lib;
-    juce::TextButton quickBtn, presetBtn, saveBtn;
+    void chooseVideo();
+    juce::TextButton quickBtn, presetBtn, saveBtn, criteriaBtn, videoBtn;
+    juce::ComboBox material;
+    juce::TextEditor truePeak, copies, syncTol;
+    juce::Label matLabel, tpLabel, tpUnit, cpLabel, cpUnit, syLabel, syUnit;
+    std::shared_ptr<juce::FileChooser> chooser;
     juce::OwnedArray<juce::TextButton> tileBtns;
     juce::ComboBox presetBox, channels, loudness;
     juce::TextEditor maxPoints, passPoints;

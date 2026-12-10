@@ -2,6 +2,7 @@
 // MARK's media layer (FFmpeg, LGPL): Dolby E decoding and the picture reference.
 // Without FFmpeg in the build every function reports that it is not available.
 #include "../core/DolbyE.h"
+#include "../core/Sync.h"
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -48,5 +49,11 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
+
+// ---- video files as submissions, and the sync check ----
+// The first audio track of a video (or any other media file FFmpeg reads) at its own sample rate.
+bool decodeAudioTrack(const std::string& path, Audio& out, std::string& error, const std::atomic<bool>* cancel = nullptr);
+// The picture for the sync check: brightness and change per frame (small frames, up to maxSeconds of the clip).
+bool readPictureTrack(const std::string& path, PictureTrack& out, std::string& error, const std::atomic<bool>* cancel = nullptr, double maxSeconds = 900.0);
 
 } // namespace mark

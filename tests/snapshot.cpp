@@ -819,6 +819,46 @@ int main(int argc, char** argv) {
             mc.showPage(MainComponent::Page::Start);
             shot(mc, out, "32_start_none");
         }
+        // the sync check on real files (only when MARK_TEST_VIDEO names a folder with t.mov and a late WAV; not in the CI)
+        if (const juce::File dir(juce::SystemStats::getEnvironmentVariable("MARK_TEST_VIDEO", {})); dir.isDirectory()) {
+            auto ps = mc.library().presets();
+            const int q = mc.library().quickIndex();
+            ps[(size_t)q].material = 1; ps[(size_t)q].syncCheck = true;
+            mc.library().setPresets(ps, q);
+            mc.library().add({ dir.getChildFile("t.mov") });
+            auto wait = [&] { for (int i = 0; i < 300; ++i) { juce::MessageManager::getInstance()->runDispatchLoopUntil(100); bool busy = false; for (int k = 0; k < mc.library().size(); ++k) busy = busy || mc.library().at(k).state != Item::State::Ready || mc.library().at(k).syncRunning; if (!busy) break; } };
+            wait();
+            mc.library().setExerciseVideo(juce::File());   // (none: the video file brings its own picture)
+            auto dump = [&](const char* what) { for (int k = 0; k < mc.library().size(); ++k) { auto& it = mc.library().at(k); if (it.removed) continue; std::printf("sync test (%s) %s:", what, it.file.getFileName().toRawUTF8()); for (auto& c : it.checks) if (c.id.rfind("sync", 0) == 0 || c.id == "picture") std::printf(" [%s: %s]", c.label.c_str(), c.value.c_str()); std::printf("\n"); } };
+            dump("video as the submission");
+            mc.library().add({ dir.getChildFile("Huber_Lena_Ex3.wav") });
+            wait();
+            mc.library().setExerciseVideo(dir.getChildFile("t.mov"));
+            wait();
+            dump("exercise video, WAV 120 ms late");
+        }
+        // the Start page with picture and sync, and the criteria window with an assignment read into it
+        {
+            auto ps = mc.library().presets();
+            const int q = mc.library().quickIndex();
+            ps[(size_t)q].material = 1; ps[(size_t)q].syncCheck = true;
+            ps[(size_t)q].assignment = "Abgabe: WAV, 48 kHz, 24 Bit, Stereo\nLautheit -23 LUFS, True Peak max. -1 dBTP\nTechnik und Abgabeformat: 4 Punkte\nSounddesign: 8 Punkte\nMischung: 6 Punkte\nKreativit\xc3\xa4t: 2 Punkte\nGesamt: 20 Punkte";
+            mc.library().setPresets(ps, q);
+            mc.library().setPreset(mc.library().quickIndex());
+            mc.refreshAllForTests();
+            mc.showPage(MainComponent::Page::Start);
+            shot(mc, out, "33_start_picture_sync");
+            if (auto* w = mc.criteriaWindowForTests()) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+                auto* c = w->getContentComponent();
+                const auto img = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                juce::PNGImageFormat png;
+                const juce::File f = out.getChildFile("34_criteria.png");
+                f.deleteFile();
+                if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                w->setVisible(false);
+            }
+        }
     }
     }
     return 0;

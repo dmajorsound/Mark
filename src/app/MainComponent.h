@@ -221,6 +221,9 @@ public:
     void setAppLanguage(Lang l);
 private:
     std::unique_ptr<SettingsWindow> settingsWin;
+    std::unique_ptr<CriteriaWindow> criteriaWin;   // the Start page: every value of the selection
+    SettingsHost settingsHost();                   // what the settings and the criteria window need from the main window
+    void openCriteria();
     std::unique_ptr<PictureWindow> pictureWin;
     std::unique_ptr<RenameWindow> renameWin;
     juce::TextButton renameBtn { T("Rename files ...") };
@@ -245,6 +248,7 @@ public:
     void importSettingsFile();
     SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
     void refreshAllForTests() { refreshAll(); }
+    CriteriaWindow* criteriaWindowForTests() { openCriteria(); return criteriaWin.get(); }
     void showSideTab(int t);   // 0 Findings, 1 Grade (F / G)
     // after an export: a small window with "Show in Finder" and "Finish the review ..."
     void showExportDone(const juce::String& message, const juce::File& folder);
@@ -266,6 +270,14 @@ private:
     MarkerList markers { lib };
     juce::TextButton tabStart { T("Start") }, tabReview { T("Review") }, tabFinish { T("Finish") };
     juce::TextButton viewWave { T("Wave") }, viewXray { T("X-ray") }, pictureBtn { T("Picture") }, stereoBtn { T("Stereo") };
+    // the listening level (not the files): a slider, Alt+click = 0 dB, and two dims (-10 dB, -20 dB)
+    struct MonitorSlider : juce::Slider {
+        void mouseDown(const juce::MouseEvent& e) override { if (e.mods.isAltDown()) { setValue(0.0, juce::sendNotificationSync); return; } juce::Slider::mouseDown(e); }
+        void mouseDrag(const juce::MouseEvent& e) override { if (!e.mods.isAltDown()) juce::Slider::mouseDrag(e); }
+    };
+    MonitorSlider monitor;
+    juce::TextButton dim1 { "-10" }, dim2 { "-20" };   // i18n: no
+    void applyMonitor();
     // focus: only the waveform, the markers and the findings / grading (meters, scopes and the REAPER project hidden)
     juce::TextButton focusBtn { T("Focus") };
     juce::TextButton help { "?" };

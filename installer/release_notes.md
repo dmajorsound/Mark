@@ -2,6 +2,20 @@ MARK VERSION – test build (Mac, Apple Silicon and Intel)
 
 Download **MARK_FILEVER_installer_mac.dmg**, open it and follow the three steps in its window.
 
+New in 0.5.7:
+- Start page: what is handed in (audio / audio with picture / audio, REAPER session and picture), exercise video, true peak value, copies threshold, sync tolerance
+- "Assessment criteria ..." window before the import: paste the assignment text (or read a screenshot on the Mac) and MARK drafts the delivery rules and the points criteria; everything stays editable
+- Video files (MP4, MOV ...) as submissions
+- Sync check: offset to the reference mix or the guide track, 2-pop against the flash frame, hints where a transient misses a picture event
+- Copies: adjustable similarity (80-100 %); stereo format check (interleaved / multi-mono)
+- Every machine finding can be judged by hand (right-click: pass, warning, fail)
+- Markers: delete automatic markers too, select several (Shift / Cmd), ignored markers struck through in red
+- Music cut: cuts off the beat with ms / share of a beat / accuracy, off-beat cuts, bars that lose or gain beats, loops that are not whole bars
+- Listening level slider (Alt+click: 0 dB) with Dim -10 and -20 dB
+- Names: last and first name the right way round (from the students' file names); sorting fixed
+- Loudness markers (passages, jumps, drops) only when switched on; no more "sound from the first sample" marker
+- Feedback sheet: position of the status field adjustable
+
 New in 0.5.6:
 - Feedback sheet redesigned: plain and square, red rules (Spengergasse red), headings in Titillium Web, text in Ubuntu
 - Header "Quality Control (QC) and Feedback Report" left, logo right

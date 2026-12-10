@@ -2,13 +2,13 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: must be set before project(); ignored on other systems. Universal (Apple Silicon + Intel).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-project(MARK VERSION 0.5.6 LANGUAGES C CXX)
+project(MARK VERSION 0.5.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ---- the core: plain C++, no JUCE (the same code on macOS and Windows) ----
-add_library(mark_core STATIC src/core/I18n.cpp src/core/Analysis.cpp src/core/Music.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp src/core/Rename.cpp src/core/Rpp.cpp src/core/Fingerprint.cpp)
+add_library(mark_core STATIC src/core/I18n.cpp src/core/Analysis.cpp src/core/Music.cpp src/core/Preset.cpp src/core/Markers.cpp src/core/Grading.cpp src/core/Moodle.cpp src/core/DolbyE.cpp src/core/SpeechCheck.cpp src/core/Rename.cpp src/core/Rpp.cpp src/core/Fingerprint.cpp src/core/Sync.cpp src/core/Assignment.cpp)
 target_include_directories(mark_core PUBLIC src/core)
 set_target_properties(mark_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -125,9 +125,9 @@ set(MARK_APP_SOURCES
 
 # the spell check: the system's checker on the Mac (AppKit), a stub elsewhere for now
 if(APPLE)
-  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_mac.mm src/app/Pdf_mac.mm)   # PDF sheets: WebKit prints them
+  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_mac.mm src/app/Pdf_mac.mm src/app/Ocr_mac.mm)   # PDF sheets: WebKit prints them
 else()
-  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_other.cpp src/app/Pdf_other.cpp)
+  list(APPEND MARK_APP_SOURCES src/app/SpellCheck_other.cpp src/app/Pdf_other.cpp src/app/Ocr_other.cpp)
 endif()
 
 set(MARK_DEFS
@@ -157,7 +157,7 @@ target_compile_definitions(MARK PRIVATE ${MARK_DEFS})
 target_link_libraries(MARK PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 if(APPLE)
-  target_link_libraries(MARK PRIVATE "-framework WebKit")
+  target_link_libraries(MARK PRIVATE "-framework WebKit" "-framework Vision")
 endif()
 if(APPLE AND FFMPEG_DIR)
   # FFmpeg's libraries travel inside the app (Contents/Frameworks), see .github/workflows/build.yml
@@ -170,12 +170,12 @@ target_sources(mark_snapshot PRIVATE tests/snapshot.cpp ${MARK_APP_SOURCES})
 target_compile_definitions(mark_snapshot PRIVATE ${MARK_DEFS} JUCE_MODAL_LOOPS_PERMITTED=1 MARK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mark_snapshot PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES} PUBLIC juce::juce_recommended_config_flags)
 if(APPLE)
-  target_link_libraries(mark_snapshot PRIVATE "-framework WebKit")
+  target_link_libraries(mark_snapshot PRIVATE "-framework WebKit" "-framework Vision")
   # the PDF self-test on the Mac build (tests/pdf_test.cpp): writes a sheet as PDF and reads it back
   juce_add_console_app(mark_pdf_test PRODUCT_NAME "mark_pdf_test")
   target_sources(mark_pdf_test PRIVATE tests/pdf_test.cpp ${MARK_APP_SOURCES})
   target_compile_definitions(mark_pdf_test PRIVATE ${MARK_DEFS})
-  target_link_libraries(mark_pdf_test PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES} "-framework WebKit" "-framework PDFKit" PUBLIC juce::juce_recommended_config_flags)
+  target_link_libraries(mark_pdf_test PRIVATE mark_core mark_media mark_speech MarkData ${MARK_MODULES} "-framework WebKit" "-framework PDFKit" "-framework Vision" PUBLIC juce::juce_recommended_config_flags)
 endif()
 
 # the build's self-test of the update download (tests/update_download.cpp): the same code as in the app

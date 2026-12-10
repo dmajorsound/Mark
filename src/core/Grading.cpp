@@ -30,7 +30,7 @@ const GradeStep& GradeScale::stepFor(double percent) const {
 Grading Grading::standard() {
     Grading g;
     g.criteria = {
-        { N("Technical"), 40.0, { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" } },
+        { N("Technical"), 40.0, { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "stfmt", "phase", "sync", "syncpop", "session", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" } },
         { N("Sound design"), 30.0, {} },
         { N("Overall impression"), 30.0, {} },
     };

@@ -61,6 +61,8 @@ public:
     void mouseExit(const juce::MouseEvent&) override { hover = -1; repaint(); }
     bool jumpRow(int row);                     // to the finding's place in time (again: its next place)
     std::function<void(int)> onJumpToMarker;   // marker id
+    // Bernd's own judgment of a finding instead of the machine's (set = false: back to the machine's)
+    std::function<void(const std::string&, bool, Status)> onByHand;
     std::function<void(const std::string&, bool)> onIgnore;   // a finding away (true) or back (false)
     std::function<void(const std::string&)> onCommentForAll; // right-click a warning / fail: one sentence for every file with it
     double fps = 25.0;
@@ -109,6 +111,7 @@ public:
     void edit(int id);            // the text of a marker, inline
     bool isEditing() const { return editId >= 0; }
     int selectedId() const;
+    std::vector<int> selectedIds() const;   // every selected marker (Shift / Cmd click selects several)
     void paint(juce::Graphics&) override;
     void paintOverChildren(juce::Graphics& g) override { drawPanelOutline(g, getLocalBounds()); }
     void resized() override;
@@ -135,6 +138,7 @@ private:
     juce::ListBox list;
     juce::TextEditor editor;
     int editId = -1;
+    std::vector<int> editIds;              // several selected while editing: the text goes to all of them
     bool updating = false;
     // the filter: All / Technical / Music / Speech / Own (only the groups this file has)
     int kind = kAllMarkers;

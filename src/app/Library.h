@@ -12,6 +12,8 @@
 #include "../core/Preset.h"
 #include "../core/Rename.h"
 #include "../core/Rpp.h"
+#include "../core/Sync.h"
+#include <mutex>
 #include "../speech/Speech.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -55,10 +57,14 @@ struct Item {
     std::vector<Check> checks;        // the findings that count (without the ignored ones)
     // findings Bernd clicked away: out of the list, the QC suggestion, the points and the sheets; their markers hidden
     std::set<std::string> ignoredChecks;
+    // findings Bernd judged himself: his status instead of the machine's (pass, warn or fail), kept with the review
+    std::map<std::string, Status> checkByHand;
     std::vector<Check> ignoredList;
     Verdict verdict = Verdict::Approved;
     std::vector<Marker> markers;
     int nextMarkerId = 1;
+    // automatic markers Bernd deleted: check and time; the analysis does not set them again
+    std::vector<std::pair<std::string, double>> deletedAutos;
     std::shared_ptr<const Peaks> peaks;
     std::shared_ptr<const Spectro> spectro;
     std::vector<uint32_t> fingerprint;    // for the duplicate check (Fingerprint.h)
@@ -98,6 +104,11 @@ struct Item {
                                       // range), -1 the render range, -3 the project start, >= 0 that region (markers index)
     double rppStartSeconds() const;   // project time of the file's first sample (without the frame correction)
     juce::String rppStartName() const;
+    // sync against the picture (runs after the analysis when the preset asks for it)
+    SyncResult sync;
+    bool syncRunning = false;
+    juce::String syncKey;             // what the result was measured against (picture, its place, the reference)
+    juce::String syncNote;            // why nothing could be measured
     bool pictureOff = false;          // audio only: the picture does not play along with this file
 };
 
@@ -123,6 +134,16 @@ public:
     void add(const juce::Array<juce::File>& files);
     // a REAPER project to an item: read now; false (and error) when it cannot be read
     bool attachRpp(Item& it, const juce::File& rpp, juce::String& error);
+    static bool isVideo(const juce::File& f);
+    // the sync check of one file / of all files again (after the picture, its place or the reference changed)
+    void startSync(Item& it);
+    void startSyncAll();
+    std::function<juce::File()> referenceFile;        // the preset's reference mix (kept by the main window), File() if none
+    // one exercise video for every file (the Start page): the shared picture, placed at the files' start
+    void setExerciseVideo(const juce::File& f);
+    juce::File exerciseVideo() const;
+    // Bernd's own judgment of a finding instead of the machine's (set = false: the machine's again)
+    void setCheckByHand(Item& it, const std::string& id, bool set, Status s = Status::Pass);
     void detachRpp(Item& it);
     juce::String lastAddMessage;                      // e.g. Grading worksheet: 24 students
     bool studioMode = false;                          // Studio QC: masters, no grading
@@ -203,6 +224,15 @@ private:
     bool downloading = false;
     void startSpeech(Item& it);
     void startSense(Item& it);
+    void decideNameOrder();           // "Huber Lena" or "Lena Huber" in this Moodle? (from the students' file names)
+    bool lastNameFirst = false;
+    struct SyncJob;
+    void syncFindings(Item& it, std::vector<Check>& checks, std::vector<Marker>& markers);
+    void materialFindings(Item& it, std::vector<Check>& checks);
+    double dupLimit() const;          // similarity (0-1) from which two submissions are reported
+    std::mutex syncMutex;             // the caches below are filled by the sync jobs
+    std::map<juce::String, std::shared_ptr<const PictureTrack>> pictureTracks;   // per video file
+    std::map<juce::String, std::shared_ptr<const Audio>> guideTracks;             // per video / reference file
     void handleAsyncUpdate() override;
     void apply(Item& it);
     void computeResult(Item& it);

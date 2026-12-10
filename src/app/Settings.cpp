@@ -1,4 +1,6 @@
 #include "Settings.h"
+#include "Ocr.h"
+#include "../core/Assignment.h"
 #include "Texts.h"
 #include "Lang.h"
 #include "SheetEditor.h"
@@ -102,14 +104,17 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("realStereo", p.realStereo); o->setProperty("checkSilenceGaps", p.checkSilenceGaps);
     o->setProperty("surroundOrder", p.surroundOrder);
     o->setProperty("meCheck", p.meCheck); o->setProperty("meSensitivity", p.meSensitivity);
-    o->setProperty("hintMarkers", p.hintMarkers);
+    o->setProperty("hintMarkers", p.hintMarkers); o->setProperty("loudnessHints", p.loudnessHints);
     o->setProperty("musicCheck", p.musicCheck); o->setProperty("senseCheck", p.senseCheck);
     o->setProperty("sheetAppendix", p.sheetAppendix);
+    o->setProperty("material", p.material); o->setProperty("stereoFormat", p.stereoFormat); o->setProperty("dupPercent", p.dupPercent);
+    o->setProperty("syncCheck", p.syncCheck); o->setProperty("syncTolFrames", p.syncTolFrames);
+    if (!p.assignment.empty()) o->setProperty("assignment", u(p.assignment));
     o->setProperty("grading", gradingToVar(p.grading));
     juce::Array<juce::var> off;
     for (auto& id : p.disabledChecks) off.add(juce::String(id));
     o->setProperty("disabledChecks", off);
-    if (p.quick) o->setProperty("quick", true);
+    if (p.quick) { o->setProperty("quick", true); o->setProperty("quickVersion", p.quickVersion); }
     if (!p.folder.empty()) o->setProperty("folder", u(p.folder));
     return juce::var(o);
 }
@@ -127,12 +132,17 @@ Preset presetFromVar(const juce::var& v) {
     p.surroundOrder = (int)num(v, "surroundOrder", 1);
     if (v.hasProperty("meCheck")) p.meCheck = (bool)v["meCheck"];
     if (v.hasProperty("hintMarkers")) p.hintMarkers = (bool)v["hintMarkers"];
+    p.loudnessHints = (bool)v["loudnessHints"];
     p.musicCheck = (bool)v["musicCheck"]; p.senseCheck = (bool)v["senseCheck"];
     if (v.hasProperty("sheetAppendix")) p.sheetAppendix = (bool)v["sheetAppendix"];
     p.meSensitivity = juce::jlimit(0, 2, (int)num(v, "meSensitivity", 1));
+    p.material = juce::jlimit(0, 2, (int)num(v, "material", 0)); p.stereoFormat = juce::jlimit(0, 2, (int)num(v, "stereoFormat", 0));
+    p.dupPercent = juce::jlimit(80.0, 100.0, num(v, "dupPercent", 80.0));
+    p.syncCheck = (bool)v["syncCheck"]; p.syncTolFrames = juce::jlimit(0.5, 10.0, num(v, "syncTolFrames", 1.0));
+    p.assignment = s8(v["assignment"].toString());
     if (v["grading"].isObject()) p.grading = gradingFromVar(v["grading"]);
     if (auto* off = v["disabledChecks"].getArray()) for (auto& x : *off) p.disabledChecks.push_back(x.toString().toStdString());
-    p.quick = (bool)v["quick"];
+    p.quick = (bool)v["quick"]; p.quickVersion = (int)v["quickVersion"];
     p.folder = s8(v["folder"].toString());
     return p;
 }
@@ -532,12 +542,17 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
     Form* form = nullptr;
     std::unique_ptr<Form> formOwner;
     juce::Viewport vp;
-    explicit PresetsPage(SettingsHost& host) : h(host) {
+    bool single = false;            // the criteria window of the Start page: one preset, no list
+    juce::StringArray draftLines;   // what the last reading of the assignment found
+    std::shared_ptr<juce::FileChooser> chooser;
+    explicit PresetsPage(SettingsHost& host, int only = -1) : h(host) {
         work = h.lib->presets();
         current = h.lib->presetIndex();
+        if (only >= 0 && only < (int)work.size()) { current = only; single = true; }
         list.setModel(this); list.setRowHeight(32); list.setOutlineThickness(0);
         addAndMakeVisible(list);
         for (auto* b : { &add, &dup, &del }) addAndMakeVisible(*b);
+        if (single) { list.setVisible(false); for (auto* b : { &add, &dup, &del }) b->setVisible(false); }
         add.onClick = [this] { Preset p; p.name = s8(T("New exercise")); work.push_back(p); current = (int)work.size() - 1; changed(true); };
         dup.onClick = [this] { Preset p = work[(size_t)current]; p.name = s8(T(u(p.name)) + T(" (copy)")); work.push_back(p); current = (int)work.size() - 1; changed(true); };
         del.onClick = [this] { if (work.size() <= 1) return; work.erase(work.begin() + current); current = std::max(0, current - 1); changed(true); };
@@ -545,6 +560,17 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         addAndMakeVisible(vp);
         buildForm();
         list.updateContent(); list.selectRow(current);
+    }
+    // the presets changed elsewhere (the Start page): take them over
+    void reload() { work = h.lib->presets(); if (current >= (int)work.size()) current = (int)work.size() - 1; buildForm(); }
+    // reads the assignment text into the preset: delivery rules and criteria (a draft, everything stays editable)
+    void readAssignment() {
+        Preset* P = &work[(size_t)current];
+        const AssignmentDraft d = parseAssignment(P->assignment);
+        draftLines.clear();
+        if (d.empty()) draftLines.add(T("Nothing found in the text: no format, loudness, length or points."));
+        else { applyAssignment(d, *P); for (auto& f : d.found) draftLines.add(juce::String::fromUTF8(f.c_str())); }
+        laterRebuild();
     }
     // saved now, the form built again a moment later (the control that asked is still running its callback)
     void laterRebuild() {
@@ -608,6 +634,39 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->labelW = 210;
         Preset* P = &work[(size_t)current];
         auto ch = [this] { changed(false); };
+        if (!h.getStudio()) {
+            // the assignment as the students got it: MARK draws the rules and the criteria from it, Bernd corrects them below
+            form->section(T("Assignment"));
+            form->help({ T("Paste the assignment text from Moodle (or read a screenshot). MARK draws the delivery rules and the criteria from it."),
+                         T("It is a first draft by rules of thumb: check every value below and change what is wrong.") });
+            auto* ed = form->own(new juce::TextEditor());
+            ed->setMultiLine(true); ed->setReturnKeyStartsNewLine(true); ed->setScrollbarsShown(true);
+            ed->setFont(uiFont(12.5f)); ed->setIndents(8, 6);
+            ed->setTextToShowWhenEmpty(T("Paste the assignment here ..."), pal().mu);
+            ed->setText(juce::String::fromUTF8(P->assignment.c_str()), false);
+            ed->onTextChange = [P, ed, ch] { P->assignment = ed->getText().toStdString(); ch(); };
+            form->tall(ed, 130);
+            auto* ab = form->own(new ButtonRow());
+            ab->add(T("Read criteria from the text"), T("Fills the delivery rules and the criteria below from the assignment text (you can change everything afterwards)"), [this] { readAssignment(); });
+            ab->add(T("Read a screenshot ..."), T("Text recognition on this computer: a screenshot of the assignment becomes text (Mac)"), [this, P] {
+                chooser = std::make_shared<juce::FileChooser>(T("Screenshot of the assignment"), juce::File(), "*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.heic;*.pdf");
+                juce::Component::SafePointer<PresetsPage> self(this);
+                chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self, P](const juce::FileChooser& fc) {
+                    if (!self || fc.getResult() == juce::File()) return;
+                    juce::String text, error;
+                    if (!ocr::recognise(fc.getResult(), text, error)) { self->draftLines.clear(); self->draftLines.add(error); self->laterRebuild(); return; }
+                    P->assignment = (juce::String::fromUTF8(P->assignment.c_str()).trim().isEmpty() ? text : juce::String::fromUTF8(P->assignment.c_str()).trim() + "\n" + text).toStdString();
+                    self->readAssignment();
+                });
+            });
+            form->row({}, ab, ab->widthNeeded());
+            if (!draftLines.isEmpty()) {
+                juce::StringArray lines; lines.add(T("Read from the assignment:"));
+                for (auto& l : draftLines) lines.add("  " + l);
+                form->help(lines);
+            }
+        }
+        if (!(single && P->quick)) {
         form->section(T(h.getStudio() ? "Delivery spec" : "Exercise"));
         {
             // the folder: one of the existing ones or a new name (the list and the menus group by it)
@@ -631,13 +690,15 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             form->row(T("Folder"), fb, 240, T("groups the presets in the lists"));
         }
         form->row(T("Name"), textField(*form, T(u(P->name)), [this, P](const juce::String& t) { P->name = s8(t); savePresets(work); h.lib->setPresets(work, current); list.repaint(); if (h.presetsChanged) h.presetsChanged(); }), 320);
+        }
         // what this preset evaluates: a parameter that is not active is not shown, sets no markers and costs no points
         form->section(T("Active parameters"));
         {
             static const std::vector<std::pair<const char*, std::vector<const char*>>> params = {
                 { N("Sample rate"), { "rate" } }, { N("Bit depth"), { "bits" } }, { N("Channels"), { "channels" } }, { N("Length"), { "length" } },
                 { N("Integrated loudness"), { "lufs" } }, { N("Loudness range"), { "lra" } }, { N("Max short-term"), { "stmax" } }, { N("True peak"), { "tp" } },
-                { N("Clipping"), { "clip" } }, { N("Dropouts"), { "gaps" } }, { N("Stereo (mono as stereo)"), { "stereo" } }, { N("Correlation"), { "phase" } },
+                { N("Clipping"), { "clip" } }, { N("Dropouts"), { "gaps" } }, { N("Stereo (mono as stereo)"), { "stereo" } }, { N("Stereo format (interleaved / multi-mono)"), { "stfmt" } }, { N("Correlation"), { "phase" } },
+                { N("Copies (alike submissions)"), { "dup" } }, { N("Picture and REAPER session handed in"), { "picture", "session" } },
                 { N("5.1: order, LFE, centre, surrounds, front, downmix"), { "layout", "lfe", "center", "surrounds", "front", "downmix" } },
                 { N("Encoded streams (Dolby E, data)"), { "data" } } };
             // one checkbox per parameter, in columns: ticked = active (measured, shown, marked, graded)
@@ -670,7 +731,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             auto* all = form->own(new ButtonRow());
             all->add(T("All active"), T("Tick every parameter"), [this, P, ch] { P->disabledChecks.clear(); ch(); laterRebuild(); });
             all->add(T("None active"), T("Untick every parameter"), [this, P, ch] {
-                P->disabledChecks = { "rate", "bits", "channels", "length", "lufs", "lra", "stmax", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data" };
+                P->disabledChecks = { "rate", "bits", "channels", "length", "lufs", "lra", "stmax", "tp", "clip", "gaps", "stereo", "stfmt", "phase", "sync", "syncpop", "session", "layout", "lfe", "center", "surrounds", "front", "downmix", "data" };
                 ch(); laterRebuild(); });
             form->row("", all, 400);
             // extra analyses: off unless switched on (they take longer; hints only, no points off)
@@ -705,6 +766,9 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
                                       [P, ch](int i) { P->channels = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 2 : 6; ch(); }), 160);
         form->row(T("5.1 order (interleaved)"), choice(*form, { T("ITU-R BS.775 / SMPTE: L R C LFE Ls Rs"), T("Film / Pro Tools: L C R Ls Rs LFE") }, P->surroundOrder == 2 ? 1 : 0,
                                                      [P, ch](int i) { P->surroundOrder = i == 0 ? 1 : 2; ch(); }), 300, T("detected and warned"));
+        form->row(T("Stereo format"), choice(*form, { T("any"), T("interleaved (one file)"), T("multi-mono (L and R files)") }, P->stereoFormat, [P, ch](int i) { P->stereoFormat = i; ch(); }), 240);
+        form->row(T("Handed in"), choice(*form, { T("Audio only"), T("Audio with picture"), T("Audio, REAPER session and picture") }, P->material, [P, ch](int i) { P->material = i; ch(); }), 300,
+                  T("a missing session is flagged"));
         form->row(T("Length (seconds)"), numberField(*form, P->expectedLengthSec, [P, ch](double v) { P->expectedLengthSec = std::max(0.0, v); ch(); }), 110, T("0 = not checked; WAV to the sample"));
         form->section(T("Loudness"));
         form->row(T("Target (LUFS)"), numberField(*form, P->targetLufs, [P, ch](double v) { P->targetLufs = v; ch(); }), 110, T("EBU R128 -23, ATSC -24, web -14"));
@@ -715,7 +779,14 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->row(T("Mono as stereo"), toggle(*form, T("Flag it"), P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
         form->row(T("Dropouts (digital silence)"), toggle(*form, T("Flag them"), P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
         form->row(T("Hint markers"), toggle(*form, T("Set them"), P->hintMarkers, [P, ch](bool b) { P->hintMarkers = b; ch(); }), 110,
-                  T("loudest moment, loud / quiet passages, silence at start / end, jumps"));
+                  T("loudest moment, highest true peak, silence at start / end"));
+        form->row(T("Loudness markers"), toggle(*form, T("Set them"), P->loudnessHints, [P, ch](bool b) { P->loudnessHints = b; ch(); }), 110,
+                  T("loud / quiet passages, loudness jumps and drops: for mixing exercises"));
+        form->section(T("Copies and sync"));
+        form->row(T("Report copies from (%)"), numberField(*form, P->dupPercent, [P, ch](double v) { P->dupPercent = juce::jlimit(80.0, 100.0, v); ch(); }), 110, T("80-100; 100 = only identical audio"));
+        form->row(T("Sync to the picture"), toggle(*form, T("Check it"), P->syncCheck, [P, ch](bool b) { P->syncCheck = b; ch(); }), 140,
+                  T("reference or guide track, 2-pop and flash, transient hints"));
+        form->row(T("Sync: pass within (frames)"), numberField(*form, P->syncTolFrames, [P, ch](double v) { P->syncTolFrames = juce::jlimit(0.5, 10.0, v); ch(); }), 110, T("warn up to twice that; beyond: fail"));
         form->section(T("M&E (music & effects)"));
         form->row(T("Dialogue search"), toggle(*form, T("Search for voices"), P->meCheck, [P, ch](bool b) { P->meCheck = b; ch(); }), 160,
                   T("Silero VAD, Demucs, Whisper"));
@@ -815,7 +886,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             name->onTextChange = [G, i, name, ch] { G->criteria[i].name = s8(name->getText()); ch(); };
             pts->onTextChange = [G, i, pts, ch] { G->criteria[i].maxPoints = std::max(0.0, pts->getText().replaceCharacter(',', '.').getDoubleValue()); ch(); };
             checks->onClick = [G, i, checks, ch] {
-                if (checks->getToggleState()) G->criteria[i].checks = { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "phase", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" };
+                if (checks->getToggleState()) G->criteria[i].checks = { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "stfmt", "phase", "sync", "syncpop", "session", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" };
                 else G->criteria[i].checks.clear();
                 ch(); };
             rm->onClick = [this, G, i] { G->criteria.erase(G->criteria.begin() + (long)i); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };
@@ -835,6 +906,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
     ~PresetsPage() override { vp.setViewedComponent(nullptr, false); formOwner.reset(); }
     void resized() override {
         auto r = getLocalBounds().reduced(12);
+        if (single) { vp.setBounds(r); if (form) form->setSize(vp.getWidth() - 10, std::max(vp.getHeight(), form->heightFor())); return; }
         auto left = r.removeFromLeft(230);
         auto btns = left.removeFromBottom(32);
         left.removeFromBottom(8);
@@ -847,6 +919,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         if (form) form->setSize(vp.getWidth() - 10, std::max(vp.getHeight(), form->heightFor()));
     }
     void paint(juce::Graphics& g) override {
+        if (single) return;
         auto r = getLocalBounds().reduced(12);
         g.setColour(pal().ln);
         g.drawRect(r.removeFromLeft(230).withTrimmedBottom(40).expanded(1), 1);
@@ -917,6 +990,24 @@ SettingsWindow::SettingsWindow(SettingsHost host, int pg) : juce::DocumentWindow
     centreWithSize(1180, 760);
     c->show(pg);
 }
+
+// the criteria of one preset in a window of its own (the Start page opens it for the quick selection)
+struct CriteriaContent : juce::Component {
+    SettingsHost host;
+    PresetsPage page;
+    CriteriaContent(SettingsHost h, int index) : host(std::move(h)), page(host, index) { addAndMakeVisible(page); }
+    void resized() override { page.setBounds(getLocalBounds()); }
+    void paint(juce::Graphics& g) override { g.fillAll(pal().pn); }
+};
+
+CriteriaWindow::CriteriaWindow(SettingsHost host, int presetIndex) : juce::DocumentWindow(T("Assessment criteria"), pal().pn, closeButton) {
+    setUsingNativeTitleBar(true);
+    setContentOwned(new CriteriaContent(std::move(host), presetIndex), true);
+    setResizable(true, false);
+    setResizeLimits(760, 520, 1600, 1800);
+    centreWithSize(900, 780);
+}
+void CriteriaWindow::reload() { if (auto* c = dynamic_cast<CriteriaContent*>(getContentComponent())) c->page.reload(); }
 
 void SettingsWindow::rebuild() {
     setName(T("MARK Settings"));

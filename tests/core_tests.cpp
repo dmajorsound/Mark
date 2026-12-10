@@ -8,6 +8,8 @@
 #include "../src/core/Preset.h"
 #include "../src/core/Rename.h"
 #include "../src/core/Fingerprint.h"
+#include "../src/core/Sync.h"
+#include "../src/core/Assignment.h"
 #include <random>
 #include <cmath>
 #include <cstdio>
@@ -423,6 +425,7 @@ int main() {
         add(1.0, -200);
         Report r = analyze(a);
         Preset p = Preset::builtIn()[0];
+        p.loudnessHints = true;   // the loudness markers are an option (mixing exercises)
         int id = 1;
         auto ms = autoMarkers(r, p, id);
         bool head = false, tail = false, jump = false, loud = false;
@@ -508,6 +511,31 @@ int main() {
         check(jump && near(jt, (double)at / fs, 0.6) && near(std::fabs(jv), 130.0, 35.0), "music: a beat cut 130 ms off the grid is found");
         bool cleanJump = false; for (auto& h : m.hits) if (h.kind == MusicHit::Kind::BeatJump) cleanJump = true;
         check(!cleanJump, "music: no beat jump in uncut drums");
+        // one whole beat taken out: still on the beat, but the bar is a beat short (the downbeat moves)
+        {
+            Audio bar = drums(fs, 48, 120.0, 11);
+            const size_t b0 = (size_t)(24.0 * 0.5 * fs) - (size_t)(0.1 * fs);
+            for (auto& c : bar.ch) c.erase(c.begin() + (long)b0, c.begin() + (long)(b0 + (size_t)(0.5 * fs)));
+            const MusicResult mb = analyzeMusic(bar);
+            int offBeat = 0, barJump = 0; double bt = 0, bv = 0;
+            for (auto& h : mb.hits) { if (h.kind == MusicHit::Kind::BeatJump) ++offBeat; if (h.kind == MusicHit::Kind::BarJump) { ++barJump; bt = h.time; bv = h.value; } }
+            std::printf("music: one beat removed at %.2f s -> %d bar hint(s) at %.2f s (%+.0f beats), %d off-beat hints, bar of %d\n", (double)b0 / fs, barJump, bt, bv, offBeat, mb.beatsPerBar);
+            check(mb.beatsPerBar == 4 && barJump == 1 && offBeat == 0 && near(bt, (double)b0 / fs, 1.5) && near(std::fabs(bv), 1.0, 0.1), "music: a cut on the beat that shortens the bar by one beat is found");
+            // half a beat taken out: the cut lands on the off-beat
+            Audio half = drums(fs, 48, 120.0, 12);
+            for (auto& c : half.ch) c.erase(c.begin() + (long)b0, c.begin() + (long)(b0 + (size_t)(0.25 * fs)));
+            const MusicResult mh = analyzeMusic(half);
+            double hs = 0, ht = 0; for (auto& h : mh.hits) if (h.kind == MusicHit::Kind::BeatJump) { hs = h.share; ht = h.time; }
+            std::printf("music: half a beat removed -> %.0f %% of a beat at %.2f s\n", hs * 100.0, ht);
+            check(near(std::fabs(hs), 0.5, 0.06) && near(ht, (double)b0 / fs, 0.4), "music: a cut on the off-beat (half a beat) is found, with its share of the beat");
+            // the place of the 130 ms cut and its accuracy
+            double ct = 0, cs = 0, acc = 0; for (auto& h : mc.hits) if (h.kind == MusicHit::Kind::BeatJump) { ct = h.time; cs = h.share; acc = h.accuracyMs; }
+            check(near(ct, (double)at / fs, 0.3) && near(std::fabs(cs), 0.26, 0.03) && acc > 5 && acc < 20, "music: the cut's place within 0.3 s, 26 % of a beat, accuracy about 12 ms");
+            // a loop of 30 beats: on the beat, not whole bars
+            const MusicResult m30 = analyzeMusic(drums(fs, 30, 120.0, 13));
+            bool bars = false; for (auto& h : m30.hits) if (h.kind == MusicHit::Kind::LoopBars) bars = near(h.value, 30.0, 0.1);
+            check(bars, "music: a loop of 30 beats is not whole bars");
+        }
         // a click at the seam (the loop ends on a hard step)
         Audio click = loop;
         for (auto& c : click.ch) { c[c.size() - 1] = 0.6f; c[c.size() - 2] = 0.6f; }
@@ -559,6 +587,109 @@ int main() {
         check(parseSenseVerdict("I think it's fine", why) == SenseHit::Verdict::Unclear, "sense: anything else is unclear");
     }
 
+
+    // ---- sync: offset against a reference, 2-pop and flash, picture events against transients ----
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<float> U(-1.0f, 1.0f);
+        auto bursts = [&](double seconds, const std::vector<double>& at, float amp) {
+            Audio a; a.sampleRate = fs; a.ch.assign(2, std::vector<float>((size_t)(fs * seconds), 0.0f));
+            for (double t : at) for (size_t i = 0; i < (size_t)(fs * 0.05); ++i) { const size_t k = (size_t)(t * fs) + i; if (k < a.ch[0].size()) { const float v = amp * U(rng) * std::exp(-(float)i / 600.0f); a.ch[0][k] += v; a.ch[1][k] += v; } }
+            for (auto& c : a.ch) for (auto& x : c) x += 0.0005f * U(rng);
+            return a;
+        };
+        std::vector<double> guide, own;
+        std::uniform_real_distribution<double> T(1.0, 19.0);
+        for (int i = 0; i < 30; ++i) guide.push_back(T(rng));
+        for (int i = 0; i < 20; ++i) own.push_back(T(rng));
+        const Audio ref = bursts(20.0, guide, 0.5f);
+        // the submission: the guide 80 ms (2 frames at 25 fps) late, plus its own sounds
+        std::vector<double> late; for (double t : guide) late.push_back(t + 0.080);
+        Audio sub = bursts(20.0, late, 0.5f);
+        { const Audio extra = bursts(20.0, own, 0.4f); for (size_t c = 0; c < 2; ++c) for (size_t i = 0; i < sub.ch[c].size(); ++i) sub.ch[c][i] += extra.ch[c][i]; }
+        const SyncOffset o = audioOffset(ref, sub);
+        std::snprintf(buf, sizeof buf, "sync: submission 80 ms late against the guide -> %.1f ms (confidence %.2f)", o.seconds * 1000.0, o.confidence);
+        check(o.found && near(o.seconds, 0.080, 0.004), buf);
+        const SyncOffset same = audioOffset(ref, ref);
+        check(same.found && near(same.seconds, 0.0, 0.002), "sync: the reference against itself -> 0 ms");
+        const SyncOffset other = audioOffset(ref, bursts(20.0, own, 0.5f));
+        std::snprintf(buf, sizeof buf, "sync: unrelated audio -> no offset claimed (confidence %.2f)", other.confidence);
+        check(!other.found, buf);
+
+        // 2-pop: 1 kHz for one frame (40 ms) at 2.0 s, programme from 4 s
+        Audio pop = bursts(10.0, { 4.0, 5.5, 7.0 }, 0.5f);
+        for (size_t i = 0; i < (size_t)(fs * 0.040); ++i) { const float v = 0.1f * (float)std::sin(2.0 * 3.14159265358979 * 1000.0 * (double)i / fs); pop.ch[0][(size_t)(2.0 * fs) + i] += v; pop.ch[1][(size_t)(2.0 * fs) + i] += v; }
+        const double pt = findPop(pop);
+        std::snprintf(buf, sizeof buf, "sync: 2-pop at 2.000 s -> %.3f s", pt);
+        check(near(pt, 2.0, 0.003), buf);
+        check(findPop(bursts(10.0, { 4.0, 5.5 }, 0.5f)) < 0, "sync: no pop in noise bursts");
+        check(findPop(sine(fs, 5.0, -20.0)) < 0, "sync: a held 1 kHz tone is not a pop");
+
+        // the picture: black, a flash frame at frame 50 (2.0 s), cuts at 4.0, 5.5 and 7.0 s
+        PictureTrack pic; pic.fps = 25.0;
+        float level = 20.0f;
+        for (int f = 0; f < 250; ++f) {
+            float l = level;
+            if (f == 50) l = 235.0f;
+            if (f == 100 || f == 138 || f == 175) { level += 40.0f; l = level; }
+            pic.diff.push_back(pic.luma.empty() ? 0.0f : std::fabs(l - pic.luma.back()) + 0.5f);
+            pic.luma.push_back(l);
+        }
+        check(near(findFlash(pic), 2.0, 1e-6), "sync: flash frame at 2.0 s");
+        const auto ev = pictureEvents(pic);
+        check(ev.size() == 4 && near(ev[1], 4.0, 1e-6), "sync: picture events at the flash and the three cuts");
+        const SyncResult in = analyzeSync(pop, &pic, 0.0, nullptr);
+        std::snprintf(buf, sizeof buf, "sync: pop and flash together, cuts on the transients -> %d pairs, %d in sync, %d hints", in.pairs, in.inSync, (int)in.hints.size());
+        check(in.hasPicture && near(in.popTime, in.flashTime, 0.005) && in.pairs >= 3 && in.inSync == in.pairs && in.hints.empty(), buf);
+        // the same sound three frames late against the picture
+        const SyncResult off = analyzeSync(pop, &pic, -0.120, nullptr);
+        std::snprintf(buf, sizeof buf, "sync: sound 3 frames late -> pop - flash %.0f ms, %d hints, common offset %.0f frames", (off.popTime - off.flashTime) * 1000.0, (int)off.hints.size(), off.commonFrames);
+        check(near(off.popTime - off.flashTime, 0.120, 0.005) && off.hints.size() >= 3 && near(off.hints[0].frames, 3.0, 0.3), buf);
+    }
+    // ---- the assignment text: delivery rules and criteria ----
+    {
+        const AssignmentDraft d = parseAssignment(
+            "Abgabe Uebung 3: Vertonung der Szene (Video in Moodle)\n"
+            "Format: WAV, 48 kHz, 24 Bit, Stereo interleaved\n"
+            "Lautheit: \xe2\x88\x92" "23 LUFS, True Peak max. -1 dBTP\n"
+            "L\xc3\xa4nge: 1:30 min\n"
+            "Bewertung:\n"
+            "\xe2\x80\xa2 Technik und Abgabeformat: 4 Punkte\n"
+            "- Sounddesign (8 Punkte)\n"
+            "3. Mischung 6 P.\n"
+            "2 Punkte f\xc3\xbcr Kreativit\xc3\xa4t\n"
+            "Gesamt: 20 Punkte\n");
+        check(near(d.sampleRate, 48000, 1) && d.bits == 24 && d.channels == 2 && d.stereoFormat == 1, "assignment: 48 kHz, 24 bit, stereo interleaved");
+        check(d.hasLufs && near(d.lufs, -23, 1e-9) && d.hasTruePeak && near(d.truePeak, -1, 1e-9), "assignment: -23 LUFS (typographic minus), -1 dBTP");
+        check(near(d.lengthSec, 90, 1e-9) && d.material == 1, "assignment: length 1:30 min = 90 s, audio with picture");
+        std::snprintf(buf, sizeof buf, "assignment: four criteria and the total 20 (%d criteria, total %.0f)", (int)d.criteria.size(), d.totalPoints);
+        check(d.criteria.size() == 4 && near(d.totalPoints, 20, 1e-9) && d.criteria[1].name == "Sounddesign" && near(d.criteria[1].maxPoints, 8, 1e-9)
+              && near(d.criteria[2].maxPoints, 6, 1e-9) && d.criteria[3].name == "Kreativit\xc3\xa4t" && !d.criteria[0].checks.empty() && d.criteria[1].checks.empty(), buf);
+        Preset p; p.disabledChecks = { "lufs", "tp" };
+        applyAssignment(d, p);
+        check(near(p.grading.pointsMax, 20, 1e-9) && near(p.grading.passPoints, 11, 1e-9) && p.grading.criteria.size() == 4 && !p.isDisabled("lufs") && near(p.expectedLengthSec, 90, 1e-9) && p.stereoFormat == 1,
+              "assignment: applied to the preset (20 points, passed from 11, loudness on)");
+        const AssignmentDraft e = parseAssignment("Deliver a 5.1 M&E mix at 48kHz/24-bit, -27 LKFS, true peak -2 dBTP, max. 60 seconds, with the REAPER session.\nMix: 60 %\nSound design: 40 %\n");
+        check(e.channels == 6 && e.me && near(e.lufs, -27, 1e-9) && near(e.truePeak, -2, 1e-9) && e.material == 2 && e.lengthSec < 0 && e.criteria.size() == 2 && near(e.criteria[0].maxPoints, 60, 1e-9),
+              "assignment (English): 5.1 M&E, -27 LKFS, -2 dBTP, session, a length range is not checked, percent criteria");
+        check(parseAssignment("Bitte bis Freitag abgeben. Viel Erfolg!").empty(), "assignment: nothing to read -> empty draft");
+        // stereo format check
+        Report r; r.sampleRate = 48000; r.channels = 2; r.bitsPerSample = 24;
+        Preset q; q.stereoFormat = 2;
+        bool warn = false; for (auto& c : evaluate(r, q)) if (c.id == "stfmt") warn = c.status == Status::Warn;
+        check(warn, "stereo format: an interleaved file where multi-mono is wanted -> WARN");
+    }
+    // ---- Moodle names: "Lena Huber" or "Huber Lena"? The students' file names tell ----
+    {
+        check(nameOrderVote("Aberger Katharina", "Aberger_MusicEdit_B") == 1 && nameOrderVote("Katharina Aberger", "Aberger_Katharina_Ex3") == -1
+              && nameOrderVote("Lena Huber", "final_mix_v2") == 0, "names: the file's first word says which word of the Moodle name is the last name");
+        std::string f, l;
+        splitName("Aberger Katharina", f, l, true);
+        check(f == "Katharina" && l == "Aberger", "names: 'Aberger Katharina' with the last name first -> Katharina / Aberger");
+        splitName("Anna Maria Huber", f, l);
+        check(f == "Anna Maria" && l == "Huber", "names: 'Anna Maria Huber' -> Anna Maria / Huber");
+    }
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);
     return failures ? 1 : 0;
 }

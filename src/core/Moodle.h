@@ -18,7 +18,12 @@ struct MoodleName {
 MoodleName parseMoodlePath(const std::vector<std::string>& pathParts);
 
 // "Lena Huber" -> last "Huber", first "Lena"; "Anna Maria Müller-Lang" -> "Müller-Lang", "Anna Maria"
-void splitName(const std::string& fullName, std::string& first, std::string& last);
+// lastNameFirst: the school's Moodle writes "Huber Lena" (see nameOrderVote): the first word is the last name
+void splitName(const std::string& fullName, std::string& first, std::string& last, bool lastNameFirst = false);
+// Which way round does Moodle write the names? Students name their files "Lastname_Firstname_Exercise": a file that
+// starts with the first word of the Moodle name says "last name first" (+1), one that starts with its last word says
+// "first name first" (-1); 0 when the file name tells nothing.
+int nameOrderVote(const std::string& fullName, const std::string& fileName);
 
 std::vector<std::vector<std::string>> parseCsv(const std::string& text);
 std::string writeCsv(const std::vector<std::vector<std::string>>& rows);   // every field quoted, like Moodle

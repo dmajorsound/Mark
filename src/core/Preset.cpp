@@ -61,13 +61,15 @@ static std::string channelText(int n) {
 bool Preset::isDisabled(const std::string& id) const {
     if (id == "music") return !musicCheck;   // the extra analyses are off unless switched on
     if (id == "sense") return !senseCheck;
+    if (id == "sync" || id == "syncpop" || id == "synchint") return !syncCheck;
     return std::find(disabledChecks.begin(), disabledChecks.end(), id) != disabledChecks.end();
 }
 
 std::vector<Check> evaluate(const Report& r, const Preset& p) {
     std::vector<Check> out;
     auto add = [&](const char* id, const char* label, std::string value, Status s, std::string hint) {
-        out.push_back({ id, tr(label), std::move(value), std::move(hint), s });   // the label in MARK's language
+        Check c; c.id = id; c.label = tr(label); c.value = std::move(value); c.hint = std::move(hint); c.status = s;
+        out.push_back(std::move(c));   // the label in MARK's language
     };
 
     // ---- file ----
@@ -220,6 +222,13 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
             else if (r.splitLengthMismatch) add("layout", "Stereo files", tr("2 mono files, lengths differ"), Status::Fail, tr("Both files must have the same length and sample rate."));
             else add("layout", "Stereo files", tr("2 mono files (split)"), Status::Pass, "");
         }
+        // one interleaved file or multi-mono (a file per channel)? Judged only when the preset names one
+        if (r.channels == 2) {
+            const bool split = r.layout == Audio::Layout::SplitMono;
+            const bool wrong = (p.stereoFormat == 1 && split) || (p.stereoFormat == 2 && !split);
+            add("stfmt", "Stereo format", split ? tr("multi-mono (2 files)") : tr("interleaved (1 file)"), wrong ? Status::Warn : (p.stereoFormat == 0 ? Status::Info : Status::Pass),
+                wrong ? (p.stereoFormat == 1 ? tr("Wanted: one interleaved stereo file.") : tr("Wanted: multi-mono, one file per channel (L, R).")) : std::string());
+        }
         if (r.channels == 2 && !r.splitMissing.empty()) {}   // the missing file is reported above
         else if (r.silentChannel >= 0)
             add("stereo", "Stereo", (r.silentChannel == 0 ? std::string(tr("left silent")) : (r.silentChannel == 1 ? std::string(tr("right silent")) : trf("channel {1} silent", r.silentChannel + 1))), Status::Fail, tr("One channel is empty."));
@@ -264,7 +273,7 @@ std::vector<Check> evaluate(const Report& r, const Preset& p) {
     if (p.musicCheck && r.music.done) {
         const auto& m = r.music;
         int jumps = 0, loop = 0;
-        for (const auto& h : m.hits) (h.kind == MusicHit::Kind::BeatJump ? jumps : loop)++;
+        for (const auto& h : m.hits) (h.kind == MusicHit::Kind::BeatJump || h.kind == MusicHit::Kind::BarJump ? jumps : loop)++;
         if (!m.rhythmic && jumps == 0)
             add("music", "Music cut", tr("no steady beat"), Status::Info, tr("No passage with a steady beat long enough to check the cuts."));
         else {

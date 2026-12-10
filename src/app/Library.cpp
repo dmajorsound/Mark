@@ -12,7 +12,9 @@
 
 namespace mark {
 
-static juce::StringArray extensions() { return { "wav", "wave", "bwf", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg" }; }
+static juce::StringArray videoExtensions() { return { "mp4", "mov", "m4v", "mkv", "mxf", "avi" }; }
+static juce::StringArray extensions() { juce::StringArray e { "wav", "wave", "bwf", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg" }; e.addArray(videoExtensions()); return e; }
+bool Library::isVideo(const juce::File& f) { return videoExtensions().contains(f.getFileExtension().trimCharactersAtStart(".").toLowerCase()); }
 
 bool Library::canOpen(const juce::File& f) {
     return f.existsAsFile() && extensions().contains(f.getFileExtension().trimCharactersAtStart(".").toLowerCase());
@@ -209,6 +211,13 @@ Library::~Library() {
 
 // ---------------------------------------------------------------------------------------------------------------------
 bool Library::decode(const juce::File& f, Audio& out, juce::String& format, juce::String& error) {
+    if (isVideo(f)) {   // a video as the submission: its audio track (the picture plays along, see the analysis job)
+        std::string err;
+        if (!decodeAudioTrack(f.getFullPathName().toStdString(), out, err)) { error = juce::String(err); return false; }
+        format = f.getFileExtension().trimCharactersAtStart(".").toUpperCase() + ", " + juce::String(out.sampleRate / 1000.0, 1) + " kHz"   // i18n: no
+                 + (out.bitsPerSample > 0 ? " " + juce::String(out.bitsPerSample) + " bit" : juce::String());   // i18n: no
+        return true;
+    }
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(f));
@@ -394,8 +403,15 @@ struct Library::Job final : juce::ThreadPoolJob {
                         if (o.get() != it && o->state == Item::State::Ready && !o->fingerprint.empty()) {
                             const juce::String a = it->file.getFullPathName(), b = o->file.getFullPathName();
                             auto f = l->dupCache.find(a < b ? a + "|" + b : b + "|" + a);
-                            if (f != l->dupCache.end() && f->second.similarity >= kDuplicateSimilarity) { l->apply(*o); l->computeResult(*o); }
+                            if (f != l->dupCache.end() && f->second.similarity >= l->dupLimit()) { l->apply(*o); l->computeResult(*o); }
                         }
+                    // a video as the submission brings its own picture
+                    if (isVideo(it->file) && !l->sharedReel && (!it->reel || it->reel->clips.empty())) {
+                        it->reel = std::make_shared<Reel>();
+                        addClip(*it->reel, it->file, it->tcStart, it->report.durationSec);
+                        for (auto& c : it->reel->clips) { c.at = 0.0; c.byTimecode = false; }
+                    }
+                    l->startSync(*it);
                     l->startSpeech(*it);
                     l->startSense(*it);
                 }
@@ -587,6 +603,7 @@ void Library::add(const juce::Array<juce::File>& dropped) {
         if (sel < 0) sel = (int)items.size() - 1;
         pool.addJob(new Job(*this, ref, true, sel == (int)items.size() - 1), true);
     }
+    decideNameOrder();
     // by last name, then first name, then file name (without Moodle: by file name)
     Item* cur = current();
     std::stable_sort(items.begin(), items.end(), [](const std::unique_ptr<Item>& a, const std::unique_ptr<Item>& b) {
@@ -1202,6 +1219,7 @@ static void rppFindings(const Item& it, std::vector<Check>& checks, std::vector<
 // almost the same audio as another submission of the list: a note (Info) for Bernd, never on the student's sheet
 void Library::duplicateFindings(Item& it, std::vector<Check>& checks, std::vector<Marker>& markers) {
     if (studioMode || it.fingerprint.empty()) return;   // studio: versions of one master are meant to be alike
+    if (preset >= 0 && presetList[(size_t)preset].isDisabled("dup")) return;
     juce::StringArray alike;
     double best = 0;
     for (auto& o : items) {
@@ -1210,14 +1228,14 @@ void Library::duplicateFindings(Item& it, std::vector<Check>& checks, std::vecto
         const juce::String key = a < b ? a + "|" + b : b + "|" + a;
         auto f = dupCache.find(key);
         if (f == dupCache.end()) f = dupCache.emplace(key, a < b ? compareFingerprints(it.fingerprint, o->fingerprint) : compareFingerprints(o->fingerprint, it.fingerprint)).first;
-        if (f->second.similarity < kDuplicateSimilarity) continue;
+        if (f->second.similarity < dupLimit()) continue;
         alike.add(o->displayName() + " (" + juce::String(juce::roundToInt(f->second.similarity * 100.0)) + " %)");
         best = std::max(best, f->second.similarity);
     }
     if (alike.isEmpty()) return;
     Check c;
     c.id = "dup"; c.status = Status::Info;
-    c.label = N("Almost the same audio as");
+    c.label = best >= 0.995 ? N("The same audio as") : N("Almost the same audio as");
     c.value = alike.joinIntoString(", ").toStdString();
     c.hint = N("Listen to both: a copy, or the same material by chance (e.g. the same atmo)? MARK only reports it.");
     checks.push_back(c);
@@ -1228,11 +1246,208 @@ void Library::duplicateFindings(Item& it, std::vector<Check>& checks, std::vecto
     markers.push_back(m);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// sync against the picture
+double Library::dupLimit() const {
+    return preset >= 0 ? juce::jlimit(0.80, 1.0, presetList[(size_t)preset].dupPercent / 100.0) : kDuplicateSimilarity;
+}
+
+// the picture of a file: the shared reel (exercise video) or its own; the longest readable clip of it
+static const ReelClip* syncClip(const std::shared_ptr<Reel>& r) {
+    const ReelClip* best = nullptr;
+    if (r) for (auto& c : r->clips) if (c.error.isEmpty() && c.info.duration > 0 && (best == nullptr || c.info.duration > best->info.duration)) best = &c;
+    return best;
+}
+
+void Library::setExerciseVideo(const juce::File& f) {
+    if (f == juce::File()) sharedReel.reset();
+    else {
+        sharedReel = std::make_shared<Reel>();
+        addClip(*sharedReel, f, 0.0, 0.0);
+        for (auto& c : sharedReel->clips) { c.at = 0.0; c.byTimecode = false; }   // the picture starts with the files
+    }
+    startSyncAll();
+    if (onChange) onChange();
+}
+juce::File Library::exerciseVideo() const { const ReelClip* c = syncClip(sharedReel); return c ? c->file : juce::File(); }
+
+struct Library::SyncJob final : juce::ThreadPoolJob {
+    SyncJob(Library& l, Item& i, juce::File video, double at, juce::File ref, bool refIsGuide, juce::String k)
+        : juce::ThreadPoolJob("MARK sync check")   /* i18n: no */, lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), programme(i.dolbyProgramme),
+          videoFile(std::move(video)), pictureAt(at), refFile(std::move(ref)), guide(refIsGuide), key(std::move(k)) {}
+    JobStatus runJob() override {
+        auto flag = alive; Library* l = lib; Item* it = item;
+        std::atomic<bool> stop { false };
+        std::thread watch([&] { while (!stop) { if (shouldExit() || !*flag) { stop = true; break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
+        SyncResult res; juce::String note;
+        Audio audio; juce::String format, error;
+        if (!decodeItem(file, parts, programme, audio, format, error)) note = N("The file could not be read again for the sync check.");
+        else {
+            // the picture as brightness and change per frame: read once per video
+            std::shared_ptr<const PictureTrack> pic;
+            if (videoFile != juce::File()) {
+                { std::lock_guard<std::mutex> g(l->syncMutex); auto f = l->pictureTracks.find(videoFile.getFullPathName()); if (f != l->pictureTracks.end()) pic = f->second; }
+                if (!pic) {
+                    auto p = std::make_shared<PictureTrack>(); std::string err;
+                    if (readPictureTrack(videoFile.getFullPathName().toStdString(), *p, err, &stop)) { pic = p; std::lock_guard<std::mutex> g(l->syncMutex); l->pictureTracks[videoFile.getFullPathName()] = pic; }
+                    else if (!stop) note = juce::String(err);
+                }
+            }
+            // the reference: the preset's reference mix, else the guide track of the exercise video (moved to where the picture sits)
+            std::shared_ptr<const Audio> ref;
+            if (refFile != juce::File() && !stop) {
+                { std::lock_guard<std::mutex> g(l->syncMutex); auto f = l->guideTracks.find(refFile.getFullPathName()); if (f != l->guideTracks.end()) ref = f->second; }
+                if (!ref) {
+                    auto a = std::make_shared<Audio>(); juce::String fm, er;
+                    if (decode(refFile, *a, fm, er)) { ref = a; std::lock_guard<std::mutex> g(l->syncMutex); l->guideTracks[refFile.getFullPathName()] = ref; }
+                }
+            }
+            Audio moved;
+            const Audio* refPtr = ref.get();
+            if (ref && guide && std::abs(pictureAt) > 1e-6) {
+                moved.sampleRate = ref->sampleRate;
+                const int64_t shift = (int64_t)std::llround(pictureAt * ref->sampleRate);
+                for (auto& c : ref->ch) {
+                    std::vector<float> v;
+                    if (shift > 0) { v.assign((size_t)shift, 0.0f); v.insert(v.end(), c.begin(), c.end()); }
+                    else if ((size_t)(-shift) < c.size()) v.assign(c.begin() + (long)(-shift), c.end());
+                    moved.ch.push_back(std::move(v));
+                }
+                refPtr = &moved;
+            }
+            if (!stop) res = analyzeSync(audio, pic.get(), pictureAt, refPtr);
+        }
+        stop = true; watch.join();
+        if (shouldExit()) return jobHasFinished;
+        juce::MessageManager::callAsync([=] {
+            if (!*flag) return;
+            it->syncRunning = false;
+            if (it->syncKey != key) { l->startSync(*it); return; }   // the picture moved meanwhile: once more
+            it->sync = res; it->syncNote = note;
+            if (it->state == Item::State::Ready) { l->apply(*it); l->computeResult(*it); }
+            if (l->onChange) l->onChange();
+        });
+        return jobHasFinished;
+    }
+    Library* lib; Item* item;
+    std::shared_ptr<std::atomic<bool>> alive;
+    juce::File file; juce::Array<juce::File> parts; int programme = 0;
+    juce::File videoFile; double pictureAt = 0.0; juce::File refFile; bool guide = false; juce::String key;
+};
+
+void Library::startSync(Item& it) {
+    if (it.removed || preset < 0 || !presetList[(size_t)preset].syncCheck || it.state != Item::State::Ready) return;
+    const auto reel = sharedReel ? sharedReel : it.reel;
+    const ReelClip* clip = syncClip(reel);
+    const double fps = clip && clip->info.frameRate > 0 ? clip->info.frameRate : 25.0;
+    const double at = clip ? clip->at + (double)reel->offsetFrames / fps : 0.0;
+    juce::File ref = referenceFile ? referenceFile() : juce::File();
+    if (ref == it.file) ref = juce::File();
+    bool guide = false;
+    // no reference mix: the guide track of the exercise video (not the submission's own video: that is the same sound)
+    if (!ref.existsAsFile() && clip != nullptr && clip->file != it.file) { ref = clip->file; guide = true; }
+    if (!ref.existsAsFile()) ref = juce::File();
+    const juce::String key = (clip ? clip->file.getFullPathName() : juce::String()) + "|" + juce::String(at, 4) + "|" + ref.getFullPathName();
+    if (key == it.syncKey && (it.sync.done || it.syncRunning)) return;
+    it.syncKey = key;
+    it.sync = SyncResult(); it.syncNote.clear();
+    if (clip == nullptr && ref == juce::File()) { apply(it); computeResult(it); return; }   // nothing to measure against: the finding says so
+    if (it.syncRunning) return;   // the running job starts the next one when it ends (the key changed)
+    it.syncRunning = true;
+    apply(it);
+    pool.addJob(new SyncJob(*this, it, clip ? clip->file : juce::File(), at, ref, guide, key), true);
+}
+
+void Library::startSyncAll() { for (auto& i : items) if (!i->removed) startSync(*i); }
+
+// what is handed in: the picture and the REAPER session the preset asks for
+void Library::materialFindings(Item& it, std::vector<Check>& checks) {
+    if (preset < 0) return;
+    const Preset& p = presetList[(size_t)preset];
+    if (p.material >= 1 && !p.isDisabled("picture")) {
+        const bool has = syncClip(sharedReel ? sharedReel : it.reel) != nullptr;
+        Check c; c.id = "picture"; c.label = T("Picture").toStdString();
+        c.value = (has ? (isVideo(it.file) ? T("the submission's video") : T("the exercise video")) : T("no picture yet")).toStdString();
+        c.status = Status::Info;   // a note for Bernd: the exercise video is his to add
+        if (!has) c.hint = T("Choose the exercise video on the Start page, or drop a video on the picture window (V).").toStdString();
+        checks.push_back(c);
+    }
+    if (p.material == 2 && !p.isDisabled("session")) {
+        Check c; c.id = "session"; c.label = T("REAPER session").toStdString();
+        const bool has = it.rpp != nullptr;
+        c.value = (has ? it.rppFile.getFileName() : T("not handed in")).toStdString();
+        c.status = has ? Status::Pass : Status::Warn;
+        if (!has) c.hint = T("The exercise asks for the REAPER session (.rpp) with the audio.").toStdString();
+        checks.push_back(c);
+    }
+}
+
+void Library::syncFindings(Item& it, std::vector<Check>& checks, std::vector<Marker>& markers) {
+    if (preset < 0) return;
+    const Preset& p = presetList[(size_t)preset];
+    if (!p.syncCheck) return;
+    auto add = [&](const char* id, const juce::String& label, const juce::String& value, Status s, const juce::String& hint) {
+        Check c; c.id = id; c.label = label.toStdString(); c.value = value.toStdString(); c.status = s; c.hint = hint.toStdString();
+        checks.push_back(c);
+    };
+    if (it.syncRunning) { add("sync", T("Sync"), T("checking ..."), Status::Info, {}); return; }
+    const SyncResult& r = it.sync;
+    if (!r.done) {
+        add("sync", T("Sync"), it.syncNote.isNotEmpty() ? T(it.syncNote) : T("nothing to measure against"), Status::Info,
+            T("Sync needs the exercise video (Start page, or the picture window V) or a reference mix (Shift A)."));
+        return;
+    }
+    const double fps = r.fps > 0 ? r.fps : 25.0, tol = p.syncTolFrames;
+    auto judge = [&](double frames) { const double a = std::abs(frames); return a <= tol + 0.05 ? Status::Pass : a <= 2.0 * tol + 0.05 ? Status::Warn : Status::Fail; };
+    auto framesText = [&](double sec) {
+        const double f = sec * fps;
+        if (std::abs(f) < 0.25) return T("in sync");
+        return TF(f > 0 ? "{1} frames late ({2} ms)" : "{1} frames early ({2} ms)", formatNumber(std::abs(f), 1), juce::String(juce::roundToInt(std::abs(sec) * 1000.0)));
+    };
+    // 1. against the reference
+    if (r.hasReference) {
+        if (r.offset.found) add("sync", T("Sync to the reference"), framesText(r.offset.seconds), judge(r.offset.seconds * fps),
+                                std::abs(r.offset.seconds * fps) <= tol + 0.05 ? juce::String() : T("The whole sound sits off the reference: move it in the session and export again."));
+        else add("sync", T("Sync to the reference"), T("not comparable"), Status::Info, T("The submission and the reference share too little sound to measure an offset."));
+    }
+    // 2. the sync mark
+    if (r.popTime >= 0 && r.flashTime >= 0) {
+        const double d = r.popTime - r.flashTime;
+        add("syncpop", T("Sync mark (2-pop)"), framesText(d), judge(d * fps), std::abs(d * fps) <= tol + 0.05 ? juce::String() : T("The 2-pop does not sit on the flash frame."));
+        if (std::abs(d * fps) > tol + 0.05) {
+            Marker m; m.id = it.nextMarkerId++; m.time = r.popTime; m.status = judge(d * fps); m.automatic = true; m.check = "syncpop"; m.value = d * fps;
+            m.text = TF("2-pop: {1}", framesText(d)).toStdString();
+            markers.push_back(m);
+        }
+    } else if (r.hasPicture && (r.popTime >= 0 || r.flashTime >= 0))
+        add("syncpop", T("Sync mark (2-pop)"), r.popTime >= 0 ? T("2-pop found, no flash frame in the picture") : T("flash frame found, no 2-pop in the sound"), Status::Info, {});
+    // 3. hints: picture events against transients (never a verdict)
+    if (r.hasPicture && r.pairs > 0) {
+        juce::String v = TF("{1} of {2} picture events have a transient within one frame", r.inSync, r.pairs);
+        if (std::abs(r.commonFrames) >= 1.0) v << " · "_u << TF(r.commonFrames > 0 ? "most come {1} frames late" : "most come {1} frames early", formatNumber(std::abs(r.commonFrames), 0));
+        add("synchint", T("Sync hints"), v, Status::Info, T("Hints only: a cut does not need a sound, and a sound does not need a cut. Look at the markers."));
+        for (const auto& h : r.hints) {
+            if (h.time < 0 || h.time > it.report.durationSec) continue;
+            Marker m; m.id = it.nextMarkerId++; m.time = h.time; m.status = Status::Info; m.automatic = true; m.check = "synchint"; m.value = h.frames;
+            m.text = TF(h.frames > 0 ? "Sync? The nearest transient comes {1} frames after this picture event" : "Sync? The nearest transient comes {1} frames before this picture event", formatNumber(std::abs(h.frames), 1)).toStdString();
+            markers.push_back(m);
+        }
+    }
+}
+
 void Library::apply(Item& it) {
     it.checks = evaluate(it.report, presetList[(size_t)preset]);
     std::vector<Marker> rppMarks;
     rppFindings(it, it.checks, rppMarks, it.nextMarkerId);
     duplicateFindings(it, it.checks, rppMarks);
+    materialFindings(it, it.checks);
+    syncFindings(it, it.checks, rppMarks);
+    // Bernd's own judgment of a finding wins over the machine's
+    for (auto& c : it.checks) {
+        auto f = it.checkByHand.find(c.id);
+        if (f == it.checkByHand.end()) continue;
+        c.machine = c.status; c.byHand = true; c.status = f->second;
+    }
     // the findings Bernd ignored go aside: they no longer count for the verdict, the points or the sheets
     it.ignoredList.clear();
     for (auto c = it.checks.begin(); c != it.checks.end();)
@@ -1247,6 +1462,10 @@ void Library::apply(Item& it) {
         for (const auto& o : oldAutos)
             if (o.check == m.check && std::abs(o.time - m.time) < 0.02) { m.id = o.id; m.ignored = o.ignored; m.edited = o.edited; if (o.edited) m.text = o.text; break; }   // MARK's own text: in the current language
     for (auto& m : autos) if (it.ignoredChecks.count(m.check)) m.ignored = true;   // an ignored finding's markers too
+    // the automatic markers Bernd deleted stay away
+    autos.erase(std::remove_if(autos.begin(), autos.end(), [&](const Marker& m) {
+        for (auto& d : it.deletedAutos) if (d.first == m.check && std::abs(d.second - m.time) < 0.02) return true;
+        return false; }), autos.end());
     keep.insert(keep.end(), autos.begin(), autos.end());
     std::stable_sort(keep.begin(), keep.end(), [](const Marker& a, const Marker& b) { return a.time < b.time; });
     it.markers = std::move(keep);
@@ -1259,6 +1478,8 @@ void Library::resetReview(Item& it, bool withMarkers) {
     it.qcChoice = -1;
     it.reviewed = false;
     it.ignoredChecks.clear();
+    it.checkByHand.clear();
+    if (withMarkers) it.deletedAutos.clear();   // the deleted automatic markers come back
     std::vector<Marker> keep;
     for (auto m : it.markers) {
         if (m.automatic) { m.ignored = false; m.edited = false; keep.push_back(m); }   // its text comes back with apply()
@@ -1268,6 +1489,13 @@ void Library::resetReview(Item& it, bool withMarkers) {
     it.markers = std::move(keep);
     if (it.state == Item::State::Ready) { apply(it); computeResult(it); }
     reviewChanged(it);
+}
+
+void Library::setCheckByHand(Item& it, const std::string& id, bool set, Status s) {
+    if (set) it.checkByHand[id] = s; else it.checkByHand.erase(id);
+    if (it.state == Item::State::Ready) { apply(it); computeResult(it); }
+    reviewChanged(it);
+    if (onChange) onChange();
 }
 
 void Library::setCheckIgnored(Item& it, const std::string& id, bool ignore) {
@@ -1283,6 +1511,7 @@ void Library::setPreset(int i) {
     preset = i;
     for (auto& it : items) if (it->state == Item::State::Ready) { apply(*it); computeResult(*it); }
     startSpeechSearch();
+    startSyncAll();
     if (onChange) onChange();
 }
 
@@ -1292,6 +1521,19 @@ static std::pair<juce::String, juce::String> lastFirst(const juce::String& name)
     const juce::String n = name.trim();
     if (n.containsChar(',')) return { n.upToFirstOccurrenceOf(",", false, false).trim(), n.fromFirstOccurrenceOf(",", false, false).trim() };
     return { n.upToFirstOccurrenceOf(" ", false, false).trim(), n.fromFirstOccurrenceOf(" ", false, false).trim() };
+}
+
+// Moodle writes the folder as "Lena Huber_..." or, at some schools, "Huber Lena_...". The students' own file names
+// ("Huber_Lena_Ex3.wav") tell which: the majority decides for the whole list, a file that says it clearly for itself wins.
+void Library::decideNameOrder() {
+    int votes = 0;
+    for (auto& it : items) if (it->moodle.ok) votes += nameOrderVote(it->moodle.fullName, it->file.getFileNameWithoutExtension().toStdString());
+    if (votes != 0) lastNameFirst = votes > 0;
+    for (auto& it : items) {
+        if (!it->moodle.ok) continue;
+        const int own = nameOrderVote(it->moodle.fullName, it->file.getFileNameWithoutExtension().toStdString());
+        splitName(it->moodle.fullName, it->firstName, it->lastName, own != 0 ? own > 0 : lastNameFirst);
+    }
 }
 
 void Library::setSortMode(int mode) {
@@ -1306,10 +1548,12 @@ void Library::sortItems() {
     std::stable_sort(items.begin(), items.end(), [this](const std::unique_ptr<Item>& a, const std::unique_ptr<Item>& b) {
         if (sortBy == 0) return a->order < b->order;
         // 1 / 2: last name A-Z / Z-A, 3 / 4: first name A-Z / Z-A (the other name decides a tie)
-        const auto na = lastFirst(a->displayName()), nb = lastFirst(b->displayName());
+        auto names = [](const Item& i) { return i.moodle.ok && !i.lastName.empty() ? std::pair<juce::String, juce::String> { juce::String::fromUTF8(i.lastName.c_str()), juce::String::fromUTF8(i.firstName.c_str()) } : lastFirst(i.displayName()); };
+        const auto na = names(*a), nb = names(*b);
         const bool byFirst = sortBy >= 3;
-        int c = (byFirst ? na.second : na.first).compareNatural(byFirst ? nb.second : nb.first);
-        if (c == 0) c = (byFirst ? na.first : na.second).compareNatural(byFirst ? nb.first : nb.second);
+        int c = (byFirst ? na.second : na.first).compareIgnoreCase(byFirst ? nb.second : nb.first);
+        if (c == 0) c = (byFirst ? na.first : na.second).compareIgnoreCase(byFirst ? nb.first : nb.second);
+        if (c == 0) c = a->file.getFileName().compareNatural(b->file.getFileName());
         return sortBy % 2 == 1 ? c < 0 : c > 0;
     });
     for (int i = 0; i < size(); ++i) if (items[(size_t)i].get() == cur) sel = i;
@@ -1332,6 +1576,9 @@ void Library::setPresets(std::vector<Preset> p, int index) {
         if (index >= 0) ++index;
     }
     if (p.empty()) return;
+    // the Start page has no phase tile any more: the correlation check is off in the quick selection (Settings > Presets has it)
+    for (auto& x : p)
+        if (x.quick && x.quickVersion < 2) { x.quickVersion = 2; if (!x.isDisabled("phase")) x.disabledChecks.push_back("phase"); }
     presetList = std::move(p);
     preset = -1;
     setPreset(juce::jlimit(0, (int)presetList.size() - 1, index));
@@ -1389,6 +1636,16 @@ void Library::saveReview(Item& it) {
     o->setProperty("reviewed", it.reviewed);
     o->setProperty("dolbyProgramme", it.dolbyProgramme);
     if (it.pictureOff) o->setProperty("pictureOff", true);
+    if (!it.deletedAutos.empty()) {
+        juce::Array<juce::var> da;
+        for (auto& d : it.deletedAutos) { auto* e = new juce::DynamicObject(); e->setProperty("check", juce::String(d.first)); e->setProperty("time", d.second); da.add(juce::var(e)); }
+        o->setProperty("deletedMarkers", da);
+    }
+    if (!it.checkByHand.empty()) {
+        auto* bh = new juce::DynamicObject();
+        for (auto& e : it.checkByHand) bh->setProperty(juce::Identifier(juce::String(e.first)), (int)e.second);
+        o->setProperty("checkByHand", juce::var(bh));
+    }
     if (!it.ignoredChecks.empty()) {
         juce::Array<juce::var> ig;
         for (auto& id : it.ignoredChecks) ig.add(juce::String(id));
@@ -1459,6 +1716,11 @@ void Library::loadReview(Item& it) {
     it.input.waiveLate = (bool)v["waiveLate"];
     it.reviewed = (bool)v["reviewed"];
     it.pictureOff = (bool)v["pictureOff"];
+    it.deletedAutos.clear();
+    if (auto* da = v["deletedMarkers"].getArray()) for (auto& e : *da) it.deletedAutos.push_back({ e["check"].toString().toStdString(), (double)e["time"] });
+    it.checkByHand.clear();
+    if (auto* bh = v["checkByHand"].getDynamicObject())
+        for (auto& e : bh->getProperties()) it.checkByHand[e.name.toString().toStdString()] = (Status)juce::jlimit(0, 3, (int)e.value);
     it.ignoredChecks.clear();
     if (auto* ig = v["ignoredChecks"].getArray()) for (auto& x : *ig) it.ignoredChecks.insert(x.toString().toStdString());
     // the REAPER project of an earlier session (a project dropped just now wins)

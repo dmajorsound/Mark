@@ -43,4 +43,13 @@ public:
     void rebuild();   // after a change of language: the page again, the tabs and the title
 };
 
+// The assessment criteria of one preset before the files come in: the assignment text, the delivery rules, the limits
+// of the checks, the points criteria and the deductions (the same form as Settings > Presets, for one preset).
+class CriteriaWindow : public juce::DocumentWindow {
+public:
+    CriteriaWindow(SettingsHost host, int presetIndex);
+    void closeButtonPressed() override { setVisible(false); }
+    void reload();   // the preset changed on the Start page
+};
+
 } // namespace mark

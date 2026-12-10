@@ -44,7 +44,7 @@ Item sampleItemForSheets(bool studio) {
         it.comment = tr("Great atmosphere and a clear mix. Bring the overall level down a little and keep the peaks under -1 dBTP.");
         it.verdict = Verdict::ApprovedWithNotes;
         it.result.grade = 2; it.result.gradeLabelDe = "Gut"; it.result.gradeLabelEn = "Good";   // i18n: no
-        it.result.percent = 82.0; it.result.passed = true; it.result.exercisePoints = 16.5;
+        it.result.percent = 82.0; it.result.passed = true; it.result.exercisePoints = 4.1;   // 82 % of the default 5 points
         it.result.points = { 8.0, 5.5, 3.0 }; it.result.total = 16.5; it.result.totalMax = 20.0;
     }
     return it;
@@ -499,6 +499,7 @@ struct SheetsPage : juce::Component, private juce::Timer {
         }
 
         section(T("Status and shapes"));
+        row(T("Status position"), combo({ T("Points row, middle"), T("Points row, right"), T("Own row, left"), T("Own row, centre"), T("Own row, right") }, l.statusPos, [&l](int i) { l.statusPos = i; }), 180);
         row(T("Status display"), combo({ T("Solid bar"), T("Outlined bar"), T("Small chip") }, l.statusStyle, [&l](int i) { l.statusStyle = i; }), 160);
         row(T("Icons"), combo({ T("None"), T("Lines"), T("Circle badge"), T("Square badge"), T("Traffic light"), T("Package") }, l.iconStyle, [&l](int i) { l.iconStyle = i; }), 160);
         row(T("Corner radius (px)"), number(l.cornerPx, 0, 16), 80);

@@ -14,10 +14,16 @@ namespace mark {
 struct Audio;
 
 struct MusicHit {
-    enum class Kind { BeatJump, LoopBeat, LoopClick, LoopLevel };
+    // BeatJump: a cut after which the beat no longer sits on the grid (off the beat; half a beat = on the off-beat)
+    // BarJump: a cut on the beat that leaves the bar short or long by whole beats (the downbeat moves)
+    // LoopBars: the loop is not whole bars long
+    enum class Kind { BeatJump, LoopBeat, LoopClick, LoopLevel, BarJump, LoopBars };
     Kind kind = Kind::BeatJump;
     double time = 0.0;        // seconds (the loop hints sit at the end of the file)
-    double value = 0.0;       // BeatJump / LoopBeat: the shift in ms; LoopClick: the step in dB over the signal; LoopLevel: dB
+    double value = 0.0;       // BeatJump / LoopBeat: the shift in ms; LoopClick: the step in dB over the signal; LoopLevel: dB;
+                              // BarJump: beats the bar gains (+) or loses (-); LoopBars: the loop's length in beats
+    double share = 0.0;       // BeatJump / LoopBeat: the shift as a share of one beat (0.5 = on the off-beat)
+    double accuracyMs = 0.0;  // BeatJump / LoopBeat: how exact the shift is measured (+- ms)
 };
 
 struct MusicResult {
@@ -31,6 +37,8 @@ struct MusicResult {
     // the loop seam (end -> start): measured always, judged in the hints
     double loopShiftMs = 0.0;        // how far the beat after the end misses the first beat (+ late, - early)
     double seamStepDb = -120.0;      // the sample step at the seam over the typical step near it (dB; > ~12 = click)
+    int beatsPerBar = 0;             // 4 or 3 when the accents show a bar, else 0
+    double loopBeats = 0.0;          // the file's length in beats (a loop of whole bars: a multiple of beatsPerBar)
     double seamLevelDb = 0.0;        // level of the last 250 ms minus the first 250 ms
 };
 

@@ -450,7 +450,7 @@ void Findings::paint(juce::Graphics& g) {
                 g.setFont(uiFont(12.5f)); g.setColour(ink);
                 g.drawText(c.label, in.withHeight(20).withY(row.getY() + 3), juce::Justification::bottomLeft, true);
                 g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-                g.drawText(ign ? T("ignored: does not count") : juce::String(c.value), in.withHeight(17).withY(row.getY() + 23), juce::Justification::topLeft, true);
+                g.drawText(ign ? T("ignored: does not count") : juce::String(c.value) + (c.byHand ? " · "_u + T("by hand") : juce::String()), in.withHeight(17).withY(row.getY() + 23), juce::Justification::topLeft, true);
             } else {
                 // one line: the label left, the value after it (cut if it does not fit)
                 g.setFont(uiFont(12.5f)); g.setColour(ink);
@@ -460,7 +460,7 @@ void Findings::paint(juce::Graphics& g) {
                 in.removeFromLeft(10);
                 if (in.getWidth() >= 44) {   // the value only where it has room (the full text is in the hint)
                     g.setFont(uiFont(11.0f)); g.setColour(p.mu);
-                    g.drawText(ign ? T("ignored: does not count") : juce::String(c.value), in, juce::Justification::centredLeft, true);
+                    g.drawText(ign ? T("ignored: does not count") : juce::String(c.value) + (c.byHand ? " · "_u + T("by hand") : juce::String()), in, juce::Justification::centredLeft, true);
                 }
             }
         }
@@ -494,7 +494,8 @@ void Findings::mouseMove(const juce::MouseEvent& e) {
     else if (it && row && row->check) {
         const auto& c = *row->check;
         juce::String h = juce::String(c.label) + ": " + juce::String(c.value) + (c.hint.empty() ? juce::String() : " · "_u + juce::String(c.hint));
-        if (c.status == Status::Warn || c.status == Status::Fail) h << " · "_u << T("Right-click: one sentence for every file with this finding");
+        if (c.byHand) h << " · "_u << T("judged by hand");
+        h << " · "_u << T("Right-click: judge it yourself (pass, warning, fail)");
         getProperties().set("hint", h);
     }
     else getProperties().set("hint", "Findings · machine checks against the preset. Click a finding to jump to its timecode, click again for the next one. x on the right: ignore it"_u);
@@ -507,9 +508,25 @@ void Findings::mouseDown(const juce::MouseEvent& e) {
     const Row row = rs[(size_t)r];
     if (row.toggle) { showIgnored = !showIgnored; repaint(); return; }
     if (row.passes) { showPasses = !showPasses; repaint(); return; }
-    if (e.mods.isPopupMenu() && row.check && !row.ignored && (row.check->status == Status::Warn || row.check->status == Status::Fail)) {
+    // right-click: Bernd's own judgment instead of the machine's, and the sentence for every file with this finding
+    if (e.mods.isPopupMenu() && row.check && !row.ignored) {
         const std::string id = row.check->id;
-        if (onCommentForAll) onCommentForAll(id);
+        const Status now = row.check->status;
+        const bool byHand = row.check->byHand, canComment = now == Status::Warn || now == Status::Fail;
+        juce::PopupMenu m;
+        m.addSectionHeader(T("Judge it yourself"));
+        m.addItem(1, T("Pass"), true, byHand && now == Status::Pass);
+        m.addItem(2, T("Warning"), true, byHand && now == Status::Warn);
+        m.addItem(3, T("Fail"), true, byHand && now == Status::Fail);
+        m.addItem(4, T("MARK's own judgment"), byHand, false);
+        m.addSeparator();
+        m.addItem(5, T("One sentence for every file with this finding ..."), canComment, false);
+        juce::Component::SafePointer<Findings> self(this);
+        m.showMenuAsync(juce::PopupMenu::Options(), [self, id](int r) {
+            if (!self || r <= 0) return;
+            if (r == 5) { if (self->onCommentForAll) self->onCommentForAll(id); return; }
+            if (self->onByHand) self->onByHand(id, r != 4, r == 1 ? Status::Pass : r == 2 ? Status::Warn : Status::Fail);
+        });
         return;
     }
     const bool canX = row.check && (row.ignored || row.check->status == Status::Warn || row.check->status == Status::Fail);
@@ -541,6 +558,7 @@ bool Findings::jumpRow(int r) {
 MarkerList::MarkerList(Library& l) : lib(l) {
     list.setModel(this);
     list.setRowHeight(30);
+    list.setMultipleSelectionEnabled(true);   // Shift / Cmd click: several markers to delete, ignore or edit together
     list.setOutlineThickness(0);
     addAndMakeVisible(list);
     editor.setFont(uiFont(12.5f));
@@ -549,7 +567,7 @@ MarkerList::MarkerList(Library& l) : lib(l) {
     editor.setTabKeyUsedAsCharacter(false);
     editor.setIndents(6, 4);
     addChildComponent(editor);
-    getProperties().set("hint", "Markers · M sets one at the playhead, E edits the text, I ignores, Delete removes a hand-set marker"_u);
+    getProperties().set("hint", "Markers · M sets one at the playhead, E edits the text, I ignores, Delete removes it (Shift or Cmd click selects several)"_u);
     // the filter chips (a row in the title bar)
     static const std::pair<int, const char*> kinds[] = { { kAllMarkers, N("All") }, { kTechnical, N("Technical") }, { kMusic, N("Music") },
                                                          { kSpeech, N("Speech") }, { kOwn, N("Own") } };
@@ -618,6 +636,15 @@ int MarkerList::selectedId() const {
     return it && i >= 0 && i < (int)it->markers.size() ? it->markers[(size_t)i].id : -1;
 }
 
+std::vector<int> MarkerList::selectedIds() const {
+    std::vector<int> ids;
+    auto* it = const_cast<Library&>(lib).current();
+    if (!it) return ids;
+    const auto rows = list.getSelectedRows();
+    for (int k = 0; k < rows.size(); ++k) { const int i = markerIndex(rows[k]); if (i >= 0 && i < (int)it->markers.size()) ids.push_back(it->markers[(size_t)i].id); }
+    return ids;
+}
+
 void MarkerList::select(int id) {
     auto* it = lib.current();
     if (!it) return;
@@ -651,7 +678,7 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
     if (!m.automatic && !selected) { g.setColour(p.coral.withAlpha(m.ignored ? 0.3f : 0.85f)); g.fillRect(0, 3, 3, h - 6); }
     auto r = juce::Rectangle<int>(0, 0, w, h).reduced(10, 0);
     const juce::Colour ink = selected ? p.selInk : p.ink;
-    const juce::Colour num = m.ignored ? p.mu : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
+    const juce::Colour num = m.ignored ? p.mu.withAlpha(0.55f) : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
     g.setFont(monoFont(12.0f, true)); g.setColour(selected ? p.selInk : num);
     g.drawText(juce::String(idx + 1), r.removeFromLeft(28), juce::Justification::centredLeft, false);   // the number in the waveform
     g.setFont(monoFont(11.5f, false)); g.setColour(selected ? p.selInk : p.mu);
@@ -671,14 +698,16 @@ void MarkerList::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool
             g.drawText(vn, pr, juce::Justification::centred, false);
         }
     }
-    g.setFont(uiFont(12.5f, !m.automatic && !m.ignored)); g.setColour(m.ignored ? (selected ? p.selInk.withAlpha(0.6f) : p.mu) : ink);
+    // an ignored marker: clearly greyed out and struck through in red
+    g.setFont(uiFont(12.5f, !m.automatic && !m.ignored)); g.setColour(m.ignored ? (selected ? p.selInk.withAlpha(0.45f) : p.mu.withAlpha(0.55f)) : ink);
     g.drawText(m.text, r, juce::Justification::centredLeft, true);
-    if (m.ignored) { g.setColour(p.mu.withAlpha(0.7f)); g.fillRect(r.getX(), h / 2, std::min(r.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), m.text)), 1); }
+    if (m.ignored) { g.setColour(p.failMark.withAlpha(0.9f)); g.fillRect((float)r.getX(), (float)h / 2.0f - 0.75f, (float)std::min(r.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), m.text)), 1.5f); }
 }
 
 void MarkerList::selectedRowsChanged(int row) {
     if (updating) return;
     if (editId >= 0) commit(true);
+    if (list.getNumSelectedRows() > 1) { repaint(); return; }   // several: no jumping around
     auto* it = lib.current();
     const int i = markerIndex(row);
     if (it && i >= 0 && onSelect) onSelect(it->markers[(size_t)i].id);
@@ -689,6 +718,7 @@ void MarkerList::listBoxItemClicked(int row, const juce::MouseEvent& e) {
     const int i = markerIndex(row);
     if (!it || i < 0) return;
     if (e.mods.isAltDown()) { if (onDelete) onDelete(it->markers[(size_t)i].id); return; }
+    if (e.mods.isShiftDown() || e.mods.isCommandDown() || list.getNumSelectedRows() > 1) return;   // selecting several
     if (onSelect) onSelect(it->markers[(size_t)i].id);   // a click on the selected row jumps again
 }
 
@@ -703,7 +733,8 @@ void MarkerList::edit(int id) {
     if (!it) return;
     for (int r = 0; r < (int)shown.size(); ++r) {
         if (it->markers[(size_t)shown[(size_t)r]].id != id) continue;
-        select(id);
+        editIds = selectedIds();   // several selected (this one among them): one text for all
+        if (editIds.size() < 2 || std::find(editIds.begin(), editIds.end(), id) == editIds.end()) { editIds.clear(); select(id); }
         list.scrollToEnsureRowIsOnscreen(r);
         auto rb = list.getRowPosition(r, true).translated(list.getX(), list.getY());
         editor.setBounds(rb.withTrimmedLeft(38).withTrimmedRight(174).reduced(0, 2));
@@ -721,11 +752,16 @@ void MarkerList::commit(bool keep) {
     editId = -1;
     editor.setVisible(false);
     auto* it = lib.current();
+    if (!keep) editIds.clear();
     if (keep && it) {
         const juce::String t = editor.getText().trim();
-        for (auto& m : it->markers) if (m.id == id && t.isNotEmpty() && t.toStdString() != m.text) { m.text = t.toStdString(); m.edited = true; }
+        for (auto& m : it->markers) {
+            const bool mine = m.id == id || std::find(editIds.begin(), editIds.end(), m.id) != editIds.end();
+            if (mine && t.isNotEmpty() && t.toStdString() != m.text) { m.text = t.toStdString(); m.edited = true; }
+        }
         if (onChanged) onChanged();
     }
+    editIds.clear();
     refresh();
 }
 

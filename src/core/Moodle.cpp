@@ -33,13 +33,40 @@ MoodleName parseMoodlePath(const std::vector<std::string>& parts) {
     return m;
 }
 
-void splitName(const std::string& fullName, std::string& first, std::string& last) {
+void splitName(const std::string& fullName, std::string& first, std::string& last, bool lastNameFirst) {
     std::string n = fullName;
     while (!n.empty() && n.back() == ' ') n.pop_back();
+    while (!n.empty() && n.front() == ' ') n.erase(n.begin());
+    if (lastNameFirst) {   // "Huber Lena", "Huber Anna Maria"
+        const size_t sp = n.find(' ');
+        if (sp == std::string::npos) { first.clear(); last = n; return; }
+        last = n.substr(0, sp);
+        first = n.substr(sp + 1);
+        return;
+    }
     const size_t sp = n.rfind(' ');
     if (sp == std::string::npos) { first.clear(); last = n; return; }
     first = n.substr(0, sp);
     last = n.substr(sp + 1);
+}
+
+int nameOrderVote(const std::string& fullName, const std::string& fileName) {
+    // plain ASCII lower case; other bytes (umlauts) stay as they are, which is enough to compare two spellings
+    auto lower = [](std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a'); return s; };
+    const std::string n = lower(fullName), f = lower(fileName);
+    const size_t a = n.find_first_not_of(' '), z = n.find_last_not_of(' ');
+    if (a == std::string::npos) return 0;
+    const std::string name = n.substr(a, z - a + 1);
+    const size_t sp1 = name.find(' '), sp2 = name.rfind(' ');
+    if (sp1 == std::string::npos) return 0;
+    const std::string firstWord = name.substr(0, sp1), lastWord = name.substr(sp2 + 1);
+    if (firstWord == lastWord) return 0;
+    // the file's first word: up to the first _ - . or space
+    const std::string head = f.substr(0, f.find_first_of("_-. "));
+    if (head.size() < 2) return 0;
+    if (head == firstWord) return 1;
+    if (head == lastWord) return -1;
+    return 0;
 }
 
 std::vector<std::vector<std::string>> parseCsv(const std::string& textIn) {

@@ -263,6 +263,93 @@ bool VideoReader::frameAt(double t, int maxW, int maxH, VideoFrame& out) {
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// the audio track of a video file
+bool decodeAudioTrack(const std::string& path, Audio& out, std::string& error, const std::atomic<bool>* cancel) {
+    out = Audio();
+    AVFormatContext* fc = nullptr;
+    if (avformat_open_input(&fc, path.c_str(), nullptr, nullptr) < 0) { error = N("The file cannot be opened."); return false; }
+    bool ok = false;
+    AVCodecContext* cc = nullptr; SwrContext* swr = nullptr; AVPacket* pkt = av_packet_alloc(); AVFrame* fr = av_frame_alloc();
+    do {
+        if (avformat_find_stream_info(fc, nullptr) < 0) { error = N("The file cannot be read."); break; }
+        const int si = av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+        if (si < 0) { error = N("The video has no audio track."); break; }
+        AVStream* st = fc->streams[si];
+        const AVCodec* codec = avcodec_find_decoder(st->codecpar->codec_id);
+        if (codec == nullptr) { error = N("MARK cannot decode the audio track of this video (PCM and AAC work)."); break; }
+        cc = avcodec_alloc_context3(codec);
+        if (cc == nullptr || avcodec_parameters_to_context(cc, st->codecpar) < 0 || avcodec_open2(cc, codec, nullptr) < 0) { error = N("The audio track cannot be decoded."); break; }
+        const int nch = cc->ch_layout.nb_channels, rate = cc->sample_rate;
+        if (nch <= 0 || nch > 16 || rate <= 0) { error = N("The audio track cannot be decoded."); break; }
+        AVChannelLayout lay; av_channel_layout_default(&lay, nch);
+        AVChannelLayout in = cc->ch_layout;
+        if (in.order == AV_CHANNEL_ORDER_UNSPEC) in = lay;
+        if (swr_alloc_set_opts2(&swr, &lay, AV_SAMPLE_FMT_FLTP, rate, &in, cc->sample_fmt, rate, 0, nullptr) < 0 || swr_init(swr) < 0) { error = N("The audio track cannot be decoded."); break; }
+        out.sampleRate = rate;
+        out.bitsPerSample = st->codecpar->bits_per_raw_sample > 0 ? st->codecpar->bits_per_raw_sample : (st->codecpar->bits_per_coded_sample > 0 && codec->id != AV_CODEC_ID_AAC ? st->codecpar->bits_per_coded_sample : 0);
+        out.lossy = codec->id == AV_CODEC_ID_AAC;
+        out.ch.assign((size_t)nch, {});
+        std::vector<std::vector<float>> buf((size_t)nch);
+        auto take = [&](AVFrame* f) {
+            const int cap = f != nullptr ? f->nb_samples + 64 : 4096;
+            std::vector<uint8_t*> o((size_t)nch);
+            for (int c = 0; c < nch; ++c) { buf[(size_t)c].resize((size_t)cap); o[(size_t)c] = (uint8_t*)buf[(size_t)c].data(); }
+            const int got = swr_convert(swr, o.data(), cap, f != nullptr ? (const uint8_t**)f->extended_data : nullptr, f != nullptr ? f->nb_samples : 0);
+            for (int c = 0; c < nch && got > 0; ++c) out.ch[(size_t)c].insert(out.ch[(size_t)c].end(), buf[(size_t)c].begin(), buf[(size_t)c].begin() + got);
+        };
+        bool stopped = false;
+        while (av_read_frame(fc, pkt) >= 0) {
+            if (cancel != nullptr && cancel->load()) { stopped = true; av_packet_unref(pkt); break; }
+            if (pkt->stream_index == si && avcodec_send_packet(cc, pkt) >= 0)
+                while (avcodec_receive_frame(cc, fr) >= 0) { take(fr); av_frame_unref(fr); }
+            av_packet_unref(pkt);
+        }
+        if (stopped) { error = N("Stopped."); break; }
+        avcodec_send_packet(cc, nullptr);
+        while (avcodec_receive_frame(cc, fr) >= 0) { take(fr); av_frame_unref(fr); }
+        take(nullptr);
+        av_channel_layout_uninit(&lay);
+        if (out.length() == 0) { error = N("The audio track is empty."); break; }
+        ok = true;
+    } while (false);
+    av_frame_free(&fr); av_packet_free(&pkt);
+    if (swr != nullptr) swr_free(&swr);
+    if (cc != nullptr) avcodec_free_context(&cc);
+    avformat_close_input(&fc);
+    return ok;
+}
+
+// the picture, frame by frame and very small: mean brightness and mean change (Rec. 601 luma from BGRA)
+bool readPictureTrack(const std::string& path, PictureTrack& out, std::string& error, const std::atomic<bool>* cancel, double maxSeconds) {
+    out = PictureTrack();
+    VideoReader rd;
+    if (!rd.open(path, error)) return false;
+    const VideoInfo& vi = rd.info();
+    if (vi.frameRate <= 0 || vi.duration <= 0) { error = N("The video has no frame rate."); return false; }
+    out.fps = vi.frameRate;
+    const int n = (int)std::floor(std::min(vi.duration, maxSeconds) * vi.frameRate);
+    std::vector<uint8_t> prev, cur;
+    VideoFrame f;
+    for (int i = 0; i < n; ++i) {
+        if (cancel != nullptr && cancel->load()) { error = N("Stopped."); return false; }
+        if (!rd.frameAt(((double)i + 0.5) / vi.frameRate, 64, 36, f) || f.bgra.empty()) { out.luma.push_back(out.luma.empty() ? 0.0f : out.luma.back()); out.diff.push_back(0.0f); continue; }
+        const size_t px = f.bgra.size() / 4;
+        cur.resize(px);
+        double sum = 0, d = 0;
+        for (size_t k = 0; k < px; ++k) {
+            const int y = (114 * f.bgra[k * 4] + 587 * f.bgra[k * 4 + 1] + 299 * f.bgra[k * 4 + 2]) / 1000;
+            cur[k] = (uint8_t)y; sum += y;
+            if (prev.size() == px) d += std::abs(y - (int)prev[k]);
+        }
+        out.luma.push_back((float)(sum / (double)std::max<size_t>(1, px)));
+        out.diff.push_back(prev.size() == px ? (float)(d / (double)px) : 0.0f);
+        prev.swap(cur);
+    }
+    if (out.luma.empty()) { error = N("No frames could be read."); return false; }
+    return true;
+}
+
 #else   // ---- no FFmpeg in this build ----
 
 bool mediaAvailable() { return false; }
@@ -276,6 +363,8 @@ VideoReader::~VideoReader() = default;
 const VideoInfo& VideoReader::info() const { return impl->info; }
 bool VideoReader::open(const std::string&, std::string& error) { error = N("This build of MARK cannot play video."); return false; }
 bool VideoReader::frameAt(double, int, int, VideoFrame&) { return false; }
+bool decodeAudioTrack(const std::string&, Audio&, std::string& error, const std::atomic<bool>*) { error = N("This build of MARK cannot read video files."); return false; }
+bool readPictureTrack(const std::string&, PictureTrack&, std::string& error, const std::atomic<bool>*, double) { error = N("This build of MARK cannot play video."); return false; }
 
 #endif
 

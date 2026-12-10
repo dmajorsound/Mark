@@ -148,14 +148,17 @@ SheetContent feedbackContent(const Item& it, const Preset& p, const FeedbackInfo
           << (info.course.isNotEmpty() ? " &middot; " + esc(info.course) : juce::String()) << ".</div>";
         c.blocks["greeting"] = h;
     }
-    // the verdict (traffic light) sits in the middle of the points row, see the result block
-    const juce::String banner = sheetStatusBanner(l, qc == Verdict::Approved ? 0 : qc == Verdict::ApprovedWithNotes ? 1 : 2, qcText(qc, de));
+    // the verdict: in the points row (middle or right) or as its own block (placed with the block list, aligned left/centre/right)
+    const juce::String verdict = sheetStatusBanner(l, qc == Verdict::Approved ? 0 : qc == Verdict::ApprovedWithNotes ? 1 : 2, qcText(qc, de));
+    const bool inRow = l.statusPos <= 1;
+    const juce::String banner = inRow ? verdict : juce::String();
+    if (!inRow) c.blocks["status"] = "<div class=\"stblock\" style=\"text-align:" + juce::String(l.statusPos == 2 ? "left" : l.statusPos == 3 ? "center" : "right") + "\">" + verdict + "</div>";
 
     // the result
     {
         juce::String h;
         if (qc != Verdict::NeedsCorrection) {
-            h << "<div class=\"result\">" << banner << "<div class=\"rl\"><span class=\"big\">";
+            h << "<div class=\"result" << (l.statusPos == 1 ? " vr" : "") << "\">" << banner << "<div class=\"rl\"><span class=\"big\">";
             if (g.mode == Grading::Mode::Grade) h << (de ? "Note " : "Grade ") << res.grade << " &middot; " << esc(u(de ? res.gradeLabelDe : res.gradeLabelEn));
             else h << num(res.exercisePoints, de) << (de ? " von " : " of ") << num(g.pointsMax, de) << (de ? " Punkten" : " points");
             h << "</span><br><span class=\"muted pc\">" << num(res.percent, de) << " %";

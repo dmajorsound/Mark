@@ -45,6 +45,7 @@ struct SheetLayout {
     // the look of the status bar and the shapes (0.5.6): the status as 0 solid bar / 1 outlined bar / 2 small chip;
     // the icon as 0 none / 1 lines / 2 circle badge / 3 square badge / 4 traffic light; the corner radius of bars, fields and badges in px
     int statusStyle = 1, iconStyle = 5;
+    int statusPos = 0;   // verdict: 0 points row middle, 1 points row right, 2/3/4 own block left/centre/right
     double cornerPx = 0.0;
 
     // logo and the texts around the sheet. Placeholders: {course} {teacher} {date} {time} {file} {exercise}

@@ -57,10 +57,26 @@ struct Preset {
     // M&E: a mix without dialogue. MARK searches for voices (Silero VAD, Demucs, Whisper) and has no loudness target.
     bool meCheck = false;
     bool hintMarkers = true;          // Info markers: loudest moment, loud / quiet passages, silence at start / end, loudness jumps
+    // loudness markers (Info): loud / quiet passages, loudness jumps and drops. For mixing exercises; off unless switched on
+    // (an editing exercise has no mix to judge)
+    bool loudnessHints = false;
     int meSensitivity = 1;            // 0 lenient, 1 normal, 2 strict (see meStatus in SpeechCheck.h)
     // extra analyses, switched on per preset (hints only: Info markers, no points off)
     bool musicCheck = false;          // music cut: beat jumps, loop seam (check id "music")
     bool senseCheck = false;          // speech: sense and grammar of every sentence, German and English (check id "sense")
+    // what is handed in: 0 audio only, 1 audio with picture, 2 audio with a REAPER session and picture
+    // (1, 2: a missing picture / session is reported, checks "picture" and "session")
+    int material = 0;
+    // stereo deliveries: 0 any, 1 one interleaved file, 2 multi-mono (one file per channel: Mix.L, Mix.R); check "stfmt"
+    int stereoFormat = 0;
+    // copies: two submissions are reported as alike from this similarity (percent, 80-100; check "dup")
+    double dupPercent = 80.0;
+    // sync against the picture (check "sync"): the offset to the reference mix or the guide track of the exercise video,
+    // the 2-pop against the flash frame, and hints where a transient misses a picture event by a few frames
+    bool syncCheck = false;
+    double syncTolFrames = 1.0;       // PASS within this many frames; WARN up to twice that; FAIL beyond
+    // the assignment as the students got it (pasted from Moodle or read from a screenshot); the criteria can be drawn from it
+    std::string assignment;
     bool sheetAppendix = true;        // the feedback sheet: page 2 with all measurements
     // grading: criteria, grade or points, pass rules, late penalty
     Grading grading = Grading::standard();
@@ -69,6 +85,7 @@ struct Preset {
     bool isDisabled(const std::string& checkId) const;
     // the quick selection on the Start page (one per session list, not a named exercise)
     bool quick = false;
+    int quickVersion = 0;             // 2: the Start page of 0.5.7 (no phase tile: the check is off there)
 
     static std::vector<Preset> builtIn();
 };
@@ -76,6 +93,8 @@ struct Preset {
 struct Check {
     std::string id, label, value, hint;
     Status status = Status::Info;
+    bool byHand = false;          // Bernd set the status himself (the machine's own is in `machine`)
+    Status machine = Status::Info;
 };
 
 std::vector<Check> evaluate(const Report& r, const Preset& p);

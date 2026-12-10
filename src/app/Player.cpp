@@ -91,4 +91,10 @@ void Player::setPosition(double sec) {
 }
 double Player::length() const { return audio ? (double)audio->length() / audio->sampleRate : 0.0; }
 
+void Player::setMonitor(double level, double dimBy) {
+    levelDb = juce::jlimit(-60.0, 12.0, level);
+    dim = juce::jlimit(-40.0, 0.0, dimBy);
+    transport.setGain(levelDb <= -59.9 ? 0.0f : (float)juce::Decibels::decibelsToGain(levelDb + dim));
+}
+
 } // namespace mark

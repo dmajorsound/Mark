@@ -125,6 +125,23 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     setup(stereoBtn, "Headphones: hear 5.1 / 7.1 / Dolby E as the ITU stereo downmix (centre and surrounds -3 dB, no LFE). S"_u);
     stereoBtn.setClickingTogglesState(true);
     stereoBtn.onClick = [this] { player.setStereoDownmix(stereoBtn.getToggleState()); saveSettings(); };
+    // the listening level: what is heard, never the files or the meters
+    monitor.setSliderStyle(juce::Slider::LinearHorizontal);
+    monitor.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+    monitor.setRange(-60.0, 12.0, 0.5);
+    monitor.setSkewFactorFromMidPoint(-12.0);
+    monitor.setDoubleClickReturnValue(true, 0.0);
+    monitor.setValue(0.0, juce::dontSendNotification);
+    monitor.getProperties().set("hint", "Listening level: only what you hear, not the files or the meters. Alt+click (or double-click): back to 0 dB"_u);
+    monitor.onValueChange = [this] { applyMonitor(); saveSettings(); };
+    addChildComponent(monitor);
+    for (auto* b : { &dim1, &dim2 }) {
+        b->setClickingTogglesState(true);
+        b->onClick = [this, b] { if (b->getToggleState()) (b == &dim1 ? dim2 : dim1).setToggleState(false, juce::dontSendNotification); applyMonitor(); };
+        addChildComponent(*b);
+    }
+    dim1.getProperties().set("hint", "Dim 1: listen 10 dB lower (click again: back)");
+    dim2.getProperties().set("hint", "Dim 2: listen 20 dB lower (click again: back)");
     setup(focusBtn, "Focus: only the waveform, the markers and the grading. Meters, scopes and the REAPER project hide. Ctrl 0"_u);
     focusBtn.setClickingTogglesState(true);
     focusBtn.onClick = [this] { setFocus(focusBtn.getToggleState()); };
@@ -196,7 +213,8 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     startPreset.onChange = [this] { lib.setPreset(startPreset.getSelectedId() - 1); saveSettings(); };
     startPreset.getProperties().set("hint", "Exercise preset · the delivery rules every file is checked against"_u);
     addChildComponent(startPreset);   // (the Start page uses the quick setup below the drop zone)
-    quickSetup.onChanged = [this] { saveSettings(); refreshAll(); resized(); repaint(); };
+    quickSetup.onChanged = [this] { saveSettings(); refreshAll(); resized(); repaint(); if (criteriaWin && criteriaWin->isVisible()) criteriaWin->reload(); };
+    quickSetup.onCriteria = [this] { openCriteria(); };
     addChildComponent(quickSetup);
 
     timeDisplay.text = [this] { return juce::String(formatTimecode(player.position() + (cur() ? cur()->tcStart : 0.0), fps)); };
@@ -274,6 +292,13 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     findings.onPreset = [this](int i) { lib.setPreset(i); saveSettings(); };
     findings.onProgramme = [this](int p) { lib.setDolbyProgramme(lib.selected(), p); };
     findings.onCommentForAll = [this](const std::string& id) { commentForAll(id); };
+    // the sync check measures against the preset's reference mix (Shift A), when there is one
+    lib.referenceFile = [this] {
+        if (lib.presetIndex() < 0 || lib.presets().empty()) return juce::File();
+        const juce::String path = settings.getUserSettings()->getValue("reference." + juce::String::fromUTF8(lib.presets()[(size_t)lib.presetIndex()].name.c_str()));   // i18n: no
+        return path.isNotEmpty() ? juce::File(path) : juce::File();
+    };
+    findings.onByHand = [this](const std::string& id, bool set, Status s) { if (Item* it = cur()) { lib.setCheckByHand(*it, id, set, s); refreshAll(); } };
     findings.onIgnore = [this](const std::string& id, bool ignore) {
         if (Item* it = cur()) { lib.setCheckIgnored(*it, id, ignore); markers.refresh(); view.repaint(); refreshAll(); }
     };
@@ -362,6 +387,8 @@ void MainComponent::loadSettings() {
     pictureSnap = s->getIntValue("pictureSnap", 1);   // clip snap in the picture window: frames by default
     if (const auto sp = s->getValue("sharedPicture"); sp.isNotEmpty()) lib.sharedReel = Reel::fromVar(juce::JSON::parse(sp));
     player.setStereoDownmix(stereoBtn.getToggleState());
+    monitor.setValue(juce::jlimit(-60.0, 12.0, s->getDoubleValue("monitorDb", 0.0)), juce::dontSendNotification);
+    player.setMonitor(monitor.getValue(), 0.0);
     view.setColormap(s->getIntValue("colormap", 0));
     workW = s->getIntValue("workW", 236);
     uiScale = (float)s->getDoubleValue("uiScale", 1.0);
@@ -407,6 +434,7 @@ void MainComponent::saveSettings() {
     s->setValue("teacher", teacher);
     s->setValue("mode", studio ? "studio" : "teaching");
     s->setValue("stereoDownmix", stereoBtn.getToggleState());
+    s->setValue("monitorDb", monitor.getValue());
     s->setValue("focus", focusBtn.getToggleState());
     { int mask = 0; for (int i = 0; i < kPanels; ++i) if (collapsed[i]) mask |= 1 << i; s->setValue("foldedPanels", mask); }
     s->setValue("metersW", metersW);
@@ -433,6 +461,7 @@ void MainComponent::applyTheme() {
     juce::LookAndFeel::setDefaultLookAndFeel(&lnf);
     sendLookAndFeelChange();
     recolourTextEditors(*this);
+    if (criteriaWin) { criteriaWin->setBackgroundColour(pal().pn); criteriaWin->sendLookAndFeelChange(); recolourTextEditors(*criteriaWin); criteriaWin->repaint(); }
     if (settingsWin) { settingsWin->setBackgroundColour(pal().pn); settingsWin->sendLookAndFeelChange(); recolourTextEditors(*settingsWin); settingsWin->repaint(); }
     refreshAll();
 }
@@ -618,7 +647,8 @@ void MainComponent::showPage(Page p) {
     for (juce::Component* c : { (juce::Component*)&view, (juce::Component*)&work, (juce::Component*)&right, (juce::Component*)&markers,
                                 (juce::Component*)&prev, (juce::Component*)&prevFile, (juce::Component*)&nextFile, (juce::Component*)&workDivider, (juce::Component*)&findDivider, (juce::Component*)&markerDivider, (juce::Component*)&timeDisplay, (juce::Component*)&playBtn, (juce::Component*)&next, (juce::Component*)&zoomOut,
                                 (juce::Component*)&zoomIn, (juce::Component*)&addMarker, (juce::Component*)&ignore,
-                                (juce::Component*)&viewWave, (juce::Component*)&viewXray, (juce::Component*)&pictureBtn, (juce::Component*)&stereoBtn, (juce::Component*)&focusBtn })
+                                (juce::Component*)&viewWave, (juce::Component*)&viewXray, (juce::Component*)&pictureBtn, (juce::Component*)&stereoBtn, (juce::Component*)&focusBtn,
+                                (juce::Component*)&monitor, (juce::Component*)&dim1, (juce::Component*)&dim2 })
         c->setVisible(review);
     meters.setVisible(review && !focusBtn.getToggleState());
     project.setVisible(review && showsProject());
@@ -688,8 +718,8 @@ void MainComponent::showPicture(bool show) {
         pv.onPictureOffChanged = [this](bool o) { if (Item* it = cur()) { it->pictureOff = o; lib.reviewChanged(*it); } };
         pv.onSnapChanged = [this](int m) { pictureSnap = m; saveSettings(); };
         pv.onReelChanged = [this] {
-            if (lib.sharedReel) saveSettings();               // the shared picture is kept in the settings
-            else if (auto* it = cur()) lib.reviewChanged(*it);
+            if (lib.sharedReel) { saveSettings(); lib.startSyncAll(); }   // the shared picture is kept in the settings
+            else if (auto* it = cur()) { lib.reviewChanged(*it); lib.startSync(*it); }
         };
         pv.onShareChanged = [this](bool on) {
             if (on) { Item* it = cur(); lib.sharedReel = it && it->reel ? it->reel : std::make_shared<Reel>(); }
@@ -744,25 +774,37 @@ void MainComponent::addMarkerAtPlayhead() {
     view.repaint();
 }
 
+void MainComponent::applyMonitor() {
+    player.setMonitor(monitor.getValue(), dim1.getToggleState() ? -10.0 : dim2.getToggleState() ? -20.0 : 0.0);
+    const double v = monitor.getValue();
+    flash = v <= -59.9 ? T("Listening level: off") : TF("Listening level {1} dB", (v > 0 ? "+" : "") + juce::String(v, 1)) + (player.dimDb() < 0 ? " · Dim "_u + juce::String((int)player.dimDb()) + " dB" : juce::String());   // i18n: no
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 1500.0;
+    repaint(footerArea());
+}
+
 void MainComponent::toggleIgnore() {
     Item* it = cur();
     const int id = markers.selectedId();
     if (!it || id < 0) return;
-    for (auto& m : it->markers) if (m.id == id) m.ignored = !m.ignored;
+    // several selected: all get the state the first one changes to
+    const std::vector<int> ids = markers.selectedIds();
+    bool to = true; for (auto& m : it->markers) if (m.id == id) to = !m.ignored;
+    for (auto& m : it->markers) if (m.id == id || std::find(ids.begin(), ids.end(), m.id) != ids.end()) m.ignored = to;
     lib.reviewChanged(*it);
     markers.refresh(); view.repaint();
 }
 
-void MainComponent::deleteMarker() { deleteMarker(markers.selectedId()); }
+void MainComponent::deleteMarker() { for (int id : markers.selectedIds()) deleteMarker(id); }   // every selected marker
 
-// a hand-set marker is deleted; an automatic one is set to "ignored" (MARK would find it again)
+// a marker is deleted, whoever set it; MARK remembers a deleted automatic one, so it does not come back with the next
+// analysis ("Reset the review" with markers brings them all back). I only ignores (kept in the list, struck through)
 void MainComponent::deleteMarker(int id) {
     Item* it = cur();
     if (!it || id < 0) return;
     for (size_t i = 0; i < it->markers.size(); ++i)
         if (it->markers[i].id == id) {
-            if (it->markers[i].automatic) it->markers[i].ignored = true;   // automatic markers are only ignored
-            else it->markers.erase(it->markers.begin() + (long)i);
+            if (it->markers[i].automatic) it->deletedAutos.push_back({ it->markers[i].check, it->markers[i].time });
+            it->markers.erase(it->markers.begin() + (long)i);
             break;
         }
     lib.reviewChanged(*it);
@@ -1170,6 +1212,7 @@ void MainComponent::chooseReference() {
 void MainComponent::loadReference(const juce::File& f) {
     refLoading = true;
     refFile = f;
+    juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->lib.startSyncAll(); });   // the sync check measures against it
     refAudio.reset();
     flash = TF("Loading the reference {1} ...", f.getFileName());
     flashUntil = juce::Time::getMillisecondCounterHiRes() + 1e9;
@@ -1437,8 +1480,7 @@ FeedbackInfo MainComponent::feedbackInfo() const {
     return f;
 }
 
-void MainComponent::openSettings(int pg) {
-    if (!settingsWin) {
+SettingsHost MainComponent::settingsHost() {
         SettingsHost h;
         h.getLanguage = [] { return german() ? 0 : 1; };
         h.setLanguage = [this](int i) {
@@ -1475,6 +1517,19 @@ void MainComponent::openSettings(int pg) {
         };
         h.devices = realWindow ? &player.devices() : nullptr;
         h.lib = &lib;
+        return h;
+}
+
+// the Start page's "Assessment criteria ...": every value of the quick selection (or of the chosen preset)
+void MainComponent::openCriteria() {
+    criteriaWin = std::make_unique<CriteriaWindow>(settingsHost(), lib.presetIndex());
+    criteriaWin->setVisible(true);
+    criteriaWin->toFront(true);
+}
+
+void MainComponent::openSettings(int pg) {
+    if (!settingsWin) {
+        SettingsHost h = settingsHost();
         settingsWin = std::make_unique<SettingsWindow>(std::move(h), pg);
         settingsWin->setVisible(true);
     } else settingsWin->showPage(pg);
@@ -2038,7 +2093,7 @@ void MainComponent::resized() {
     tabStart.setBounds(header.removeFromRight(84));
     header.removeFromRight(12);
     // the preset name gets what is left between the title and the view switch (drawn in paint)
-    const int ctx = std::min(300, std::max(0, header.getWidth() - 172 - 22 - 94 - 88));
+    const int ctx = std::min(300, std::max(0, header.getWidth() - 172 - 22 - 94 - 88 - 204));   // 204: the listening level and the dims
     header.removeFromLeft(12 + ctx + 10);
     viewWave.setBounds(header.removeFromLeft(76));
     viewXray.setBounds(header.removeFromLeft(76));
@@ -2046,6 +2101,14 @@ void MainComponent::resized() {
     pictureBtn.setBounds(header.removeFromLeft(84));
     header.removeFromLeft(4);
     stereoBtn.setBounds(header.removeFromLeft(84));
+    // the listening level and the two dims, where there is room
+    header.removeFromLeft(10);
+    const bool room = header.getWidth() >= 96 + 4 + 44 + 2 + 44;
+    monitor.setBounds(room ? header.removeFromLeft(std::min(140, header.getWidth() - 94)).reduced(0, 6) : juce::Rectangle<int>());
+    header.removeFromLeft(4);
+    dim1.setBounds(room ? header.removeFromLeft(44) : juce::Rectangle<int>());
+    header.removeFromLeft(2);
+    dim2.setBounds(room ? header.removeFromLeft(44) : juce::Rectangle<int>());
 
     auto body = r.reduced(10);
     // the fold / zoom parts are only on the Review page (laid out below)
@@ -2302,7 +2365,7 @@ void MainComponent::drawStart(juce::Graphics& g) {
     g.drawText(T(studio ? "Drop masters or a folder here" : "Drop student files or a folder here"), drop.withY(drop.getY() + 96).withHeight(26), juce::Justification::centred, false);
     g.setFont(uiFont(12.5f)); g.setColour(p.mu);
     g.drawText(T(studio ? "WAV, AIFF, FLAC · stereo or 5.1 (interleaved or split mono) · BWF timecode is used"
-                        : "WAV, AIFF, FLAC, MP3, M4A, Moodle ZIP, grading worksheet and REAPER projects · a folder brings all files in it"),
+                        : "WAV, AIFF, FLAC, MP3, M4A, video (MP4, MOV), Moodle ZIP, grading worksheet and REAPER projects · a folder brings all files in it"),
                drop.withY(drop.getY() + 124).withHeight(20), juce::Justification::centred, true);
     if (lib.size() > 0) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);

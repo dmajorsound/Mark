@@ -11,10 +11,11 @@ const std::vector<QuickSetup::Tile>& QuickSetup::tiles() {
     static const std::vector<Tile> t = {
         { N("File format"),        N("Sample rate, bit depth and channels as set below"),              { "rate", "bits", "channels" } },
         { N("Loudness"),           N("Integrated loudness, loudness range and loudest moment against the standard below"), { "lufs", "lra", "stmax" } },
-        { N("True peak"),          N("True peak at most -1 dBTP"),                                     { "tp" } },
+        { N("True peak"),          N("True peak at most the value set below"),                         { "tp" } },
         { N("Clipping, dropouts"), N("Clipping, digital silence inside the mix, broken data"),         { "clip", "gaps", "data" } },
-        { N("Stereo and phase"),   N("Real stereo (not mono as stereo) and phase problems"),           { "stereo", "phase" } },
-        { N("5.1 layout"),         N("Channel order, LFE, centre, surrounds, fronts and the downmix"), { "layout", "lfe", "center", "surrounds", "front", "downmix" } },
+        { N("Stereo or multi-mono"), N("Interleaved stereo, multi-mono (L and R files) or mono as stereo"), { "stfmt", "stereo" } },
+        { N("Copies"),             N("The same or almost the same audio in two submissions, from the similarity set below"), { "dup" } },
+        { N("Sync to picture"),    N("Offset to the reference or the guide track, 2-pop against the flash frame, hints where a transient misses a picture event"), { "sync" } },
         { N("M&E: no dialogue"),   N("Searches the mix for speech (M&E deliveries)"),                  { "me" } },
         { N("Music cut"),          N("Hints: beats that jump at a cut, and whether the music loops cleanly"), { "music" } },
         { N("Speech: sense"),      N("Hints: sense and grammar of every sentence, German and English (language model on this computer)"), { "sense" } },
@@ -49,6 +50,7 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
                 if (checks.size() == 1 && checks[0] == "me") { p.meCheck = on; return; }   // M&E is a mode, not a filter
                 if (checks.size() == 1 && checks[0] == "music") { p.musicCheck = on; return; }   // the extra analyses
                 if (checks.size() == 1 && checks[0] == "sense") { p.senseCheck = on; return; }
+                if (checks.size() == 1 && checks[0] == "sync") { p.syncCheck = on; if (on && p.material == 0) p.material = 1; return; }
                 for (auto& c : checks) {
                     auto it = std::find(p.disabledChecks.begin(), p.disabledChecks.end(), c);
                     if (on && it != p.disabledChecks.end()) p.disabledChecks.erase(it);
@@ -58,8 +60,9 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
         };
         addAndMakeVisible(b);
     }
-    for (auto [lab, text] : { std::pair<juce::Label*, const char*> { &chLabel, N("Channels") }, { &ldLabel, N("Standard") }, { &ptLabel, N("Points") }, { &passLabel, N("passed from") } }) {
-        lab->setText(T(text), juce::dontSendNotification);
+    for (auto [lab, text] : { std::pair<juce::Label*, const char*> { &chLabel, N("Channels") }, { &ldLabel, N("Standard") }, { &ptLabel, N("Points") }, { &passLabel, N("passed from") },
+                              { &matLabel, N("Handed in") }, { &tpLabel, N("True peak") }, { &tpUnit, "dBTP" }, { &cpLabel, N("Copies from") }, { &cpUnit, "%" }, { &syLabel, N("Sync within") }, { &syUnit, N("frames") } }) {
+        lab->setText(juce::String(text) == "dBTP" || juce::String(text) == "%" ? juce::String(text) : T(text), juce::dontSendNotification);   // i18n: no (units)
         lab->setFont(uiFont(12.5f));
         lab->setJustificationType(juce::Justification::centredRight);
         addAndMakeVisible(lab);
@@ -83,6 +86,31 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
             if (i > 0) p.targetLufs = kLufs[i - 1];
         });
     };
+    // what is handed in, and the exercise video every file is checked against
+    material.addItemList({ T("Audio only"), T("Audio with picture"), T("Audio, REAPER session and picture") }, 1);
+    material.getProperties().set("hint", "What the students hand in. With picture: a video as the submission, or one exercise video for all files");
+    material.onChange = [this] { const int i = material.getSelectedItemIndex(); if (i >= 0) apply([i](Preset& p) { p.material = i; }); refresh(); };
+    addAndMakeVisible(material);
+    videoBtn.getProperties().set("hint", "The exercise video: the picture for every file, and its guide track for the sync check. Click again to change or remove it");
+    videoBtn.onClick = [this] { chooseVideo(); };
+    addAndMakeVisible(videoBtn);
+    criteriaBtn.setButtonText(T("Assessment criteria ..."));
+    criteriaBtn.getProperties().set("hint", "Every value of this selection in one window: the assignment text, limits of the checks, points criteria, deductions");
+    criteriaBtn.onClick = [this] { if (onCriteria) onCriteria(); };
+    addAndMakeVisible(criteriaBtn);
+    for (auto* e : { &truePeak, &copies, &syncTol }) {
+        e->setInputRestrictions(5, "-0123456789.,");
+        e->setJustification(juce::Justification::centred);
+        e->setFont(monoFont(13.0f));
+        addAndMakeVisible(e);
+    }
+    truePeak.getProperties().set("hint", "True peak at most (dBTP); up to 1 dB above it is a warning, beyond that a fail");
+    copies.getProperties().set("hint", "Two submissions are reported as alike from this similarity (80-100 %; 100: only identical audio)");
+    syncTol.getProperties().set("hint", "Sync: pass within this many frames; up to twice that a warning, beyond a fail");
+    auto value = [](juce::TextEditor& e) { return e.getText().replaceCharacter(',', '.').getDoubleValue(); };
+    truePeak.onTextChange = [this, value] { if (truePeak.getText().containsAnyOf("0123456789")) { const double v = std::min(0.0, value(truePeak)); apply([v](Preset& p) { p.truePeakMax = v; p.truePeakWarn = std::min(0.0, v + 1.0); }); } };
+    copies.onTextChange = [this, value] { const double v = value(copies); if (v >= 80.0 && v <= 100.0) apply([v](Preset& p) { p.dupPercent = v; }); };
+    syncTol.onTextChange = [this, value] { const double v = value(syncTol); if (v >= 0.5 && v <= 10.0) apply([v](Preset& p) { p.syncTolFrames = v; }); };
     for (auto* e : { &maxPoints, &passPoints }) {
         e->setInputRestrictions(4, "0123456789.,");
         e->setJustification(juce::Justification::centred);
@@ -146,6 +174,30 @@ void QuickSetup::saveAsPreset() {
     }), true);
 }
 
+void QuickSetup::chooseVideo() {
+    const juce::File cur = lib.exerciseVideo();
+    auto open = [this, cur] {
+        chooser = std::make_shared<juce::FileChooser>(T("The exercise video"), cur, "*.mp4;*.mov;*.m4v;*.mkv;*.mxf;*.avi");
+        juce::Component::SafePointer<QuickSetup> self(this);
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self](const juce::FileChooser& fc) {
+            if (!self || fc.getResult() == juce::File()) return;
+            self->lib.setExerciseVideo(fc.getResult());
+            self->refresh();
+            if (self->onChanged) self->onChanged();
+        });
+    };
+    if (cur == juce::File()) { open(); return; }
+    juce::PopupMenu m;
+    m.addItem(1, T("Choose another video ..."));
+    m.addItem(2, T("Remove the exercise video"));
+    juce::Component::SafePointer<QuickSetup> self(this);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(videoBtn), [self, open](int r) {
+        if (!self) return;
+        if (r == 1) open();
+        if (r == 2) { self->lib.setExerciseVideo(juce::File()); self->refresh(); if (self->onChanged) self->onChanged(); }
+    });
+}
+
 void QuickSetup::refresh() {
     if (lib.presets().empty()) return;   // (before the settings are loaded)
     updating = true;
@@ -166,8 +218,18 @@ void QuickSetup::refresh() {
     loudness.setSelectedItemIndex(li, juce::dontSendNotification);
     if (!maxPoints.hasKeyboardFocus(true)) maxPoints.setText(juce::String(formatNumber(p.grading.pointsMax)), false);
     if (!passPoints.hasKeyboardFocus(true)) passPoints.setText(juce::String(formatNumber(p.grading.passPoints)), false);
-    for (juce::Component* c : { (juce::Component*)&channels, (juce::Component*)&loudness, (juce::Component*)&chLabel, (juce::Component*)&ldLabel, (juce::Component*)&saveBtn })
+    material.setSelectedItemIndex(p.material, juce::dontSendNotification);
+    const juce::File video = lib.exerciseVideo();
+    videoBtn.setButtonText(video == juce::File() ? T("Exercise video ...") : video.getFileName());
+    if (!truePeak.hasKeyboardFocus(true)) truePeak.setText(juce::String(formatNumber(p.truePeakMax)), false);
+    if (!copies.hasKeyboardFocus(true)) copies.setText(juce::String(formatNumber(p.dupPercent)), false);
+    if (!syncTol.hasKeyboardFocus(true)) syncTol.setText(juce::String(formatNumber(p.syncTolFrames)), false);
+    for (juce::Component* c : { (juce::Component*)&channels, (juce::Component*)&loudness, (juce::Component*)&chLabel, (juce::Component*)&ldLabel, (juce::Component*)&saveBtn,
+                                (juce::Component*)&material, (juce::Component*)&matLabel, (juce::Component*)&criteriaBtn, (juce::Component*)&truePeak, (juce::Component*)&tpLabel, (juce::Component*)&tpUnit })
         c->setVisible(q);
+    videoBtn.setVisible(q && p.material >= 1);
+    for (juce::Component* c : { (juce::Component*)&copies, (juce::Component*)&cpLabel, (juce::Component*)&cpUnit }) c->setVisible(q && !studio);
+    for (juce::Component* c : { (juce::Component*)&syncTol, (juce::Component*)&syLabel, (juce::Component*)&syUnit }) c->setVisible(q && p.syncCheck);
     for (juce::Component* c : { (juce::Component*)&maxPoints, (juce::Component*)&passPoints, (juce::Component*)&ptLabel, (juce::Component*)&passLabel })
         c->setVisible(q && !studio);   // studio QC grades nothing
     fillPresetCombo(presetBox, lib.presets(), false);
@@ -178,7 +240,7 @@ void QuickSetup::refresh() {
     repaint();
 }
 
-int QuickSetup::preferredHeight() const { return quickMode() ? 34 + 12 + 3 * 38 + 4 + 32 + 8 + 32 : 34 + 12 + 34; }
+int QuickSetup::preferredHeight() const { return quickMode() ? 34 + 12 + 4 * 38 + 4 + 4 * 40 - 8 : 34 + 12 + 34; }
 
 void QuickSetup::resized() {
     auto r = getLocalBounds();
@@ -187,26 +249,39 @@ void QuickSetup::resized() {
     presetBtn.setBounds(modes);
     r.removeFromTop(12);
     if (!quickMode()) { presetBox.setBounds(r.removeFromTop(34)); return; }
-    // tiles: three rows of three (the German names are long)
-    for (int row = 0; row < 3; ++row) {
+    // tiles: rows of three (the German names are long); the last row ends with the criteria window
+    const int n = 3;
+    for (int row = 0; row < 4; ++row) {
         auto line = r.removeFromTop(38).withTrimmedBottom(6);
-        const int n = 3, first = row * 3;
+        const int first = row * n;
         const int w = (line.getWidth() - (n - 1) * 8) / n;
         for (int k = 0; k < n && first + k < tileBtns.size(); ++k) tileBtns[first + k]->setBounds(line.removeFromLeft(w)), line.removeFromLeft(8);
+        if (row == 3) criteriaBtn.setBounds(line);   // what is left of the last row
     }
     r.removeFromTop(4);
-    // channels and loudness standard; then the points and "Save as preset"
+    auto label = [](juce::Rectangle<int>& line, juce::Label& l) { l.setJustificationType(juce::Justification::centredLeft); l.setBounds(line.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), l.getText()) + 12)); };
+    // what is handed in, and the exercise video
     auto line = r.removeFromTop(32);
-    auto label = [&](juce::Label& l) { l.setBounds(line.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), l.getText()) + 12)); };
-    chLabel.setJustificationType(juce::Justification::centredLeft); ptLabel.setJustificationType(juce::Justification::centredLeft);
-    label(chLabel); channels.setBounds(line.removeFromLeft(110)); line.removeFromLeft(18);
-    label(ldLabel); loudness.setBounds(line);
+    label(line, matLabel); material.setBounds(line.removeFromLeft(std::min(270, line.getWidth() / 2))); line.removeFromLeft(10);
+    videoBtn.setBounds(line);
     r.removeFromTop(8);
+    // channels and loudness standard
+    line = r.removeFromTop(32);
+    label(line, chLabel); channels.setBounds(line.removeFromLeft(110)); line.removeFromLeft(18);
+    label(line, ldLabel); loudness.setBounds(line);
+    r.removeFromTop(8);
+    // the values of the tiles: true peak, copies, sync
+    line = r.removeFromTop(32);
+    label(line, tpLabel); truePeak.setBounds(line.removeFromLeft(48)); line.removeFromLeft(4); label(line, tpUnit); line.removeFromLeft(10);
+    if (copies.isVisible()) { label(line, cpLabel); copies.setBounds(line.removeFromLeft(48)); line.removeFromLeft(4); label(line, cpUnit); line.removeFromLeft(10); }
+    if (syncTol.isVisible()) { label(line, syLabel); syncTol.setBounds(line.removeFromLeft(40)); line.removeFromLeft(4); label(line, syUnit); }
+    r.removeFromTop(8);
+    // the points and "Save as preset"
     line = r.removeFromTop(32);
     const int sw = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), saveBtn.getButtonText()) + 28;
     saveBtn.setBounds(line.removeFromRight(sw));
-    label(ptLabel); maxPoints.setBounds(line.removeFromLeft(48)); line.removeFromLeft(8);
-    label(passLabel); passPoints.setBounds(line.removeFromLeft(48));
+    label(line, ptLabel); maxPoints.setBounds(line.removeFromLeft(48)); line.removeFromLeft(8);
+    label(line, passLabel); passPoints.setBounds(line.removeFromLeft(48));
 }
 
 void QuickSetup::paint(juce::Graphics&) {}

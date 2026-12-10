@@ -25,6 +25,11 @@ public:
     // always the stereo downmix for more than two channels (headphones), also on a device with 6 or more outputs
     void setStereoDownmix(bool on);
     bool stereoDownmix() const { return forceStereo; }
+    // the listening level in dB (0 = as the file is) and the dim (0, -10 or -20 dB on top). Only what is heard:
+    // the files, the meters and every measurement stay as they are
+    void setMonitor(double levelDb, double dimDb);
+    double monitorDb() const { return levelDb; }
+    double dimDb() const { return dim; }
 private:
     juce::AudioDeviceManager dm;
     juce::AudioSourcePlayer out;
@@ -32,6 +37,7 @@ private:
     std::unique_ptr<juce::MemoryAudioSource> source;
     juce::AudioBuffer<float> buffer;
     std::shared_ptr<const Audio> audio;
+    double levelDb = 0.0, dim = 0.0;
     double manualPos = 0.0;   // (no device: the position is kept here)
     bool device = false, downmixing = false, forceStereo = false;
     void build();   // the play buffer from the audio (as is, or downmixed)

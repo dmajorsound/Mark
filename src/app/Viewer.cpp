@@ -427,7 +427,7 @@ void Viewer::paint(juce::Graphics& g) {
         g.reduceClipRegion(content.toNearestInt());
         for (const auto& m : item->markers) {
             if (!(markerKind(m) & markerFilter)) continue;
-            const juce::Colour c = m.ignored ? p.viewerText.withAlpha(0.5f) : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
+            const juce::Colour c = m.ignored ? p.viewerText.withAlpha(0.28f) : (m.status == Status::Fail ? p.failMark : m.status == Status::Info && m.automatic ? p.info : p.coral);
             const float x = xOf(m.time, content);
             if (m.end > m.time) {
                 const float x1 = xOf(m.end, content);
@@ -447,7 +447,7 @@ void Viewer::paint(juce::Graphics& g) {
             const Marker* m = nullptr;
             for (const auto& mm : item->markers) if (mm.id == pm.id) m = &mm;
             if (!m) continue;
-            const juce::Colour c = m->ignored ? p.viewerText.withAlpha(0.6f) : (m->status == Status::Fail ? p.failMark : m->status == Status::Info && m->automatic ? p.info : p.coral);
+            const juce::Colour c = m->ignored ? p.viewerText.withAlpha(0.3f) : (m->status == Status::Fail ? p.failMark : m->status == Status::Info && m->automatic ? p.info : p.coral);
             if (pm.row < 0) { g.setColour(c); g.fillRect(pm.x - 0.5f, l.lane.getBottom() - 5.0f, 1.0f, 5.0f); continue; }
             const float cy = l.lane.getY() + 11.0f + (float)pm.row * 22.0f;
             const auto circle = juce::Rectangle<float>(19.0f, 19.0f).withCentre({ pm.x, cy });
@@ -465,7 +465,7 @@ void Viewer::paint(juce::Graphics& g) {
             const auto textArea = juce::Rectangle<float>(circle.getRight() + 5.0f, cy - 9.0f, std::min(220.0f, limit - circle.getRight() - 11.0f), 18.0f);
             if (textArea.getWidth() >= 34.0f) {
                 g.setFont(uiFont(10.5f));
-                g.setColour(m->ignored ? p.viewerText.withAlpha(0.6f) : c.interpolatedWith(juce::Colours::white, 0.25f));
+                g.setColour(m->ignored ? p.viewerText.withAlpha(0.3f) : c.interpolatedWith(juce::Colours::white, 0.25f));
                 g.drawText(juce::String::fromUTF8(m->text.c_str()), textArea, juce::Justification::centredLeft, true);
             }
         }

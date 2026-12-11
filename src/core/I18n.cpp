@@ -1,5 +1,6 @@
 #include "I18n.h"
 #include <atomic>
+#include <cctype>
 #include <unordered_map>
 
 namespace mark {
@@ -61,10 +62,21 @@ std::string retranslate(const std::string& shown, Lang to) {
     if (to == Lang::De) { const auto it = t.find(shown); return it == t.end() ? shown : it->second; }
     static std::unordered_map<std::string, std::string> back;   // German -> English, built once
     if (back.empty() && !t.empty()) {
-        // several English texts can share one German word ("Marker" / "Markers", "Stereo" / "stereo"):
-        // the English text that is the same word wins
-        for (const auto& [en, de] : t) back.emplace(de, en);
-        for (const auto& [en, de] : t) if (en == de) back[de] = en;
+        // several English texts can share one German word ("Marker" / "Markers", "Stereo" / "stereo").
+        // tools/check_i18n.py makes sure they differ only in capitals; the pick is fixed (not the table's
+        // random order): the English text that is the same word wins, then the one whose first letter has
+        // the German first letter's case, then the alphabetically first
+        auto rank = [](const std::string& en, const std::string& de) {
+            if (en == de) return 0;
+            const bool upEn = !en.empty() && std::isupper((unsigned char)en[0]), upDe = !de.empty() && !std::islower((unsigned char)de[0]);
+            return upEn == upDe ? 1 : 2;
+        };
+        for (const auto& [en, de] : t) {
+            const auto it = back.find(de);
+            if (it == back.end()) { back.emplace(de, en); continue; }
+            const int a = rank(en, de), b = rank(it->second, de);
+            if (a < b || (a == b && en < it->second)) it->second = en;
+        }
     }
     const auto it = back.find(shown);
     return it == back.end() ? shown : it->second;

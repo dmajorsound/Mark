@@ -2535,10 +2535,10 @@ void MainComponent::resized() {
         layoutTransport(tr);
     } else if (page == Page::Start) {
         auto card = startCard(body);
-        chooseBtn.setBounds(card.getCentreX() - 80, card.getY() + 196, 160, 32);
+        chooseBtn.setBounds(card.getCentreX() - 75, card.getY() + 198, 150, 28);
         quickSetup.setBounds(card.getX() + 20, card.getY() + 18 + 222 + 18, card.getWidth() - 40, quickSetup.preferredHeight());
-        auto modes = juce::Rectangle<int>(card.getCentreX() - 130, card.getY() - 50, 260, 34);
-        modeTeach.setBounds(modes.removeFromLeft(130));
+        auto modes = juce::Rectangle<int>(card.getCentreX() - 120, card.getY() - 44, 240, 28);
+        modeTeach.setBounds(modes.removeFromLeft(120));
         modeStudio.setBounds(modes);
         startPreset.setBounds(card.getX() + 150, card.getBottom() - 52, card.getWidth() - 174, 30);
         // under the card, one row: the last session, the grading folders, renaming (never wider than the page)

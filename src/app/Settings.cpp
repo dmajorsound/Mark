@@ -110,6 +110,8 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("sheetAppendix", p.sheetAppendix);
     o->setProperty("material", p.material); o->setProperty("stereoFormat", p.stereoFormat); o->setProperty("dupPercent", p.dupPercent);
     o->setProperty("syncCheck", p.syncCheck); o->setProperty("syncTolFrames", p.syncTolFrames);
+    o->setProperty("syncByReference", p.syncByReference); o->setProperty("syncByPop", p.syncByPop);
+    o->setProperty("syncByTransients", p.syncByTransients); o->setProperty("syncByContent", p.syncByContent);
     if (!p.assignment.empty()) o->setProperty("assignment", u(p.assignment));
     o->setProperty("grading", gradingToVar(p.grading));
     juce::Array<juce::var> off;
@@ -140,6 +142,9 @@ Preset presetFromVar(const juce::var& v) {
     p.material = juce::jlimit(0, 2, (int)num(v, "material", 0)); p.stereoFormat = juce::jlimit(0, 2, (int)num(v, "stereoFormat", 0));
     p.dupPercent = juce::jlimit(80.0, 100.0, num(v, "dupPercent", 80.0));
     p.syncCheck = (bool)v["syncCheck"]; p.syncTolFrames = juce::jlimit(0.5, 10.0, num(v, "syncTolFrames", 1.0));
+    // the sync methods: on when the preset is older than the choice
+    p.syncByReference = num(v, "syncByReference", 1.0) != 0.0; p.syncByPop = num(v, "syncByPop", 1.0) != 0.0;
+    p.syncByTransients = num(v, "syncByTransients", 1.0) != 0.0; p.syncByContent = num(v, "syncByContent", 1.0) != 0.0;
     p.assignment = s8(v["assignment"].toString());
     if (v["grading"].isObject()) p.grading = gradingFromVar(v["grading"]);
     if (auto* off = v["disabledChecks"].getArray()) for (auto& x : *off) p.disabledChecks.push_back(x.toString().toStdString());
@@ -796,15 +801,29 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         form->row(T("True peak at most (dBTP)"), numberField(*form, P->truePeakMax, [P, ch](double v) { P->truePeakMax = v; ch(); }), 110);
         form->row(T("True peak warn up to (dBTP)"), numberField(*form, P->truePeakWarn, [P, ch](double v) { P->truePeakWarn = v; ch(); }), 110, T("beyond: fail"));
         form->row(T("Mono as stereo"), toggle(*form, T("Flag it"), P->realStereo, [P, ch](bool b) { P->realStereo = b; ch(); }), 110);
-        form->row(T("Dropouts (digital silence)"), toggle(*form, T("Flag them"), P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
+        form->row(T("Dropouts (digital silence)"), toggle(*form, T("Flag it"), P->checkSilenceGaps, [P, ch](bool b) { P->checkSilenceGaps = b; ch(); }), 110);
         form->row(T("Hint markers"), toggle(*form, T("Set them"), P->hintMarkers, [P, ch](bool b) { P->hintMarkers = b; ch(); }), 110,
                   T("loudest moment, highest true peak, silence at start / end"));
         form->row(T("Loudness markers"), toggle(*form, T("Set them"), P->loudnessHints, [P, ch](bool b) { P->loudnessHints = b; ch(); }), 110,
                   T("loud / quiet passages, loudness jumps and drops: for mixing exercises"));
         form->section(T("Copies and sync"));
         form->row(T("Report copies from (%)"), numberField(*form, P->dupPercent, [P, ch](double v) { P->dupPercent = juce::jlimit(80.0, 100.0, v); ch(); }), 110, T("80-100; 100 = only identical audio"));
-        form->row(T("Sync to the picture"), toggle(*form, T("Check it"), P->syncCheck, [P, ch](bool b) { P->syncCheck = b; ch(); }), 140,
-                  T("reference or guide track, 2-pop and flash, transient hints"));
+        form->row(T("Sync to picture"), toggle(*form, T("Check it"), P->syncCheck, [P, ch](bool b) { P->syncCheck = b; ch(); }), 140);
+        {
+            // what the sync is judged by: one switch per method
+            auto* by = form->own(new ButtonRow());
+            auto method = [by, ch](const juce::String& text, const juce::String& hint, bool& flag) {
+                auto* b = by->add(text, hint, {});
+                b->setClickingTogglesState(true);
+                b->setToggleState(flag, juce::dontSendNotification);
+                b->onClick = [b, &flag, ch] { flag = b->getToggleState(); ch(); };
+            };
+            method(T("Reference / guide"), T("The whole sound against the reference mix or the guide track of the exercise video"), P->syncByReference);
+            method(T("2-pop"), T("The 2-pop against the flash frame"), P->syncByPop);
+            method(T("Transients"), T("Hints: cuts in the picture against the transients of the sound"), P->syncByTransients);
+            method(T("Movement"), T("Hints: hits and sudden movements in the picture against the sound"), P->syncByContent);
+            form->row(T("Sync judged by"), by, by->widthNeeded(), T("the last two: hints only"));
+        }
         form->row(T("Sync: pass within (frames)"), numberField(*form, P->syncTolFrames, [P, ch](double v) { P->syncTolFrames = juce::jlimit(0.5, 10.0, v); ch(); }), 110, T("warn up to twice that; beyond: fail"));
         form->section(T("M&E (music & effects)"));
         form->row(T("Dialogue search"), toggle(*form, T("Search for voices"), P->meCheck, [P, ch](bool b) { P->meCheck = b; ch(); }), 160,
@@ -813,7 +832,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
                                         [P, ch](int i) { P->meSensitivity = i; ch(); }), 300, T("singing is always allowed"));
         if (!h.getStudio()) {   // Studio QC: no grading
         Grading* G = &P->grading;
-        form->section(T("Grading"));
+        form->section(T("Grade"));
         // a saved grading into this exercise, or this exercise's grading saved under a name
         {
             auto gp = loadGradingPresets();

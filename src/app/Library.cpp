@@ -1405,14 +1405,16 @@ void Library::syncFindings(Item& it, std::vector<Check>& checks, std::vector<Mar
         if (std::abs(f) < 0.25) return T("in sync");
         return TF(f > 0 ? "{1} frames late ({2} ms)" : "{1} frames early ({2} ms)", formatNumber(std::abs(f), 1), juce::String(juce::roundToInt(std::abs(sec) * 1000.0)));
     };
+    // only the methods Bernd chose for this exercise (Preset::syncBy...)
     // 1. against the reference
-    if (r.hasReference) {
+    if (r.hasReference && !p.isDisabled("sync")) {
         if (r.offset.found) add("sync", T("Sync to the reference"), framesText(r.offset.seconds), judge(r.offset.seconds * fps),
                                 std::abs(r.offset.seconds * fps) <= tol + 0.05 ? juce::String() : T("The whole sound sits off the reference: move it in the session and export again."));
         else add("sync", T("Sync to the reference"), T("not comparable"), Status::Info, T("The submission and the reference share too little sound to measure an offset."));
     }
     // 2. the sync mark
-    if (r.popTime >= 0 && r.flashTime >= 0) {
+    if (p.isDisabled("syncpop")) {}
+    else if (r.popTime >= 0 && r.flashTime >= 0) {
         const double d = r.popTime - r.flashTime;
         add("syncpop", T("Sync mark (2-pop)"), framesText(d), judge(d * fps), std::abs(d * fps) <= tol + 0.05 ? juce::String() : T("The 2-pop does not sit on the flash frame."));
         if (std::abs(d * fps) > tol + 0.05) {
@@ -1423,7 +1425,7 @@ void Library::syncFindings(Item& it, std::vector<Check>& checks, std::vector<Mar
     } else if (r.hasPicture && (r.popTime >= 0 || r.flashTime >= 0))
         add("syncpop", T("Sync mark (2-pop)"), r.popTime >= 0 ? T("2-pop found, no flash frame in the picture") : T("flash frame found, no 2-pop in the sound"), Status::Info, {});
     // 3. hints: picture events against transients (never a verdict)
-    if (r.hasPicture && r.pairs > 0) {
+    if (r.hasPicture && r.pairs > 0 && !p.isDisabled("synchint")) {
         juce::String v = TF("{1} of {2} picture events have a transient within one frame", r.inSync, r.pairs);
         if (std::abs(r.commonFrames) >= 1.0) v << " · "_u << TF(r.commonFrames > 0 ? "most come {1} frames late" : "most come {1} frames early", formatNumber(std::abs(r.commonFrames), 0));
         add("synchint", T("Sync hints"), v, Status::Info, T("Hints only: a cut does not need a sound, and a sound does not need a cut. Look at the markers."));
@@ -1431,6 +1433,21 @@ void Library::syncFindings(Item& it, std::vector<Check>& checks, std::vector<Mar
             if (h.time < 0 || h.time > it.report.durationSec) continue;
             Marker m; m.id = it.nextMarkerId++; m.time = h.time; m.status = Status::Info; m.automatic = true; m.check = "synchint"; m.value = h.frames;
             m.text = TF(h.frames > 0 ? "Sync? The nearest transient comes {1} frames after this picture event" : "Sync? The nearest transient comes {1} frames before this picture event", formatNumber(std::abs(h.frames), 1)).toStdString();
+            markers.push_back(m);
+        }
+    }
+    // 4. hints: movement in the picture (a hit, a stop, a start) against transients (never a verdict)
+    if (r.hasPicture && !p.isDisabled("synccontent")) {
+        const SyncPairs& c = r.content;
+        if (c.pairs > 0) {
+            juce::String v = TF("{1} of {2} movements in the picture have a transient within one frame", c.inSync, c.pairs);
+            if (std::abs(c.commonFrames) >= 1.0) v << " · "_u << TF(c.commonFrames > 0 ? "most come {1} frames late" : "most come {1} frames early", formatNumber(std::abs(c.commonFrames), 0));
+            add("synccontent", T("Sync: movement"), v, Status::Info, T("Hints only: MARK compares hits and sudden movements in the picture with the sound. Look at the markers."));
+        } else add("synccontent", T("Sync: movement"), T("no clear movement with a sound near it"), Status::Info, {});
+        for (const auto& h : c.hints) {
+            if (h.time < 0 || h.time > it.report.durationSec) continue;
+            Marker m; m.id = it.nextMarkerId++; m.time = h.time; m.status = Status::Info; m.automatic = true; m.check = "synccontent"; m.value = h.frames;
+            m.text = TF(h.frames > 0 ? "Sync? The nearest transient comes {1} frames after this movement" : "Sync? The nearest transient comes {1} frames before this movement", formatNumber(std::abs(h.frames), 1)).toStdString();
             markers.push_back(m);
         }
     }

@@ -141,6 +141,56 @@ std::vector<double> pictureEvents(const PictureTrack& p) {
     return out;
 }
 
+std::vector<double> motionEvents(const PictureTrack& p) {
+    std::vector<double> out;
+    const int n = (int)p.motion.size();
+    if (n < 5) return out;
+    // the cuts: no movement event in the frame of a cut or right next to it
+    std::vector<bool> cut((size_t)n, false);
+    for (double e : pictureEvents(p)) {
+        const int f = (int)std::lround(e * p.fps);
+        for (int k = f - 1; k <= f + 1; ++k) if (k >= 0 && k < n) cut[(size_t)k] = true;
+    }
+    for (int i = 2; i + 2 < n; ++i) {
+        if (cut[(size_t)i] || cut[(size_t)i + 1] || cut[(size_t)i - 1]) continue;
+        const float a = p.motion[(size_t)i - 1], m = p.motion[(size_t)i], b = p.motion[(size_t)i + 1], c = p.motion[(size_t)i + 2];
+        // a stop: clear movement over two frames, then (almost) still; the hit is the last moving frame
+        const bool stop = m >= 6.0f && a >= 0.5f * m && b <= 0.35f * m && c <= 0.5f * m;
+        // (starts of movement are left out: a swing or a step-off rarely has its sound on one frame)
+        if (!stop) continue;
+        const double t = (double)i / p.fps;
+        if (!out.empty() && t - out.back() < 0.2) continue;   // one event, not a burst of them
+        out.push_back(t);
+    }
+    return out;
+}
+
+// every picture event and the transient nearest to it (within 6 frames); pictureAt: where the picture starts in the file
+static SyncPairs pairUp(const std::vector<double>& events, const std::vector<double>& tr, double pictureAt, double fps) {
+    SyncPairs r;
+    const double frame = 1.0 / fps, reach = 6.0 * frame;
+    std::map<int, int> votes;
+    std::vector<SyncHint> all;
+    for (double e : events) {
+        const double t = e + pictureAt;
+        auto it = std::lower_bound(tr.begin(), tr.end(), t);
+        double best = 1e9;
+        if (it != tr.end()) best = *it - t;
+        if (it != tr.begin() && std::abs(*(it - 1) - t) < std::abs(best)) best = *(it - 1) - t;
+        if (std::abs(best) > reach) continue;
+        ++r.pairs;
+        const double f = best / frame;
+        if (std::abs(f) <= 1.0) ++r.inSync;
+        ++votes[(int)std::lround(f)];
+        all.push_back({ t, f });
+    }
+    // an offset most pairs share (at least 5 pairs, 60 % of them)
+    for (auto& v : votes)
+        if (v.first != 0 && r.pairs >= 5 && v.second * 10 >= r.pairs * 6) r.commonFrames = v.first;
+    for (auto& h : all) if (std::abs(h.frames) >= 1.5 && r.hints.size() < 12) r.hints.push_back(h);
+    return r;
+}
+
 std::vector<double> audioTransients(const Audio& a) {
     const std::vector<float> o = onsetEnvelope(a);
     std::vector<double> out;
@@ -168,28 +218,11 @@ SyncResult analyzeSync(const Audio& sub, const PictureTrack* pic, double picture
     r.popTime = findPop(sub);
     const double flash = findFlash(*pic);
     r.flashTime = flash >= 0 ? flash + pictureAt : -1.0;
-    // hints: every picture event and the transient nearest to it (within 6 frames)
-    const std::vector<double> ev = pictureEvents(*pic), tr = audioTransients(sub);
-    const double frame = 1.0 / r.fps, reach = 6.0 * frame;
-    std::map<int, int> votes;
-    std::vector<SyncHint> all;
-    for (double e : ev) {
-        const double t = e + pictureAt;
-        auto it = std::lower_bound(tr.begin(), tr.end(), t);
-        double best = 1e9;
-        if (it != tr.end()) best = *it - t;
-        if (it != tr.begin() && std::abs(*(it - 1) - t) < std::abs(best)) best = *(it - 1) - t;
-        if (std::abs(best) > reach) continue;
-        ++r.pairs;
-        const double f = best / frame;
-        if (std::abs(f) <= 1.0) ++r.inSync;
-        ++votes[(int)std::lround(f)];
-        all.push_back({ t, f });
-    }
-    // an offset most pairs share (at least 5 pairs, 60 % of them)
-    for (auto& v : votes)
-        if (v.first != 0 && r.pairs >= 5 && v.second * 10 >= r.pairs * 6) r.commonFrames = v.first;
-    for (auto& h : all) if (std::abs(h.frames) >= 1.5 && r.hints.size() < 12) r.hints.push_back(h);
+    // hints: the cuts, and the movement inside the shots, each against the transients
+    const std::vector<double> tr = audioTransients(sub);
+    const SyncPairs cuts = pairUp(pictureEvents(*pic), tr, pictureAt, r.fps);
+    r.pairs = cuts.pairs; r.inSync = cuts.inSync; r.commonFrames = cuts.commonFrames; r.hints = cuts.hints;
+    r.content = pairUp(motionEvents(*pic), tr, pictureAt, r.fps);
     return r;
 }
 

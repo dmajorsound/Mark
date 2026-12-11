@@ -82,6 +82,12 @@ struct Preset {
     // sync against the picture (check "sync"): the offset to the reference mix or the guide track of the exercise video,
     // the 2-pop against the flash frame, and hints where a transient misses a picture event by a few frames
     bool syncCheck = false;
+    // what the sync is judged by (Bernd chooses per exercise; all on by default):
+    //   syncByReference: the whole sound against the reference mix or the guide track ("sync", a verdict)
+    //   syncByPop:       the 2-pop against the flash frame ("syncpop", a verdict)
+    //   syncByTransients: picture cuts against the transients of the sound ("synchint", hints only)
+    //   syncByContent:   movement in the picture (hits, stops) against the sound ("synccontent", hints only)
+    bool syncByReference = true, syncByPop = true, syncByTransients = true, syncByContent = true;
     double syncTolFrames = 1.0;       // PASS within this many frames; WARN up to twice that; FAIL beyond
     // the assignment as the students got it (pasted from Moodle or read from a screenshot); the criteria can be drawn from it
     std::string assignment;

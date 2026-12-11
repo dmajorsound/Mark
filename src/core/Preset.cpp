@@ -61,7 +61,11 @@ static std::string channelText(int n) {
 bool Preset::isDisabled(const std::string& id) const {
     if (id == "music") return !musicCheck;   // the extra analyses are off unless switched on
     if (id == "sense") return !senseCheck;
-    if (id == "sync" || id == "syncpop" || id == "synchint") return !syncCheck;
+    // sync: the switch for the whole check, then the methods Bernd chose
+    if (id == "sync") return !syncCheck || !syncByReference;
+    if (id == "syncpop") return !syncCheck || !syncByPop;
+    if (id == "synchint") return !syncCheck || !syncByTransients;
+    if (id == "synccontent") return !syncCheck || !syncByContent;
     return std::find(disabledChecks.begin(), disabledChecks.end(), id) != disabledChecks.end();
 }
 

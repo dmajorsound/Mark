@@ -857,6 +857,26 @@ int main(int argc, char** argv) {
                 const juce::File f = out.getChildFile("34_criteria.png");
                 f.deleteFile();
                 if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                // the same window scrolled to the sync: what the sync is judged by
+                {
+                    std::function<juce::Component*(juce::Component*)> find = [&](juce::Component* x) -> juce::Component* {
+                        if (auto* b = dynamic_cast<juce::TextButton*>(x); b && b->getButtonText() == T("Movement")) return b;
+                        for (auto* k : x->getChildren()) if (auto* hit = find(k)) return hit;
+                        return nullptr;
+                    };
+                    auto* b = find(c);
+                    auto* v = b != nullptr ? b->findParentComponentOfClass<juce::Viewport>() : nullptr;   // the page's, not a text field's
+                    if (v != nullptr && b != nullptr && v->getViewedComponent() != nullptr) {
+                        const int y = v->getViewedComponent()->getLocalPoint(b, juce::Point<int>()).y;
+                        v->setViewPosition(0, std::max(0, y - 200));
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                        const auto img2 = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                        const juce::File f2 = out.getChildFile("34b_criteria_sync.png");
+                        f2.deleteFile();
+                        if (auto os = f2.createOutputStream()) png.writeImageToStream(img2, *os);
+                        v->setViewPosition(0, 0);
+                    }
+                }
                 // changes in the criteria window show on the Start page at once (one preset, both ways):
                 // copies 80 -> 100 %, true peak -1 -> -2 dBTP, sample rate 96 kHz, typed into the window as Bernd would
                 std::function<void(juce::Component*, std::function<void(juce::Component*)>)> walk = [&](juce::Component* comp, std::function<void(juce::Component*)> fn) {

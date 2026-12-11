@@ -690,6 +690,53 @@ int main() {
         splitName("Anna Maria Huber", f, l);
         check(f == "Anna Maria" && l == "Huber", "names: 'Anna Maria Huber' -> Anna Maria / Huber");
     }
+    // ---- criterion keys: the points stay with their criterion when criteria are added, removed or moved ----
+    {
+        Grading g = Grading::standard();
+        check(g.criteria[0].id == "c1" && g.criteria[2].id == "c3", "criteria: keys by position for the standard grading");
+        ReviewInput in;
+        in.points = { 30, 20, -1 };   // an older review: by position
+        alignPoints(g, in);
+        check(in.pointsById.count("c1") && in.pointsById["c2"] == 20 && !in.pointsById.count("c3"), "criteria: an older review is read by position");
+        // a new criterion in the middle: the points of the others stay where they belong
+        Criterion n; n.id = newCriterionId(); n.name = "Sync"; n.maxPoints = 5;
+        g.criteria.insert(g.criteria.begin() + 1, n);
+        alignPoints(g, in);
+        check(in.points.size() == 4 && in.points[0] == 30 && in.points[1] < 0 && in.points[2] == 20, "criteria: inserted in the middle, the points stay with their criterion");
+        // removed and back: the points come back
+        Criterion gone = g.criteria[2];
+        g.criteria.erase(g.criteria.begin() + 2);
+        alignPoints(g, in);
+        check(in.points.size() == 3 && in.points[0] == 30 && in.points[1] < 0 && in.points[2] < 0, "criteria: removed, the others keep theirs");
+        g.criteria.insert(g.criteria.begin(), gone);
+        alignPoints(g, in);
+        check(in.points[0] == 20 && in.points[1] == 30, "criteria: back (moved to the top), its points come back");
+        // a point cleared by hand is gone from the map
+        in.points[0] = -1; alignPoints(g, in);
+        check(!in.pointsById.count(gone.id), "criteria: a cleared point is forgotten");
+        // duplicates and missing keys
+        Grading d; d.criteria = { { "x", "A", 1, {} }, { "x", "B", 1, {} }, { "", "C", 1, {} } };
+        ensureCriterionIds(d);
+        check(d.criteria[0].id == "x" && d.criteria[1].id != "x" && d.criteria[2].id == "c3", "criteria: a key used twice gets a new one");
+    }
+    // ---- points changed after grading: Bernd's own points scaled along ----
+    {
+        Grading a = Grading::standard(); a.mode = Grading::Mode::Points; a.pointsMax = 5; a.passPoints = 3; a.pointsRounding = 0.5;
+        Grading b = a; b.pointsMax = 10;
+        ReviewInput in; in.exercisePoints = 4;
+        bool t = false;
+        ReviewInput r = rescaledInput(in, a, b, &t);
+        check(t && r.exercisePoints == 8, "rescale: 4 of 5 -> 8 of 10");
+        check(rescaledPassPoints(a, b) == 6, "rescale: passed from 3 of 5 -> 6 of 10");
+        Grading c = a; c.pointsMax = 12;
+        check(rescaledInput(in, a, c).exercisePoints == 9.5, "rescale: 4 of 5 -> 9.5 of 12 (rounded to 0.5)");
+        ReviewInput none; bool t2 = true; rescaledInput(none, a, b, &t2);
+        check(!t2, "rescale: nothing given by hand, nothing touched");
+        Grading d = a; d.criteria[1].maxPoints = 60;   // Sound design 30 -> 60
+        ReviewInput cr; cr.points = { -1, 15, 20 };
+        ReviewInput rc = rescaledInput(cr, a, d, &t);
+        check(t && rc.pointsById["c2"] == 30 && rc.pointsById["c3"] == 20, "rescale: a criterion 30 -> 60, its 15 -> 30, the others stay");
+    }
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);
     return failures ? 1 : 0;
 }

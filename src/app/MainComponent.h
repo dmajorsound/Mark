@@ -179,6 +179,7 @@ private:
     ProjectView project;   // the student's REAPER project under the player (when the file has one)
     bool showsProject() const;
     int startCardHeight() const;
+    juce::Rectangle<int> startCard(juce::Rectangle<int> body) const;
     Meters meters;   // peak meters left of the viewer
     WorkList work { lib };
     Findings findings { lib };
@@ -211,6 +212,34 @@ private:
     juce::String lastSessionJson;
     juce::TextButton resumeBtn;
     juce::var lastSession;                 // read at the start
+    // ---- the grading folder (Bewertungsmappe): one exercise in a folder of its own ----
+    // In it: the list of files (where they are; they are not copied), this exercise's settings and criteria (its own
+    // copy: changing a preset later does not change it), every review and voice note. File(): none is open (the
+    // reviews are then kept in the data folder, as before).
+    juce::File folioDir;
+    juce::String folioJsonSaved;
+    juce::StringArray folioMissing;        // files of the folder not found when it was opened (kept in its list)           // what was written last (written again only when something changed)
+    static juce::File folioFile(const juce::File& dir) { return dir.getChildFile("MARK grading folder.json"); }   // i18n: no
+    static bool isFolio(const juce::File& dir) { return folioFile(dir).existsAsFile(); }
+    void newFolio();                       // asks for a name and a place; the files in the list come along
+    void makeFolio(const juce::File& dir); // the list (and its reviews) into this new folder
+    void chooseFolio();                    // "Open a grading folder ..."
+    void openFolio(const juce::File& dir);
+    void closeFolio();                     // the list emptied: no folder open any more
+    void saveFolio(const juce::var& session);
+    juce::StringArray recentFolios() const;   // newest first, only those still there
+    void rememberFolio(const juce::File& dir);
+    void updateFolioButtons();
+    juce::TextButton folioContinueBtn, folioMoreBtn, folioNewBtn, folioOpenBtn;
+    // points changed after grading: the grading as it was, and when it last changed (the dialog waits until the
+    // typing has stopped)
+    Grading gradeBase;
+    juce::String gradeBaseKey, gradeSeenKey;
+    int gradeBasePreset = -1;
+    double gradeChangedAt = 0.0;
+    bool gradeAsking = false;
+    void watchGrading();                   // from the timer
+    void askRescale(const Grading& from, const Grading& to);
     void saveSession();
     void resumeSession();
     static juce::File sessionFile();
@@ -248,6 +277,10 @@ public:
     void importSettingsFile();
     SettingsWindow* settingsWindowForTests() { return settingsWin.get(); }
     void refreshAllForTests() { refreshAll(); }
+    void makeFolioForTests(const juce::File& d) { makeFolio(d); }
+    void openFolioForTests(const juce::File& d) { openFolio(d); }
+    juce::File folioForTests() const { return folioDir; }
+    void askRescaleForTests(const Grading& from, const Grading& to) { askRescale(from, to); }
     CriteriaWindow* criteriaWindowForTests() { openCriteria(); return criteriaWin.get(); }
     void showSideTab(int t);   // 0 Findings, 1 Grade (F / G)
     // after an export: a small window with "Show in Finder" and "Finish the review ..."

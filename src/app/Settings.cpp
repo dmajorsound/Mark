@@ -26,7 +26,7 @@ juce::var gradingToVar(const Grading& g) {
     juce::Array<juce::var> cs;
     for (const auto& c : g.criteria) {
         auto* co = new juce::DynamicObject();
-        co->setProperty("name", u(c.name)); co->setProperty("maxPoints", c.maxPoints);
+        co->setProperty("id", u(c.id)); co->setProperty("name", u(c.name)); co->setProperty("maxPoints", c.maxPoints);
         juce::Array<juce::var> ch; for (auto& k : c.checks) ch.add(u(k));
         co->setProperty("checks", ch);
         cs.add(juce::var(co));
@@ -50,11 +50,12 @@ Grading gradingFromVar(const juce::var& g) {
     if (auto* a = g["criteria"].getArray()) {
         G.criteria.clear();
         for (auto& c : *a) {
-            Criterion cr; cr.name = s8(c["name"].toString()); cr.maxPoints = num(c, "maxPoints", 10);
+            Criterion cr; cr.id = s8(c["id"].toString()); cr.name = s8(c["name"].toString()); cr.maxPoints = num(c, "maxPoints", 10);
             if (auto* ch = c["checks"].getArray()) for (auto& k : *ch) cr.checks.push_back(s8(k.toString()));
             G.criteria.push_back(cr);
         }
     }
+    ensureCriterionIds(G);   // presets from before the keys: "c1", "c2" ... (as their reviews counted)
     return G;
 }
 
@@ -913,7 +914,7 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             rowChildren.add(name); rowChildren.add(pts); rowChildren.add(checks); rowChildren.add(rm);
         }
         auto* addC = form->own(new juce::TextButton(T("Add a criterion")));
-        addC->onClick = [this, G] { G->criteria.push_back({ s8(T("New criterion")), 10.0, {} }); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };
+        addC->onClick = [this, G] { G->criteria.push_back({ newCriterionId(), s8(T("New criterion")), 10.0, {} }); juce::MessageManager::callAsync([sp = juce::Component::SafePointer<PresetsPage>(this)] { if (sp) sp->changed(true); }); };
         form->row("", addC, 170);
         }
         vp.setViewedComponent(form, false);

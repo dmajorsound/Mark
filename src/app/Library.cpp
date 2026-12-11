@@ -197,6 +197,7 @@ bool Library::decodeItem(const juce::File& f, const juce::Array<juce::File>& par
 Library::Library() : alive(std::make_shared<std::atomic<bool>>(true)) {
     // the built-in presets, with the quick selection first (setPresets adds it); the quick selection is used
     presetList = Preset::builtIn();
+    for (auto& x : presetList) ensureCriterionIds(x.grading);
     setPresets(presetList, -1);
     preset = quickIndex();
 }
@@ -1477,6 +1478,7 @@ void Library::resetReview(Item& it, bool withMarkers) {
     it.comment.clear();
     it.qcChoice = -1;
     it.reviewed = false;
+    it.criteriaSeen.clear();
     it.ignoredChecks.clear();
     it.checkByHand.clear();
     if (withMarkers) it.deletedAutos.clear();   // the deleted automatic markers come back
@@ -1579,6 +1581,7 @@ void Library::setPresets(std::vector<Preset> p, int index) {
     // the Start page has no phase tile any more: the correlation check is off in the quick selection (Settings > Presets has it)
     for (auto& x : p)
         if (x.quick && x.quickVersion < 2) { x.quickVersion = 2; if (!x.isDisabled("phase")) x.disabledChecks.push_back("phase"); }
+    for (auto& x : p) ensureCriterionIds(x.grading);   // every criterion has its key (the points are kept under it)
     presetList = std::move(p);
     preset = -1;
     setPreset(juce::jlimit(0, (int)presetList.size() - 1, index));
@@ -1598,7 +1601,7 @@ void Library::setScale(const GradeScale& s) {
 
 void Library::computeResult(Item& it) {
     const Grading& g = presetList[(size_t)preset].grading;
-    it.input.points.resize(g.criteria.size(), -1.0);
+    alignPoints(g, it.input);   // the points given stay with their criterion (by key), whatever changed in the list
     it.result = mark::computeResult(g, gradeScale, it.checks, it.qc(), it.input);
 }
 
@@ -1616,7 +1619,60 @@ void Library::saveDirtyReviews() {
 juce::File Library::reviewFileFor(const Item& it) const {
     const juce::String key = it.file.getFileNameWithoutExtension().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-").substring(0, 60)   // i18n: no
                            + "_" + juce::String::toHexString(it.file.getFullPathName().hashCode64());
-    return appDataFolder().getChildFile("Reviews").getChildFile(key + ".json");
+    return reviewsFolderInUse().getChildFile(key + ".json");
+}
+
+juce::File Library::reviewsFolderInUse() const {
+    return reviewsFolder != juce::File() ? reviewsFolder : appDataFolder().getChildFile("Reviews");
+}
+
+void Library::copyReviewsTo(const juce::File& folder) {
+    saveDirtyReviews();
+    std::vector<std::pair<Item*, juce::File>> old;
+    for (auto& it : items) old.push_back({ it.get(), reviewFileFor(*it) });
+    reviewsFolder = folder;
+    folder.createDirectory();
+    for (auto& [it, from] : old) {
+        const juce::File to = reviewFileFor(*it);
+        if (from.existsAsFile() && from != to) from.copyFileTo(to);
+        for (auto& m : it->markers) {   // the voice notes come along
+            const juce::File n(juce::String::fromUTF8(m.voiceNote.c_str()));
+            if (m.voiceNote.empty() || !n.existsAsFile()) continue;
+            const juce::File nn = voiceNoteFile(*it, m.id);
+            nn.getParentDirectory().createDirectory();
+            if (n != nn && n.copyFileTo(nn)) m.voiceNote = nn.getFullPathName().toStdString();
+        }
+        if (it->state == Item::State::Ready) reviewChanged(*it);   // written there (also when nothing was saved yet)
+    }
+    saveDirtyReviews();
+}
+
+std::vector<int> Library::openCriteria(const Item& it) const {
+    std::vector<int> open;
+    if (!it.reviewed || studioMode) return open;
+    const Grading& g = presetList[(size_t)preset].grading;
+    for (size_t i = 0; i < g.criteria.size(); ++i) {
+        const auto& id = g.criteria[i].id;
+        if (!it.criteriaSeen.count(id) && !it.input.pointsById.count(id)) open.push_back((int)i);
+    }
+    return open;
+}
+
+int Library::handPointsTouched(const Grading& from, const Grading& to) const {
+    int n = 0;
+    for (const auto& up : items) { bool t = false; rescaledInput(up->input, from, to, &t); if (t) ++n; }
+    return n;
+}
+
+void Library::rescaleHandPoints(const Grading& from, const Grading& to) {
+    for (auto& up : items) {
+        bool t = false;
+        ReviewInput in = rescaledInput(up->input, from, to, &t);
+        if (!t) continue;
+        up->input = in;
+        reviewChanged(*up);
+    }
+    if (onChange) onChange();
 }
 
 juce::File Library::voiceNoteFile(const Item& it, int markerId) const {
@@ -1634,6 +1690,7 @@ void Library::saveReview(Item& it) {
     o->setProperty("exercisePoints", it.input.exercisePoints);
     o->setProperty("waiveLate", it.input.waiveLate);
     o->setProperty("reviewed", it.reviewed);
+    if (it.reviewed) { juce::Array<juce::var> cs; for (auto& c : it.criteriaSeen) cs.add(juce::String(c)); o->setProperty("criteriaSeen", cs); }
     o->setProperty("dolbyProgramme", it.dolbyProgramme);
     if (it.pictureOff) o->setProperty("pictureOff", true);
     if (!it.deletedAutos.empty()) {
@@ -1685,8 +1742,12 @@ void Library::saveReview(Item& it) {
     }
     if (it.reel && !it.reel->clips.empty()) o->setProperty("picture", it.reel->toVar());
     juce::Array<juce::var> pts;
+    alignPoints(presetList[(size_t)preset].grading, it.input);
     for (double p : it.input.points) pts.add(p);
-    o->setProperty("points", pts);
+    o->setProperty("points", pts);   // (read by older MARK versions)
+    auto* byId = new juce::DynamicObject();   // the points by criterion key: what this version reads
+    for (auto& [id, v] : it.input.pointsById) byId->setProperty(juce::Identifier(juce::String(id)), v);
+    o->setProperty("pointsById", juce::var(byId));
     juce::Array<juce::var> ms;
     for (const auto& m : it.markers) {
         auto* mo = new juce::DynamicObject();
@@ -1704,7 +1765,21 @@ void Library::saveReview(Item& it) {
 }
 
 void Library::loadReview(Item& it) {
-    const juce::File f = reviewFileFor(it);
+    juce::File f = reviewFileFor(it);
+    if (!f.existsAsFile() && reviewsFolder != juce::File()) {
+        // a grading folder: the review of this file from before (in the data folder) comes along the first time
+        const juce::File old = appDataFolder().getChildFile("Reviews").getChildFile(f.getFileName());
+        if (old.existsAsFile()) {
+            f.getParentDirectory().createDirectory();
+            old.copyFileTo(f);
+            // and its voice notes
+            const juce::File oldNotes = old.getParentDirectory().getChildFile("Notes");
+            for (const auto& e : juce::RangedDirectoryIterator(oldNotes, false, f.getFileNameWithoutExtension() + "_note*.wav", juce::File::findFiles)) {   // i18n: no
+                f.getParentDirectory().getChildFile("Notes").createDirectory();
+                e.getFile().copyFileTo(f.getParentDirectory().getChildFile("Notes").getChildFile(e.getFile().getFileName()));
+            }
+        }
+    }
     if (!f.existsAsFile()) return;
     const juce::var v = juce::JSON::parse(f);
     if (!v.isObject()) return;
@@ -1715,6 +1790,10 @@ void Library::loadReview(Item& it) {
     it.input.exercisePoints = v.hasProperty("exercisePoints") ? (double)v["exercisePoints"] : -1.0;
     it.input.waiveLate = (bool)v["waiveLate"];
     it.reviewed = (bool)v["reviewed"];
+    it.criteriaSeen.clear();
+    if (auto* cs = v["criteriaSeen"].getArray()) for (auto& c : *cs) it.criteriaSeen.insert(c.toString().toStdString());
+    else if (it.reviewed)   // a review from before: the criteria there now count as seen
+        for (const auto& c : presetList[(size_t)preset].grading.criteria) it.criteriaSeen.insert(c.id);
     it.pictureOff = (bool)v["pictureOff"];
     it.deletedAutos.clear();
     if (auto* da = v["deletedMarkers"].getArray()) for (auto& e : *da) it.deletedAutos.push_back({ e["check"].toString().toStdString(), (double)e["time"] });
@@ -1765,8 +1844,12 @@ void Library::loadReview(Item& it) {
         it.report.sense = r;
         apply(it);
     }
-    it.input.points.clear();
-    if (auto* a = v["points"].getArray()) for (auto& p : *a) it.input.points.push_back((double)p);
+    it.input.points.clear(); it.input.pointIds.clear(); it.input.pointsById.clear();
+    if (auto* byId = v["pointsById"].getDynamicObject()) {
+        for (auto& e : byId->getProperties()) it.input.pointsById[e.name.toString().toStdString()] = (double)e.value;
+    } else if (auto* a = v["points"].getArray()) {
+        for (auto& p : *a) it.input.points.push_back((double)p);   // an older review: by position (c1, c2 ...)
+    }
     if (auto* a = v["markers"].getArray()) {
         for (auto& mv : *a) {
             Marker m;

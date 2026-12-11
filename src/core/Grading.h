@@ -2,6 +2,7 @@
 // MARK core: grading. Criteria with points, the automatic suggestion from the checks, grade (scale from the settings)
 // or exercise points, pass rules and the late penalty. Plain C++, no JUCE.
 #include "Preset.h"
+#include <map>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,12 @@ struct GradeScale {
 
 // what Bernd decided for one submission (the suggestion is used where he set nothing)
 struct ReviewInput {
-    std::vector<double> points;        // per criterion; < 0 = take the suggestion
+    std::vector<double> points;        // per criterion, in the grading's order; < 0 = take the suggestion
+    // the key of the criterion each entry of points belongs to (the order the points were given in); empty: by
+    // position (reviews from before the keys)
+    std::vector<std::string> pointIds;
+    // every point given, by criterion key: also of criteria that are gone now (they come back when the criterion does)
+    std::map<std::string, double> pointsById;
     double exercisePoints = -1.0;      // Points mode: the total Bernd gives; < 0 = take MARK's suggestion
     int lateDays = 0;
     bool waiveLate = false;
@@ -46,6 +52,16 @@ struct Result {
     double suggestedExercisePoints = 0;
     bool pointsGiven = false;          // Bernd typed the total
 };
+
+// puts the points given in the order of the grading's criteria (by key), after criteria were added, removed or moved
+void alignPoints(const Grading& g, ReviewInput& in);
+
+// the maximum or a criterion's points changed after grading: Bernd's own points as the same share of the new
+// maximum (4 of 5 -> 8 of 10), the total rounded to the grading's rounding, criteria to 0.5; the suggestions are
+// computed anew anyway. touched: whether anything of Bernd's own changed
+ReviewInput rescaledInput(const ReviewInput& in, const Grading& from, const Grading& to, bool* touched = nullptr);
+// the pass limit (points) the same way: 3 of 5 -> 6 of 10
+double rescaledPassPoints(const Grading& from, const Grading& to);
 
 Result computeResult(const Grading& g, const GradeScale& scale, const std::vector<Check>& checks, Verdict qc, const ReviewInput& in);
 

@@ -108,9 +108,14 @@ GradePanel::GradePanel(Library& l) : lib(l) {
         if (!it || loading) return;
         const juce::String t = content.total.getText().replaceCharacter(',', '.').trim();
         it->input.exercisePoints = t.isEmpty() ? -1.0 : t.getDoubleValue();
+        seeAllCriteria(*it);   // the total covers every criterion: none is open any more
         changed();
     };
-    content.total.onReturnKey = [this] { if (onPointsDone) onPointsDone(); };
+    content.total.onReturnKey = [this] {
+        // Return confirms the total, also for criteria added after the review
+        if (Item* it = lib.current(); it && !lib.openCriteria(*it).empty()) { seeAllCriteria(*it); changed(); refresh(); }
+        if (onPointsDone) onPointsDone();
+    };
     content.addAndMakeVisible(content.total);
     content.late.setInputRestrictions(2, "0123456789");
     content.late.setJustification(juce::Justification::centred);
@@ -181,13 +186,23 @@ void GradePanel::rebuildCriteria() {
         e->onTextChange = [this, i, e] {
             Item* it = lib.current();
             if (!it || loading) return;
-            it->input.points.resize(std::max(it->input.points.size(), i + 1), -1.0);
+            const Grading& gr = lib.presets()[(size_t)lib.presetIndex()].grading;
+            alignPoints(gr, it->input);   // the entries in the order of the criteria shown
+            if (i >= it->input.points.size()) return;
             const juce::String t = e->getText().replaceCharacter(',', '.').trim();
             it->input.points[i] = t.isEmpty() ? -1.0 : t.getDoubleValue();
+            if (i < gr.criteria.size()) it->criteriaSeen.insert(gr.criteria[i].id);
             changed();
         };
         // Return: the next criterion; after the last one, the next file to review
         e->onReturnKey = [this, i] {
+            // Return confirms the criterion (also MARK's suggestion): it is no longer open
+            const Grading& gr = lib.presets()[(size_t)lib.presetIndex()].grading;
+            if (Item* it = lib.current(); it && i < gr.criteria.size() && !it->criteriaSeen.count(gr.criteria[i].id)) {
+                it->criteriaSeen.insert(gr.criteria[i].id);
+                changed();
+                refresh();
+            }
             if ((int)i + 1 < content.points.size()) { content.points[(int)i + 1]->grabKeyboardFocus(); content.points[(int)i + 1]->selectAll(); }
             else if (onPointsDone) onPointsDone();
         };
@@ -227,8 +242,13 @@ void GradePanel::refresh() {
         auto* e = content.points[i];
         const double given = ready && i < (int)it->input.points.size() ? it->input.points[(size_t)i] : -1.0;
         e->setText(given >= 0 ? juce::String(formatNumber(given, 2)) : juce::String(), false);
-        // MARK's suggestion, dimmed: it counts until Bernd types a value
-        e->setTextToShowWhenEmpty(ready && i < (int)it->result.suggested.size() ? juce::String(formatNumber(it->result.suggested[(size_t)i], 1)) : juce::String("-"), p.mu.withAlpha(0.6f));
+        // MARK's suggestion, dimmed: it counts until Bernd types a value. A criterion added after the review: "open"
+        const bool open = ready && isOpen(*it, i);
+        e->setTextToShowWhenEmpty(ready && i < (int)it->result.suggested.size() ? (open ? TF("open {1}", formatNumber(it->result.suggested[(size_t)i], 1))
+                                                                                         : juce::String(formatNumber(it->result.suggested[(size_t)i], 1)))
+                                                                                 : juce::String("-"), open ? p.warn : p.mu.withAlpha(0.6f));
+        e->getProperties().set("hint", open ? TF("{1}: added after this review. Type the points, or Return takes MARK's suggestion", T(juce::String::fromUTF8(lib.presets()[(size_t)lib.presetIndex()].grading.criteria[(size_t)i].name.c_str())))
+                                            : TF("{1}: points (empty = MARK's suggestion)", T(juce::String::fromUTF8(lib.presets()[(size_t)lib.presetIndex()].grading.criteria[(size_t)i].name.c_str()))));
         e->setEnabled(ready);
     }
     content.total.setText(ready && it->input.exercisePoints >= 0 ? juce::String(formatNumber(it->input.exercisePoints, 2)) : juce::String(), false);
@@ -285,15 +305,29 @@ bool GradePanel::startPoints(juce::juce_wchar digit) {
     return true;
 }
 
+void GradePanel::seeAllCriteria(Item& it) {
+    for (const auto& c : lib.presets()[(size_t)lib.presetIndex()].grading.criteria) it.criteriaSeen.insert(c.id);
+}
+
+bool GradePanel::isOpen(const Item& it, int criterion) const {
+    const auto o = lib.openCriteria(it);
+    return std::find(o.begin(), o.end(), criterion) != o.end();
+}
+
 void GradePanel::changed() {
     if (Item* it = lib.current()) {
+        if (!it->reviewed)   // the review begins: every criterion there now is seen
+            for (const auto& c : lib.presets()[(size_t)lib.presetIndex()].grading.criteria) it->criteriaSeen.insert(c.id);
         it->reviewed = true;
         lib.reviewChanged(*it);
         // the QC buttons and the suggestions follow
         loading = true;
         for (int i = 0; i < 3; ++i) content.qcButtons[i].setToggleState(it->qc() == (Verdict)i, juce::dontSendNotification);
-        for (int i = 0; i < content.points.size() && i < (int)it->result.suggested.size(); ++i)
-            content.points[i]->setTextToShowWhenEmpty(juce::String(formatNumber(it->result.suggested[(size_t)i], 1)), pal().mu.withAlpha(0.6f));
+        for (int i = 0; i < content.points.size() && i < (int)it->result.suggested.size(); ++i) {
+            const bool open = isOpen(*it, i);
+            content.points[i]->setTextToShowWhenEmpty(open ? TF("open {1}", formatNumber(it->result.suggested[(size_t)i], 1)) : juce::String(formatNumber(it->result.suggested[(size_t)i], 1)),
+                                                      open ? pal().warn : pal().mu.withAlpha(0.6f));
+        }
         content.total.setTextToShowWhenEmpty(juce::String(formatNumber(it->result.suggestedExercisePoints, 2)), pal().mu.withAlpha(0.6f));
         loading = false;
     }
@@ -413,7 +447,15 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         g.setFont(uiFont(12.5f)); g.setColour(p.ink);
         const juce::String what = ready && it->result.pointsGiven ? TF("Given · MARK: {1}", formatNumber(it->result.suggestedExercisePoints, 2))
                                                                    : T("MARK's suggestion");
-        g.drawText(what, tr, juce::Justification::centredLeft, true);
+        // criteria added after this review: named under it, until Bernd types the total or confirms it with Return
+        juce::StringArray added;
+        if (ready) for (int i : owner.lib.openCriteria(*it)) added.add(T(juce::String::fromUTF8(gr.criteria[(size_t)i].name.c_str())));
+        if (added.isEmpty()) g.drawText(what, tr, juce::Justification::centredLeft, true);
+        else {
+            g.drawText(what, tr.removeFromTop(tr.getHeight() / 2).withTrimmedTop(2), juce::Justification::bottomLeft, true);
+            g.setFont(uiFont(11.5f)); g.setColour(p.warn);
+            g.drawText(TF("New: {1} · please check", added.joinIntoString(", ")), tr.withTrimmedBottom(2), juce::Justification::topLeft, true);
+        }
     }
     for (size_t i = 0; i < critRows.size() && i < gr.criteria.size(); ++i) {
         auto cr = critRows[i];

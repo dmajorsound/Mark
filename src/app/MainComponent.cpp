@@ -1501,7 +1501,11 @@ SettingsHost MainComponent::settingsHost() {
         h.setDefaultTc = [this](double v) { lib.setDefaultTcStart(v); saveSettings(); refreshAll(); };
         h.getUiScale = [this] { return uiScale; };
         h.setUiScale = [this](float f) { setUiScale(f); };
-        h.presetsChanged = [this] { saveSettings(); refreshAll(); };
+        h.presetsChanged = [this] {
+            saveSettings(); refreshAll();
+            quickSetup.refresh();   // the Start page shows what the criteria window / the settings changed (one preset, both ways)
+            resized(); repaint();
+        };
         h.scaleChanged = [this] { saveSettings(); refreshAll(); };
         h.moveDataFolder = [this](juce::File to) { moveDataFolderTo(to); };
         h.exportSettings = [this] { exportSettingsFile(); };

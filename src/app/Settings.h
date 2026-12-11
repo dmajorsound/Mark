@@ -35,6 +35,12 @@ bool loadPresets(std::vector<Preset>& out);
 void savePresets(const std::vector<Preset>& p);
 void fillPresetCombo(juce::ComboBox& c, const std::vector<Preset>& ps, bool withQuick);   // grouped by folder
 
+// the sample rates a preset can ask for (the Start page and the criteria window use the same list):
+// index 0 = any, then 44.1, 48, 88.2, 96, 176.4, 192 kHz; a submission passes only at exactly this rate
+juce::StringArray sampleRateNames();
+double sampleRateAt(int index);          // 0 = any
+int sampleRateIndex(double rate);        // the nearest entry of the list
+
 class SettingsWindow : public juce::DocumentWindow {
 public:
     SettingsWindow(SettingsHost host, int page = 0);

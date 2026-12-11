@@ -195,6 +195,17 @@ void savePresets(const std::vector<Preset>& ps) {
     presetsFile().replaceWithText(juce::JSON::toString(juce::var(o)));
 }
 
+// ---- the sample rates of the delivery rules (Start page and criteria window) ----
+static const double kRates[] = { 0.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0 };
+juce::StringArray sampleRateNames() { return { T("any"), T("44.1 kHz"), T("48 kHz"), T("88.2 kHz"), T("96 kHz"), T("176.4 kHz"), T("192 kHz") }; }
+double sampleRateAt(int index) { return index >= 0 && index < (int)std::size(kRates) ? kRates[index] : 0.0; }
+int sampleRateIndex(double rate) {
+    if (rate <= 0) return 0;
+    int best = 1;
+    for (int i = 1; i < (int)std::size(kRates); ++i) if (std::abs(kRates[i] - rate) < std::abs(kRates[best] - rate)) best = i;
+    return best;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // a page of labelled rows (label left, control right), with section titles; scrolls when it is taller than the window
 namespace {
@@ -562,7 +573,14 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
         list.updateContent(); list.selectRow(current);
     }
     // the presets changed elsewhere (the Start page): take them over
-    void reload() { work = h.lib->presets(); if (current >= (int)work.size()) current = (int)work.size() - 1; buildForm(); }
+    void reload() {
+        work = h.lib->presets();
+        if (single) current = h.lib->presetIndex();   // the criteria window follows the selection of the Start page
+        if (current >= (int)work.size()) current = (int)work.size() - 1;
+        const auto pos = vp.getViewPosition();        // stay where Bernd was in the form
+        buildForm();
+        vp.setViewPosition(pos);
+    }
     // reads the assignment text into the preset: delivery rules and criteria (a draft, everything stays editable)
     void readAssignment() {
         Preset* P = &work[(size_t)current];
@@ -758,8 +776,8 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
             form->tall(sheet, 40);
         }
         form->section(T("Delivery"));
-        const int rateIdx = P->sampleRate <= 0 ? 0 : P->sampleRate < 46000 ? 1 : P->sampleRate < 90000 ? 2 : 3;
-        form->row(T("Sample rate"), choice(*form, { T("any"), T("44.1 kHz"), T("48 kHz"), T("96 kHz") }, rateIdx, [P, ch](int i) { P->sampleRate = i == 0 ? 0.0 : i == 1 ? 44100.0 : i == 2 ? 48000.0 : 96000.0; ch(); }), 160);
+        form->row(T("Sample rate"), choice(*form, sampleRateNames(), sampleRateIndex(P->sampleRate), [P, ch](int i) { P->sampleRate = sampleRateAt(i); ch(); }), 160,
+                  T("only exactly this rate passes"));
         form->row(T("Bit depth at least"), choice(*form, { T("any"), T("16 bit"), T("24 bit"), T("32 bit") }, P->minBits <= 0 ? 0 : P->minBits <= 16 ? 1 : P->minBits <= 24 ? 2 : 3,
                                                 [P, ch](int i) { P->minBits = i == 0 ? 0 : i == 1 ? 16 : i == 2 ? 24 : 32; ch(); }), 160);
         form->row(T("Channels"), choice(*form, { T("any"), T("Mono"), T("Stereo"), "5.1" }, P->channels <= 0 ? 0 : P->channels == 1 ? 1 : P->channels == 2 ? 2 : 3,
@@ -992,12 +1010,36 @@ SettingsWindow::SettingsWindow(SettingsHost host, int pg) : juce::DocumentWindow
 }
 
 // the criteria of one preset in a window of its own (the Start page opens it for the quick selection)
+// Every change counts at once (saved, and the Start page shows it); "Done" only closes the window.
 struct CriteriaContent : juce::Component {
     SettingsHost host;
     PresetsPage page;
-    CriteriaContent(SettingsHost h, int index) : host(std::move(h)), page(host, index) { addAndMakeVisible(page); }
-    void resized() override { page.setBounds(getLocalBounds()); }
-    void paint(juce::Graphics& g) override { g.fillAll(pal().pn); }
+    juce::Label note;
+    juce::TextButton done { T("Done") };
+    CriteriaContent(SettingsHost h, int index) : host(std::move(h)), page(host, index) {
+        addAndMakeVisible(page);
+        note.setText(T("Every change counts at once and is saved; the Start page shows it too."), juce::dontSendNotification);
+        note.setFont(uiFont(12.0f));
+        note.setColour(juce::Label::textColourId, pal().mu);
+        addAndMakeVisible(note);
+        done.getProperties().set("hint", T("Close the window (everything is already saved)"));
+        done.onClick = [this] { if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) w->setVisible(false); };
+        addAndMakeVisible(done);
+    }
+    void resized() override {
+        auto r = getLocalBounds();
+        auto bar = r.removeFromBottom(52).reduced(20, 10);
+        done.setBounds(bar.removeFromRight(120));
+        bar.removeFromRight(12);
+        note.setBounds(bar);
+        page.setBounds(r);
+    }
+    void paint(juce::Graphics& g) override {
+        g.fillAll(pal().pn);
+        g.setColour(pal().ln);
+        g.fillRect(0, getHeight() - 52, getWidth(), 1);   // a line above the bar
+    }
+    void lookAndFeelChanged() override { note.setColour(juce::Label::textColourId, pal().mu); }
 };
 
 CriteriaWindow::CriteriaWindow(SettingsHost host, int presetIndex) : juce::DocumentWindow(T("Assessment criteria"), pal().pn, closeButton) {

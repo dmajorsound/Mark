@@ -842,6 +842,7 @@ int main(int argc, char** argv) {
             auto ps = mc.library().presets();
             const int q = mc.library().quickIndex();
             ps[(size_t)q].material = 1; ps[(size_t)q].syncCheck = true;
+            ps[(size_t)q].dupPercent = 80.0; ps[(size_t)q].truePeakMax = -1.0; ps[(size_t)q].truePeakWarn = 0.0; ps[(size_t)q].sampleRate = 48000.0;   // (the values the test below changes)
             ps[(size_t)q].assignment = "Abgabe: WAV, 48 kHz, 24 Bit, Stereo\nLautheit -23 LUFS, True Peak max. -1 dBTP\nTechnik und Abgabeformat: 4 Punkte\nSounddesign: 8 Punkte\nMischung: 6 Punkte\nKreativit\xc3\xa4t: 2 Punkte\nGesamt: 20 Punkte";
             mc.library().setPresets(ps, q);
             mc.library().setPreset(mc.library().quickIndex());
@@ -856,7 +857,23 @@ int main(int argc, char** argv) {
                 const juce::File f = out.getChildFile("34_criteria.png");
                 f.deleteFile();
                 if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                // changes in the criteria window show on the Start page at once (one preset, both ways):
+                // copies 80 -> 100 %, true peak -1 -> -2 dBTP, sample rate 96 kHz, typed into the window as Bernd would
+                std::function<void(juce::Component*, std::function<void(juce::Component*)>)> walk = [&](juce::Component* comp, std::function<void(juce::Component*)> fn) {
+                    fn(comp); for (auto* k : comp->getChildren()) walk(k, fn); };
+                bool copiesDone = false, tpDone = false, rateDone = false;
+                walk(c, [&](juce::Component* comp) {
+                    if (auto* e = dynamic_cast<juce::TextEditor*>(comp)) {
+                        if (!copiesDone && e->getText() == "80") { e->setText("100", true); copiesDone = true; }
+                        else if (!tpDone && e->getText() == "-1") { e->setText("-2", true); tpDone = true; }
+                    }
+                    if (auto* cb = dynamic_cast<juce::ComboBox*>(comp); cb && !rateDone && cb->getNumItems() == 7 && cb->getItemText(4).contains("96")) { cb->setSelectedItemIndex(4, juce::sendNotificationSync); rateDone = true; }
+                });
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+                const Preset& qp = mc.library().presets()[(size_t)mc.library().quickIndex()];
+                std::printf("criteria -> start: copies %.0f %%, true peak %.1f dBTP, sample rate %.0f Hz (typed: %d %d %d)\n", qp.dupPercent, qp.truePeakMax, qp.sampleRate, copiesDone, tpDone, rateDone);
                 w->setVisible(false);
+                shot(mc, out, "35_start_after_criteria");
             }
         }
     }

@@ -4,6 +4,7 @@
 #include "Media.h"
 #include "Speech.h"
 #include "Picture.h"
+#include "SceneAI.h"
 #include <juce_dsp/juce_dsp.h>
 #include <cmath>
 #include <map>
@@ -1273,9 +1274,9 @@ void Library::setExerciseVideo(const juce::File& f) {
 juce::File Library::exerciseVideo() const { const ReelClip* c = syncClip(sharedReel); return c ? c->file : juce::File(); }
 
 struct Library::SyncJob final : juce::ThreadPoolJob {
-    SyncJob(Library& l, Item& i, juce::File video, double at, juce::File ref, bool refIsGuide, juce::String k)
+    SyncJob(Library& l, Item& i, juce::File video, double at, juce::File ref, bool refIsGuide, juce::String k, bool withAI)
         : juce::ThreadPoolJob("MARK sync check")   /* i18n: no */, lib(&l), item(&i), alive(l.alive), file(i.file), parts(i.parts), programme(i.dolbyProgramme),
-          videoFile(std::move(video)), pictureAt(at), refFile(std::move(ref)), guide(refIsGuide), key(std::move(k)) {}
+          videoFile(std::move(video)), pictureAt(at), refFile(std::move(ref)), guide(refIsGuide), key(std::move(k)), ai(withAI) {}
     JobStatus runJob() override {
         auto flag = alive; Library* l = lib; Item* it = item;
         std::atomic<bool> stop { false };
@@ -1317,6 +1318,22 @@ struct Library::SyncJob final : juce::ThreadPoolJob {
                 refPtr = &moved;
             }
             if (!stop) res = analyzeSync(audio, pic.get(), pictureAt, refPtr);
+            // 5. the recognisers (only when Bernd switched them on for this exercise): what the picture shows, what is heard
+            if (ai && pic && !stop) {
+                if (!sceneai::available()) res.sceneNote = N("The picture recognition needs macOS 12 or later.");
+                else {
+                    std::shared_ptr<const std::vector<SceneFrame>> frames;
+                    { std::lock_guard<std::mutex> g(l->syncMutex); auto f = l->sceneFrames.find(videoFile.getFullPathName()); if (f != l->sceneFrames.end()) frames = f->second; }
+                    std::string err;
+                    if (!frames) {
+                        auto fr = std::make_shared<std::vector<SceneFrame>>();
+                        if (sceneai::pictureLabels(videoFile.getFullPathName().toStdString(), *fr, err, &stop)) { frames = fr; std::lock_guard<std::mutex> g(l->syncMutex); l->sceneFrames[videoFile.getFullPathName()] = frames; }
+                    }
+                    std::vector<SoundWindow> heard;
+                    if (frames && !stop && sceneai::soundLabels(audio, heard, err, &stop)) { res.scene = sceneHints(*frames, heard, pictureAt); res.sceneDone = true; }
+                    else if (!stop) res.sceneNote = err;
+                }
+            }
         }
         stop = true; watch.join();
         if (shouldExit()) return jobHasFinished;
@@ -1334,6 +1351,7 @@ struct Library::SyncJob final : juce::ThreadPoolJob {
     std::shared_ptr<std::atomic<bool>> alive;
     juce::File file; juce::Array<juce::File> parts; int programme = 0;
     juce::File videoFile; double pictureAt = 0.0; juce::File refFile; bool guide = false; juce::String key;
+    bool ai = false;   // also the recognisers (Preset::syncByAI)
 };
 
 void Library::startSync(Item& it) {
@@ -1348,7 +1366,8 @@ void Library::startSync(Item& it) {
     // no reference mix: the guide track of the exercise video (not the submission's own video: that is the same sound)
     if (!ref.existsAsFile() && clip != nullptr && clip->file != it.file) { ref = clip->file; guide = true; }
     if (!ref.existsAsFile()) ref = juce::File();
-    const juce::String key = (clip ? clip->file.getFullPathName() : juce::String()) + "|" + juce::String(at, 4) + "|" + ref.getFullPathName();
+    const bool ai = presetList[(size_t)preset].syncByAI;
+    const juce::String key = (clip ? clip->file.getFullPathName() : juce::String()) + "|" + juce::String(at, 4) + "|" + ref.getFullPathName() + (ai ? "|ai" : "");   // i18n: no (cache key)
     if (key == it.syncKey && (it.sync.done || it.syncRunning)) return;
     it.syncKey = key;
     it.sync = SyncResult(); it.syncNote.clear();
@@ -1356,7 +1375,7 @@ void Library::startSync(Item& it) {
     if (it.syncRunning) return;   // the running job starts the next one when it ends (the key changed)
     it.syncRunning = true;
     apply(it);
-    pool.addJob(new SyncJob(*this, it, clip ? clip->file : juce::File(), at, ref, guide, key), true);
+    pool.addJob(new SyncJob(*this, it, clip ? clip->file : juce::File(), at, ref, guide, key, ai), true);
 }
 
 void Library::startSyncAll() { for (auto& i : items) if (!i->removed) startSync(*i); }
@@ -1381,6 +1400,20 @@ void Library::materialFindings(Item& it, std::vector<Check>& checks) {
         if (!has) c.hint = T("The exercise asks for the REAPER session (.rpp) with the audio.").toStdString();
         checks.push_back(c);
     }
+}
+
+// the things the recognisers listen for (Scene.cpp's groups), as words for the markers
+static juce::String sceneThing(const std::string& group) {
+    static const std::map<std::string, const char*> names = {
+        { "dog", N("a dog") }, { "cat", N("a cat") }, { "bird", N("a bird") }, { "horse", N("a horse") }, { "cow", N("a cow") }, { "sheep", N("a sheep") },
+        { "insect", N("an insect") }, { "car", N("a car") }, { "motorcycle", N("a motorcycle") }, { "bicycle", N("a bicycle") }, { "train", N("a train") },
+        { "aircraft", N("an aircraft") }, { "helicopter", N("a helicopter") }, { "boat", N("a boat") }, { "door", N("a door") }, { "glass", N("glass") },
+        { "water", N("water") }, { "fire", N("fire") }, { "explosion", N("an explosion") }, { "gun", N("a gun") }, { "clock", N("a clock") },
+        { "phone", N("a phone") }, { "bell", N("a bell") }, { "keyboard", N("a keyboard") }, { "baby", N("a baby") }, { "guitar", N("a guitar") },
+        { "piano", N("a piano") }, { "drum", N("drums") }, { "violin", N("a violin") }, { "trumpet", N("a brass instrument") }, { "applause", N("an audience") },
+        { "footsteps", N("people walking") } };
+    auto f = names.find(group);
+    return f != names.end() ? T(f->second) : juce::String(group);
 }
 
 void Library::syncFindings(Item& it, std::vector<Check>& checks, std::vector<Marker>& markers) {
@@ -1449,6 +1482,21 @@ void Library::syncFindings(Item& it, std::vector<Check>& checks, std::vector<Mar
             Marker m; m.id = it.nextMarkerId++; m.time = h.time; m.status = Status::Info; m.automatic = true; m.check = "synccontent"; m.value = h.frames;
             m.text = TF(h.frames > 0 ? "Sync? The nearest transient comes {1} frames after this movement" : "Sync? The nearest transient comes {1} frames before this movement", formatNumber(std::abs(h.frames), 1)).toStdString();
             markers.push_back(m);
+        }
+    }
+    // 5. hints from the recognisers: the picture shows something that makes a sound, and no fitting sound is heard
+    if (r.hasPicture && !p.isDisabled("syncai")) {
+        if (!r.sceneDone)
+            add("syncai", T("Sync: AI picture"), r.sceneNote.empty() ? T("not checked") : T(r.sceneNote.c_str()), Status::Info, {});
+        else {
+            add("syncai", T("Sync: AI picture"), r.scene.empty() ? T("the sound fits what the picture shows") : TF("{1} places: the picture shows something without a fitting sound", (int)r.scene.size()),
+                Status::Info, T("Hints only: the Mac's recognisers name what they see and hear. A sound may be off screen or left out on purpose."));
+            for (const auto& h : r.scene) {
+                if (h.start < 0 || h.start > it.report.durationSec) continue;
+                Marker m; m.id = it.nextMarkerId++; m.time = h.start; m.status = Status::Info; m.automatic = true; m.check = "syncai"; m.value = h.end - h.start;
+                m.text = TF("AI: the picture shows {1} for {2} s, no fitting sound heard", sceneThing(h.group), formatNumber(h.end - h.start, 0)).toStdString();
+                markers.push_back(m);
+            }
         }
     }
 }

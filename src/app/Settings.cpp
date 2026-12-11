@@ -111,7 +111,7 @@ juce::var presetToVar(const Preset& p) {
     o->setProperty("material", p.material); o->setProperty("stereoFormat", p.stereoFormat); o->setProperty("dupPercent", p.dupPercent);
     o->setProperty("syncCheck", p.syncCheck); o->setProperty("syncTolFrames", p.syncTolFrames);
     o->setProperty("syncByReference", p.syncByReference); o->setProperty("syncByPop", p.syncByPop);
-    o->setProperty("syncByTransients", p.syncByTransients); o->setProperty("syncByContent", p.syncByContent);
+    o->setProperty("syncByTransients", p.syncByTransients); o->setProperty("syncByContent", p.syncByContent); o->setProperty("syncByAI", p.syncByAI);
     if (!p.assignment.empty()) o->setProperty("assignment", u(p.assignment));
     o->setProperty("grading", gradingToVar(p.grading));
     juce::Array<juce::var> off;
@@ -145,6 +145,7 @@ Preset presetFromVar(const juce::var& v) {
     // the sync methods: on when the preset is older than the choice
     p.syncByReference = num(v, "syncByReference", 1.0) != 0.0; p.syncByPop = num(v, "syncByPop", 1.0) != 0.0;
     p.syncByTransients = num(v, "syncByTransients", 1.0) != 0.0; p.syncByContent = num(v, "syncByContent", 1.0) != 0.0;
+    p.syncByAI = num(v, "syncByAI", 0.0) != 0.0;   // (off unless switched on)
     p.assignment = s8(v["assignment"].toString());
     if (v["grading"].isObject()) p.grading = gradingFromVar(v["grading"]);
     if (auto* off = v["disabledChecks"].getArray()) for (auto& x : *off) p.disabledChecks.push_back(x.toString().toStdString());
@@ -818,11 +819,12 @@ struct PresetsPage : juce::Component, private juce::ListBoxModel {
                 b->setToggleState(flag, juce::dontSendNotification);
                 b->onClick = [b, &flag, ch] { flag = b->getToggleState(); ch(); };
             };
-            method(T("Reference / guide"), T("The whole sound against the reference mix or the guide track of the exercise video"), P->syncByReference);
+            method(T("Reference"), T("The whole sound against the reference mix or the guide track of the exercise video"), P->syncByReference);
             method(T("2-pop"), T("The 2-pop against the flash frame"), P->syncByPop);
             method(T("Transients"), T("Hints: cuts in the picture against the transients of the sound"), P->syncByTransients);
             method(T("Movement"), T("Hints: hits and sudden movements in the picture against the sound"), P->syncByContent);
-            form->row(T("Sync judged by"), by, by->widthNeeded(), T("the last two: hints only"));
+            method(T("AI picture"), T("Hints: the Mac recognises what the picture shows and what is heard, and marks things without a fitting sound (takes longer)"), P->syncByAI);
+            form->row(T("Sync judged by"), by, by->widthNeeded(), T("last three: hints"));
         }
         form->row(T("Sync: pass within (frames)"), numberField(*form, P->syncTolFrames, [P, ch](double v) { P->syncTolFrames = juce::jlimit(0.5, 10.0, v); ch(); }), 110, T("warn up to twice that; beyond: fail"));
         form->section(T("M&E (music & effects)"));

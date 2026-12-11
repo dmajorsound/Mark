@@ -251,6 +251,7 @@ private:
     std::mutex syncMutex;             // the caches below are filled by the sync jobs
     std::map<juce::String, std::shared_ptr<const PictureTrack>> pictureTracks;   // per video file
     std::map<juce::String, std::shared_ptr<const Audio>> guideTracks;             // per video / reference file
+    std::map<juce::String, std::shared_ptr<const std::vector<SceneFrame>>> sceneFrames;   // per video: what the recogniser sees
     void handleAsyncUpdate() override;
     void apply(Item& it);
     void computeResult(Item& it);

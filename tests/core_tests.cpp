@@ -10,6 +10,8 @@
 #include "../src/core/Fingerprint.h"
 #include "../src/core/Sync.h"
 #include "../src/core/Assignment.h"
+#include "../src/core/I18n.h"
+#include <algorithm>
 #include <random>
 #include <cmath>
 #include <cstdio>
@@ -646,6 +648,27 @@ int main() {
         const SyncResult off = analyzeSync(pop, &pic, -0.120, nullptr);
         std::snprintf(buf, sizeof buf, "sync: sound 3 frames late -> pop - flash %.0f ms, %d hints, common offset %.0f frames", (off.popTime - off.flashTime) * 1000.0, (int)off.hints.size(), off.commonFrames);
         check(near(off.popTime - off.flashTime, 0.120, 0.005) && off.hints.size() >= 3 && near(off.hints[0].frames, 3.0, 0.3), buf);
+        // movement inside a shot: an object moves for six frames and stops at frames 100, 150 and 200 (4, 6, 8 s); no cuts
+        PictureTrack mov; mov.fps = 25.0;
+        for (int f = 0; f < 250; ++f) {
+            const bool moving = (f > 94 && f <= 100) || (f > 144 && f <= 150) || (f > 194 && f <= 200);
+            mov.luma.push_back(60.0f); mov.diff.push_back(moving ? 2.0f : 0.3f); mov.motion.push_back(moving ? 20.0f : 0.5f);
+        }
+        const auto me = motionEvents(mov);
+        std::snprintf(buf, sizeof buf, "sync: movement that stops -> %d events (want the 3 stops at 4, 6, 8 s)", (int)me.size());
+        bool stops = true;
+        for (double t : { 4.0, 6.0, 8.0 }) stops = stops && std::any_of(me.begin(), me.end(), [t](double e) { return near(e, t, 1e-6); });
+        check(stops && me.size() == 3 && pictureEvents(mov).empty(), buf);
+        // hits on 4, 6 and 8 s: in sync, then two frames late
+        const SyncResult hit = analyzeSync(bursts(10.0, { 4.0, 6.0, 8.0 }, 0.5f), &mov, 0.0, nullptr);
+        std::snprintf(buf, sizeof buf, "sync: hits on the stops -> %d content pairs, %d in sync", hit.content.pairs, hit.content.inSync);
+        check(hit.content.pairs >= 3 && hit.content.inSync >= 3, buf);
+        const SyncResult lateHit = analyzeSync(bursts(10.0, { 4.08, 6.08, 8.08 }, 0.5f), &mov, 0.0, nullptr);
+        std::snprintf(buf, sizeof buf, "sync: hits 2 frames after the stops -> %d content hints", (int)lateHit.content.hints.size());
+        check(lateHit.content.hints.size() >= 3 && near(lateHit.content.hints[0].frames, 2.0, 0.3), buf);
+        // the methods Bernd chose: switching one off leaves the others
+        Preset sp; sp.syncCheck = true; sp.syncByContent = false;
+        check(!sp.isDisabled("sync") && !sp.isDisabled("syncpop") && !sp.isDisabled("synchint") && sp.isDisabled("synccontent"), "sync: the methods are switched one by one");
     }
     // ---- the assignment text: delivery rules and criteria ----
     {
@@ -689,6 +712,18 @@ int main() {
         check(f == "Katharina" && l == "Aberger", "names: 'Aberger Katharina' with the last name first -> Katharina / Aberger");
         splitName("Anna Maria Huber", f, l);
         check(f == "Anna Maria" && l == "Huber", "names: 'Anna Maria Huber' -> Anna Maria / Huber");
+    }
+    // ---- switching German -> English while MARK runs: the German on screen turns back into the right English ----
+    // (the last test here: the table stays loaded only for this block)
+    {
+        loadTranslations("\"Review\" = \"Prüfen\"\n\"Check it\" = \"Ja, prüfen\"\n\"Marker\" = \"Marker\"\n\"Markers\" = \"Marker\"\n"
+                         "\"Mono as stereo\" = \"Mono als Stereo\"\n\"mono as stereo\" = \"Mono als Stereo\"\n");
+        check(retranslate("Prüfen", Lang::En) == "Review" && retranslate("Ja, prüfen", Lang::En) == "Check it",
+              "language: 'Prüfen' back to 'Review', 'Ja, prüfen' to 'Check it'");
+        check(retranslate("Marker", Lang::En) == "Marker", "language: 'Marker' back to the same word, not 'Markers'");
+        check(retranslate("Mono als Stereo", Lang::En) == "Mono as stereo", "language: a capital German word comes back with a capital");
+        check(retranslate("Review", Lang::De) == "Prüfen", "language: English -> German");
+        loadTranslations("");
     }
     std::printf(failures ? "\n%d test(s) FAILED\n" : "\nall tests passed\n", failures);
     return failures ? 1 : 0;

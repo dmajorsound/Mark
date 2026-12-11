@@ -60,7 +60,24 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
         };
         addAndMakeVisible(b);
     }
-    for (auto [lab, text] : { std::pair<juce::Label*, const char*> { &chLabel, N("Channels") }, { &rtLabel, N("Sample rate") }, { &ldLabel, N("Standard") }, { &ptLabel, N("Points") }, { &passLabel, N("passed from") },
+    // what the sync is judged by: one switch per method (only while the sync tile is on)
+    {
+        const char* names[4] = { N("Reference / guide"), N("2-pop"), N("Transients"), N("Movement") };
+        const char* hints[4] = { N("The whole sound against the reference mix or the guide track of the exercise video"), N("The 2-pop against the flash frame"),
+                                 N("Hints: cuts in the picture against the transients of the sound"), N("Hints: hits and sudden movements in the picture against the sound") };
+        for (int i = 0; i < 4; ++i) {
+            auto& b = syncBy[i];
+            b.setButtonText(T(names[i]));
+            b.getProperties().set("hint", T(hints[i]));
+            b.setClickingTogglesState(true);
+            b.onClick = [this, i] {
+                const bool on = syncBy[i].getToggleState();
+                apply([i, on](Preset& p) { (i == 0 ? p.syncByReference : i == 1 ? p.syncByPop : i == 2 ? p.syncByTransients : p.syncByContent) = on; });
+            };
+            addAndMakeVisible(b);
+        }
+    }
+    for (auto [lab, text] : { std::pair<juce::Label*, const char*> { &syncByLabel, N("Sync judged by") }, { &chLabel, N("Channels") }, { &rtLabel, N("Sample rate") }, { &ldLabel, N("Standard") }, { &ptLabel, N("Points") }, { &passLabel, N("passed from") },
                               { &matLabel, N("Handed in") }, { &tpLabel, N("True peak") }, { &tpUnit, "dBTP" }, { &cpLabel, N("Copies from") }, { &cpUnit, "%" }, { &syLabel, N("Sync within") }, { &syUnit, N("frames") } }) {
         lab->setText(juce::String(text) == "dBTP" || juce::String(text) == "%" ? juce::String(text) : T(text), juce::dontSendNotification);   // i18n: no (units)
         lab->setFont(uiFont(12.5f));
@@ -211,7 +228,7 @@ void QuickSetup::refresh() {
     const Preset& p = lib.presets()[(size_t)lib.quickIndex()];
     for (int i = 0; i < tileBtns.size(); ++i) {
         const auto& t = tiles()[(size_t)i];
-        bool on = t.checks[0] == "me" ? p.meCheck : !p.isDisabled(t.checks[0]);   // (music / sense: isDisabled reads their switches)
+        bool on = t.checks[0] == "me" ? p.meCheck : t.checks[0] == "sync" ? p.syncCheck : !p.isDisabled(t.checks[0]);   // (music / sense: isDisabled reads their switches)
         tileBtns[i]->setToggleState(on, juce::dontSendNotification);
         tileBtns[i]->setVisible(q);
     }
@@ -235,6 +252,9 @@ void QuickSetup::refresh() {
     videoBtn.setVisible(q && p.material >= 1);
     for (juce::Component* c : { (juce::Component*)&copies, (juce::Component*)&cpLabel, (juce::Component*)&cpUnit }) c->setVisible(q && !studio);
     for (juce::Component* c : { (juce::Component*)&syncTol, (juce::Component*)&syLabel, (juce::Component*)&syUnit }) c->setVisible(q && p.syncCheck);
+    const bool by[4] = { p.syncByReference, p.syncByPop, p.syncByTransients, p.syncByContent };
+    for (int i = 0; i < 4; ++i) { syncBy[i].setToggleState(by[i], juce::dontSendNotification); syncBy[i].setVisible(q && p.syncCheck); }
+    syncByLabel.setVisible(q && p.syncCheck);
     for (juce::Component* c : { (juce::Component*)&maxPoints, (juce::Component*)&passPoints, (juce::Component*)&ptLabel, (juce::Component*)&passLabel })
         c->setVisible(q && !studio);   // studio QC grades nothing
     fillPresetCombo(presetBox, lib.presets(), false);
@@ -245,45 +265,61 @@ void QuickSetup::refresh() {
     repaint();
 }
 
-int QuickSetup::preferredHeight() const { return quickMode() ? 34 + 12 + 4 * 38 + 4 + 4 * 40 - 8 : 34 + 12 + 34; }
+bool QuickSetup::syncRow() const { return quickMode() && lib.presets().size() > (size_t)lib.quickIndex() && lib.presets()[(size_t)lib.quickIndex()].syncCheck; }
+
+// the sizes of the Start page: compact buttons (Bernd: smaller buttons on the Start page)
+static const int kModeH = 28, kTileRow = 30, kLineH = 28, kLineGap = 6;
+
+int QuickSetup::preferredHeight() const {
+    if (!quickMode()) return kModeH + 10 + 30;
+    return kModeH + 10 + 4 * kTileRow + 4 + (syncRow() ? 5 : 4) * (kLineH + kLineGap) - kLineGap;
+}
 
 void QuickSetup::resized() {
     auto r = getLocalBounds();
-    auto modes = r.removeFromTop(34).withSizeKeepingCentre(std::min(r.getWidth(), 360), 34);
+    auto modes = r.removeFromTop(kModeH).withSizeKeepingCentre(std::min(r.getWidth(), 300), kModeH);
     quickBtn.setBounds(modes.removeFromLeft(modes.getWidth() / 2));
     presetBtn.setBounds(modes);
-    r.removeFromTop(12);
-    if (!quickMode()) { presetBox.setBounds(r.removeFromTop(34)); return; }
+    r.removeFromTop(10);
+    if (!quickMode()) { presetBox.setBounds(r.removeFromTop(30)); return; }
     // tiles: rows of three (the German names are long); the last row ends with the criteria window
     const int n = 3;
     for (int row = 0; row < 4; ++row) {
-        auto line = r.removeFromTop(38).withTrimmedBottom(6);
+        auto line = r.removeFromTop(kTileRow).withTrimmedBottom(4);
         const int first = row * n;
-        const int w = (line.getWidth() - (n - 1) * 8) / n;
-        for (int k = 0; k < n && first + k < tileBtns.size(); ++k) tileBtns[first + k]->setBounds(line.removeFromLeft(w)), line.removeFromLeft(8);
+        const int w = (line.getWidth() - (n - 1) * 6) / n;
+        for (int k = 0; k < n && first + k < tileBtns.size(); ++k) tileBtns[first + k]->setBounds(line.removeFromLeft(w)), line.removeFromLeft(6);
         if (row == 3) criteriaBtn.setBounds(line);   // what is left of the last row
     }
     r.removeFromTop(4);
     auto label = [](juce::Rectangle<int>& line, juce::Label& l) { l.setJustificationType(juce::Justification::centredLeft); l.setBounds(line.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(uiFont(12.5f), l.getText()) + 12)); };
     // what is handed in, and the exercise video
-    auto line = r.removeFromTop(32);
+    auto line = r.removeFromTop(kLineH);
     label(line, matLabel); material.setBounds(line.removeFromLeft(std::min(270, line.getWidth() / 2))); line.removeFromLeft(10);
     videoBtn.setBounds(line);
-    r.removeFromTop(8);
+    r.removeFromTop(kLineGap);
     // channels, sample rate and loudness standard
-    line = r.removeFromTop(32);
+    line = r.removeFromTop(kLineH);
     label(line, chLabel); channels.setBounds(line.removeFromLeft(100)); line.removeFromLeft(14);
     label(line, rtLabel); rate.setBounds(line.removeFromLeft(100)); line.removeFromLeft(14);
     label(line, ldLabel); loudness.setBounds(line);
-    r.removeFromTop(8);
+    r.removeFromTop(kLineGap);
     // the values of the tiles: true peak, copies, sync
-    line = r.removeFromTop(32);
+    line = r.removeFromTop(kLineH);
     label(line, tpLabel); truePeak.setBounds(line.removeFromLeft(48)); line.removeFromLeft(4); label(line, tpUnit); line.removeFromLeft(10);
     if (copies.isVisible()) { label(line, cpLabel); copies.setBounds(line.removeFromLeft(48)); line.removeFromLeft(4); label(line, cpUnit); line.removeFromLeft(10); }
     if (syncTol.isVisible()) { label(line, syLabel); syncTol.setBounds(line.removeFromLeft(40)); line.removeFromLeft(4); label(line, syUnit); }
-    r.removeFromTop(8);
+    r.removeFromTop(kLineGap);
+    // what the sync is judged by (only with the sync tile on): four switches sharing the rest of the row
+    if (syncRow()) {
+        line = r.removeFromTop(kLineH);
+        label(line, syncByLabel);
+        const int w = (line.getWidth() - 3 * 6) / 4;
+        for (int i = 0; i < 4; ++i) { syncBy[i].setBounds(line.removeFromLeft(i == 3 ? line.getWidth() : w)); line.removeFromLeft(6); }
+        r.removeFromTop(kLineGap);
+    }
     // the points and "Save as preset"
-    line = r.removeFromTop(32);
+    line = r.removeFromTop(kLineH);
     const int sw = juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), saveBtn.getButtonText()) + 28;
     saveBtn.setBounds(line.removeFromRight(sw));
     label(line, ptLabel); maxPoints.setBounds(line.removeFromLeft(48)); line.removeFromLeft(8);

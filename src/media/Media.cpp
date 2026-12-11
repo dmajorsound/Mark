@@ -333,17 +333,27 @@ bool readPictureTrack(const std::string& path, PictureTrack& out, std::string& e
     VideoFrame f;
     for (int i = 0; i < n; ++i) {
         if (cancel != nullptr && cancel->load()) { error = N("Stopped."); return false; }
-        if (!rd.frameAt(((double)i + 0.5) / vi.frameRate, 64, 36, f) || f.bgra.empty()) { out.luma.push_back(out.luma.empty() ? 0.0f : out.luma.back()); out.diff.push_back(0.0f); continue; }
+        if (!rd.frameAt(((double)i + 0.5) / vi.frameRate, 64, 36, f) || f.bgra.empty()) { out.luma.push_back(out.luma.empty() ? 0.0f : out.luma.back()); out.diff.push_back(0.0f); out.motion.push_back(0.0f); continue; }
         const size_t px = f.bgra.size() / 4;
         cur.resize(px);
         double sum = 0, d = 0;
+        double part[12] = {}; int partPx[12] = {};   // the change in 4 x 3 parts of the frame (the movement)
+        const int w = std::max(1, f.width), h = std::max(1, (int)(px / (size_t)w));
         for (size_t k = 0; k < px; ++k) {
             const int y = (114 * f.bgra[k * 4] + 587 * f.bgra[k * 4 + 1] + 299 * f.bgra[k * 4 + 2]) / 1000;
             cur[k] = (uint8_t)y; sum += y;
-            if (prev.size() == px) d += std::abs(y - (int)prev[k]);
+            if (prev.size() == px) {
+                const int dy = std::abs(y - (int)prev[k]);
+                d += dy;
+                const int col = std::min(3, (int)(k % (size_t)w) * 4 / w), row = std::min(2, (int)(k / (size_t)w) * 3 / h);
+                part[row * 4 + col] += dy; ++partPx[row * 4 + col];
+            }
         }
+        float most = 0.0f;
+        for (int q = 0; q < 12; ++q) if (partPx[q] > 0) most = std::max(most, (float)(part[q] / partPx[q]));
         out.luma.push_back((float)(sum / (double)std::max<size_t>(1, px)));
         out.diff.push_back(prev.size() == px ? (float)(d / (double)px) : 0.0f);
+        out.motion.push_back(most);
         prev.swap(cur);
     }
     if (out.luma.empty()) { error = N("No frames could be read."); return false; }

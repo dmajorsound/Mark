@@ -717,8 +717,8 @@ int main(int argc, char** argv) {
                     x.quick = false; x.name = "Musik und Sprache (Test)"; x.musicCheck = true; x.senseCheck = true; x.channels = 2;
                     ps.push_back(x);
                     MusicResult mr; mr.done = true; mr.rhythmic = true; mr.bpm = 118.0; mr.confidence = 0.8; mr.loopShiftMs = 92.0;
-                    MusicHit j; j.kind = MusicHit::Kind::BeatJump; j.time = 16.3; j.value = -126.0;
-                    MusicHit lb; lb.kind = MusicHit::Kind::LoopBeat; lb.time = it->report.durationSec - 1.0; lb.value = 92.0;
+                    MusicHit j; j.kind = MusicHit::Kind::BeatJump; j.time = 16.3; j.value = -126.0; j.share = -0.25; j.accuracyMs = 4.0;   // 126 ms of a 508 ms beat at 118 BPM
+                    MusicHit lb; lb.kind = MusicHit::Kind::LoopBeat; lb.time = it->report.durationSec - 1.0; lb.value = 92.0; lb.share = 0.18; lb.accuracyMs = 4.0;
                     mr.hits = { j, lb };
                     it->report.music = mr;
                     SenseResult sr; sr.done = true;
@@ -857,6 +857,26 @@ int main(int argc, char** argv) {
                 const juce::File f = out.getChildFile("34_criteria.png");
                 f.deleteFile();
                 if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                // the same window scrolled to the sync: what the sync is judged by
+                {
+                    std::function<juce::Component*(juce::Component*)> find = [&](juce::Component* x) -> juce::Component* {
+                        if (auto* b = dynamic_cast<juce::TextButton*>(x); b && b->getButtonText() == T("Movement")) return b;
+                        for (auto* k : x->getChildren()) if (auto* hit = find(k)) return hit;
+                        return nullptr;
+                    };
+                    auto* b = find(c);
+                    auto* v = b != nullptr ? b->findParentComponentOfClass<juce::Viewport>() : nullptr;   // the page's, not a text field's
+                    if (v != nullptr && b != nullptr && v->getViewedComponent() != nullptr) {
+                        const int y = v->getViewedComponent()->getLocalPoint(b, juce::Point<int>()).y;
+                        v->setViewPosition(0, std::max(0, y - 200));
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                        const auto img2 = c->createComponentSnapshot(c->getLocalBounds(), true, 2.0f);
+                        const juce::File f2 = out.getChildFile("34b_criteria_sync.png");
+                        f2.deleteFile();
+                        if (auto os = f2.createOutputStream()) png.writeImageToStream(img2, *os);
+                        v->setViewPosition(0, 0);
+                    }
+                }
                 // changes in the criteria window show on the Start page at once (one preset, both ways):
                 // copies 80 -> 100 %, true peak -1 -> -2 dBTP, sample rate 96 kHz, typed into the window as Bernd would
                 std::function<void(juce::Component*, std::function<void(juce::Component*)>)> walk = [&](juce::Component* comp, std::function<void(juce::Component*)> fn) {

@@ -184,6 +184,19 @@ def main():
     for u in unwrapped(files):
         print("not translated (wrap in T()):", u)
         problems += 1
+    # switching German -> English while MARK runs turns the German on screen back into English
+    # (src/core/I18n.cpp retranslate): one German text may stand for several English texts only when
+    # they differ in capitals alone, else a button can come back as the wrong word ("Prüfen": Review / Check it).
+    # Texts with {1} are filled in and never turned back, so they may share. When one English text is the
+    # German word itself ("Marker" = "Marker" / "Markers", "OK" / "Pass"), that one is always picked: allowed.
+    by_de = {}
+    for en, de in table.items():
+        if "{" not in en:
+            by_de.setdefault(de, set()).add(en)
+    for de, ens in sorted(by_de.items()):
+        if len({e.lower() for e in ens}) > 1 and de not in ens:
+            print(f'one German text for different English texts: "{de}" = ' + " / ".join(f'"{e}"' for e in sorted(ens)))
+            problems += 1
     unused = [k for k in table if k not in keys]
     print(f"language check: {len(keys)} texts, {len(table)} in de.txt, {len(unused)} unused, {problems} problem(s)")
     return 1 if problems else 0

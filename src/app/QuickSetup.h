@@ -29,6 +29,9 @@ private:
     Library& lib;
     void chooseVideo();
     juce::TextButton quickBtn, presetBtn, saveBtn, criteriaBtn, videoBtn;
+    juce::TextButton syncBy[4];              // what the sync is judged by: reference / guide, 2-pop, transients, movement
+    juce::Label syncByLabel;
+    bool syncRow() const;                    // the row of the sync methods is shown (the sync tile is on)
     juce::ComboBox material;
     juce::TextEditor truePeak, copies, syncTol;
     juce::Label matLabel, tpLabel, tpUnit, cpLabel, cpUnit, syLabel, syUnit;

@@ -1428,4 +1428,4 @@
 "Open a grading folder (also one from another computer or a USB stick)" = "Eine Bewertungsmappe öffnen (auch von einem anderen Computer oder USB-Stick)"
 "open {1}" = "offen {1}"
 "{1}: added after this review. Type the points, or Return takes MARK's suggestion" = "{1}: nach dieser Bewertung hinzugekommen. Punkte eintippen, oder Return übernimmt den Vorschlag von MARK"
-"New: {1} · please check" = "Neu: {1} · bitte prüfen"
+"New: {1}" = "Neu: {1}"

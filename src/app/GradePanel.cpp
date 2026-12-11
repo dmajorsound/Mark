@@ -454,7 +454,7 @@ void GradePanel::Content::paint(juce::Graphics& g) {
         else {
             g.drawText(what, tr.removeFromTop(tr.getHeight() / 2).withTrimmedTop(2), juce::Justification::bottomLeft, true);
             g.setFont(uiFont(11.5f)); g.setColour(p.warn);
-            g.drawText(TF("New: {1} · please check", added.joinIntoString(", ")), tr.withTrimmedBottom(2), juce::Justification::topLeft, true);
+            g.drawText(TF("New: {1}", added.joinIntoString(", ")), tr.withTrimmedBottom(2), juce::Justification::topLeft, true);
         }
     }
     for (size_t i = 0; i < critRows.size() && i < gr.criteria.size(); ++i) {

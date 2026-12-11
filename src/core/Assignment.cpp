@@ -106,7 +106,7 @@ AssignmentDraft parseAssignment(const std::string& raw) {
             while (!name.empty() && (name.back() == ':' || name.back() == '(' || name.back() == '-' || name.back() == ' ' || name.back() == '=')) name.pop_back();
             if (name.empty() || pts <= 0) continue;
             if (has(name, R"(\b(gesamt|insgesamt|total|summe|sum|maximal|erreichbar|gesamtpunkte)\b)") || has(name, R"(^max\.?$)")) { d.totalPoints = pts; continue; }
-            Criterion c; c.name = name; c.maxPoints = pts;
+            Criterion c; c.id = newCriterionId(); c.name = name; c.maxPoints = pts;
             // the technical criterion: the machine checks count here
             if (has(name, R"(techni|format|abgabe|pegel|loudness|lautheit|export|delivery|norm)"))
                 c.checks = { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "stfmt", "phase", "sync", "syncpop", "session", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" };

@@ -81,6 +81,9 @@ struct Item {
     std::string callName;             // how the student is addressed on the sheet ("Hallo Lena,"); empty: the first name from Moodle (see History.h)
     int qcChoice = -1;                // -1 = MARK's suggestion, else (int)Verdict
     bool reviewed = false;            // Bernd changed something in the Grade tab
+    // the criteria Bernd has seen for this file (by key): every criterion there when he began, and each one he typed
+    // into or confirmed with Return since. A criterion added later is "open" for a file already reviewed until then.
+    std::set<std::string> criteriaSeen;
     bool reviewLoaded = false;
     Result result;                    // computed from the checks and the input
     Verdict qc() const { return qcChoice >= 0 ? (Verdict)qcChoice : verdict; }
@@ -175,6 +178,21 @@ public:
     double defaultTcStart() const { return defaultStart; }
     void setScale(const GradeScale& s);
 
+    // where the reviews are kept: the open grading folder's "Reviews" folder, else (File()) <data folder>/Reviews.
+    // Set it while the list is empty (before the files of a folder are added).
+    void setReviewsFolder(const juce::File& f) { reviewsFolder = f; }
+    juce::File reviewsFolderInUse() const;
+    // the reviews of the files in the list (and their voice notes) copied to another place, which is used from now
+    // on: when the list becomes a grading folder
+    void copyReviewsTo(const juce::File& folder);
+    // the maximum or a criterion's points changed after grading: Bernd's own points scaled along (4 of 5 -> 8 of 10),
+    // rounded to the grading's rounding. from / to: the grading before and now (the same criteria by key)
+    void rescaleHandPoints(const Grading& from, const Grading& to);
+    // the criteria not looked at yet for a file already reviewed (added after its review), by position in the grading
+    std::vector<int> openCriteria(const Item& it) const;
+    // how many files have points of Bernd's own that such a change touches
+    int handPointsTouched(const Grading& from, const Grading& to) const;
+
     // Bernd changed something of the review (points, comment, QC, markers): result again, saved soon
     void reviewChanged(Item& it);
     void saveDirtyReviews();                          // (a timer calls it; also on quit)
@@ -239,6 +257,7 @@ private:
     void loadReview(Item& it);
     void saveReview(Item& it);
     juce::File reviewFileFor(const Item& it) const;
+    juce::File reviewsFolder;
 public:
     // a voice note of a marker: <data folder>/Reviews/Notes/<the review's name>_note<marker id>.wav
     juce::File voiceNoteFile(const Item& it, int markerId) const;

@@ -10,6 +10,9 @@ enum class Status { Pass, Warn, Fail, Info };
 
 // a criterion of the exercise (e.g. Technical 20, Sound design 20, Overall impression 15)
 struct Criterion {
+    // a fixed key: the points given are kept under it, so they stay with their criterion when criteria are added,
+    // removed or moved. Old presets have none: "c1", "c2" ... in their order (see ensureCriterionIds)
+    std::string id;
     std::string name;
     double maxPoints = 10.0;
     std::vector<std::string> checks;   // machine checks that count here ("lufs", "tp", "clip" ...): WARN / FAIL deduct points
@@ -33,6 +36,11 @@ struct Grading {
     int moodleGradeAs = 0;
     static Grading standard();         // Technical 40 (all checks), Sound design 30, Overall impression 30
 };
+
+// gives every criterion without a key one: "c<position>" when that is free (older presets and reviews counted by
+// position), else a new unique key; a key used twice gets a new one for the second criterion
+void ensureCriterionIds(Grading& g);
+std::string newCriterionId();          // "k" + 12 random hex digits
 
 
 struct Preset {

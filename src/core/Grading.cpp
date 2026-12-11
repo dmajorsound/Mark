@@ -1,5 +1,8 @@
 #include "I18n.h"
 #include "Grading.h"
+#include <chrono>
+#include <random>
+#include <set>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -30,11 +33,83 @@ const GradeStep& GradeScale::stepFor(double percent) const {
 Grading Grading::standard() {
     Grading g;
     g.criteria = {
-        { N("Technical"), 40.0, { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "stfmt", "phase", "sync", "syncpop", "session", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" } },
-        { N("Sound design"), 30.0, {} },
-        { N("Overall impression"), 30.0, {} },
+        { "", N("Technical"), 40.0, { "rate", "bits", "channels", "length", "lufs", "tp", "clip", "gaps", "stereo", "stfmt", "phase", "sync", "syncpop", "session", "layout", "lfe", "center", "surrounds", "front", "downmix", "data", "me" } },
+        { "", N("Sound design"), 30.0, {} },
+        { "", N("Overall impression"), 30.0, {} },
     };
+    ensureCriterionIds(g);
     return g;
+}
+
+void ensureCriterionIds(Grading& g) {
+    std::set<std::string> used;
+    for (auto& c : g.criteria) if (!c.id.empty() && !used.insert(c.id).second) c.id.clear();   // used twice: the second anew
+    for (size_t i = 0; i < g.criteria.size(); ++i) {
+        auto& c = g.criteria[i];
+        if (!c.id.empty()) continue;
+        const std::string byPosition = "c" + std::to_string(i + 1);
+        c.id = used.count(byPosition) ? newCriterionId() : byPosition;
+        used.insert(c.id);
+    }
+}
+
+std::string newCriterionId() {
+    static std::mt19937_64 rng { std::random_device {}() ^ (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count() };
+    char b[24];
+    std::snprintf(b, sizeof b, "k%012llx", (unsigned long long)(rng() & 0xffffffffffffULL));
+    return b;
+}
+
+void alignPoints(const Grading& g, ReviewInput& in) {
+    // the entries as they were given: into the map under their criterion's key
+    for (size_t i = 0; i < in.points.size(); ++i) {
+        std::string id;
+        if (!in.pointIds.empty()) { if (i < in.pointIds.size()) id = in.pointIds[i]; }
+        else id = "c" + std::to_string(i + 1);   // an older review: by position
+        if (id.empty()) continue;
+        if (in.points[i] >= 0) in.pointsById[id] = in.points[i]; else in.pointsById.erase(id);
+    }
+    // and back, in the order of the criteria now
+    in.points.assign(g.criteria.size(), -1.0);
+    in.pointIds.assign(g.criteria.size(), std::string());
+    for (size_t i = 0; i < g.criteria.size(); ++i) {
+        in.pointIds[i] = g.criteria[i].id;
+        const auto f = in.pointsById.find(g.criteria[i].id);
+        if (f != in.pointsById.end()) in.points[i] = f->second;
+    }
+}
+
+static double scaledShare(double v, double fromMax, double toMax, double step) {
+    if (v < 0 || fromMax <= 0 || toMax <= 0) return v;
+    double x = v * toMax / fromMax;
+    x = step > 0 ? std::round(x / step) * step : std::round(x * 10.0) / 10.0;
+    return std::min(toMax, std::max(0.0, x));
+}
+
+ReviewInput rescaledInput(const ReviewInput& in0, const Grading& from, const Grading& to, bool* touched) {
+    ReviewInput in = in0;
+    alignPoints(from, in);   // every point under its criterion's key
+    bool t = false;
+    if (in.exercisePoints >= 0 && from.pointsMax != to.pointsMax) {
+        in.exercisePoints = scaledShare(in.exercisePoints, from.pointsMax, to.pointsMax, to.pointsRounding);
+        t = true;
+    }
+    for (const auto& c : to.criteria)
+        for (const auto& o : from.criteria) {
+            if (o.id != c.id || o.maxPoints == c.maxPoints) continue;
+            auto f = in.pointsById.find(c.id);
+            if (f == in.pointsById.end()) continue;
+            f->second = scaledShare(f->second, o.maxPoints, c.maxPoints, 0.5);
+            t = true;
+        }
+    in.points.clear(); in.pointIds.clear();   // the map counts
+    alignPoints(to, in);
+    if (touched) *touched = t;
+    return in;
+}
+
+double rescaledPassPoints(const Grading& from, const Grading& to) {
+    return scaledShare(to.passPoints, from.pointsMax, to.pointsMax, to.pointsRounding > 0 ? to.pointsRounding : 0.5);
 }
 
 Result computeResult(const Grading& g, const GradeScale& scale, const std::vector<Check>& checks, Verdict qc, const ReviewInput& in) {

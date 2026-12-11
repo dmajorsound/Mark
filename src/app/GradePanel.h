@@ -71,6 +71,8 @@ private:
     };
     void rebuildCriteria();
     void showPhrases();
+    bool isOpen(const Item& it, int criterion) const;
+    void seeAllCriteria(Item& it);   // every criterion there now counts as looked at   // a criterion added after this review, not looked at yet
     void changed();
     Library& lib;
     juce::Viewport viewport;

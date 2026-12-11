@@ -898,5 +898,102 @@ int main(int argc, char** argv) {
         }
     }
     }
+    // ---- the grading folder: the list, its settings and reviews in a folder of its own; points changed after grading ----
+    {
+        const juce::File folio = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("mark_snap_folio").getChildFile("Ex 3 Foley");
+        folio.getParentDirectory().deleteRecursively();
+        MainComponent mc(false);
+        mc.setThemeMode(ThemeMode::Dark);
+        mc.setVisible(true);
+        mc.setSize(1280, 840);
+        mc.showPage(MainComponent::Page::Start);
+        shot(mc, out, "40_start_folio_buttons");
+        mc.addFiles({ tmp });
+        mc.library().waitForAll(60000);
+        {   // the quick selection: points, 5 at most
+            auto ps = mc.library().presets(); const int q = mc.library().quickIndex();
+            ps[(size_t)q].grading.mode = Grading::Mode::Points; ps[(size_t)q].grading.pointsMax = 5; ps[(size_t)q].grading.passPoints = 3; ps[(size_t)q].grading.pointsRounding = 0.5;
+            mc.library().setPresets(ps, q);
+        }
+        for (int i = 0; i < mc.library().size(); ++i) {
+            auto& it = mc.library().at(i);
+            const auto n = it.file.getFileName();
+            if (n.startsWith("Huber")) { it.reviewed = true; it.input.exercisePoints = 4; mc.library().reviewChanged(it); }
+            if (n.startsWith("Bauer")) { it.reviewed = true; it.input.exercisePoints = 2; mc.library().reviewChanged(it); }
+        }
+        mc.library().saveDirtyReviews();
+        mc.makeFolioForTests(folio);
+        const int reviews = folio.getChildFile("Reviews").getNumberOfChildFiles(juce::File::findFiles, "*.json");
+        std::printf("folio: %s, %d reviews in it\n", folio.getFullPathName().toRawUTF8(), reviews);
+        if (!folio.getChildFile("MARK grading folder.json").existsAsFile() || reviews < 2) { std::printf("FAIL: the grading folder was not written\n"); return 1; }
+        // the maximum 5 -> 10: the question, with the files before and after
+        Grading from = mc.library().presets()[(size_t)mc.library().presetIndex()].grading, to = from;
+        to.pointsMax = 10;
+        {
+            auto ps = mc.library().presets(); const int pi = mc.library().presetIndex();
+            ps[(size_t)pi].grading = to; mc.library().setPresets(ps, pi);
+        }
+        mc.askRescaleForTests(from, to);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(400);
+        for (int w = 0; w < juce::TopLevelWindow::getNumTopLevelWindows(); ++w)
+            if (auto* aw = dynamic_cast<juce::AlertWindow*>(juce::TopLevelWindow::getTopLevelWindow(w))) {
+                const auto img = aw->createComponentSnapshot(aw->getLocalBounds(), true, 2.0f);
+                juce::PNGImageFormat png;
+                const juce::File f = out.getChildFile("41_points_changed.png");
+                f.deleteFile();
+                if (auto os = f.createOutputStream()) png.writeImageToStream(img, *os);
+                std::printf("wrote %s\n", f.getFullPathName().toRawUTF8());
+                aw->exitModalState(0);
+                aw->setVisible(false);
+            }
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+        {   // "Scale along"
+            auto ps = mc.library().presets(); const int pi = mc.library().presetIndex();
+            ps[(size_t)pi].grading = to; mc.library().setPresets(ps, pi);
+        }
+        mc.library().rescaleHandPoints(from, to);
+        double huber = -1;
+        for (int i = 0; i < mc.library().size(); ++i) if (mc.library().at(i).file.getFileName().startsWith("Huber")) huber = mc.library().at(i).input.exercisePoints;
+        std::printf("rescaled: Huber %.1f of 10\n", huber);
+        if (huber != 8.0) { std::printf("FAIL: 4 of 5 did not become 8 of 10\n"); return 1; }
+        mc.library().saveDirtyReviews();
+        mc.showPage(MainComponent::Page::Start);
+        shot(mc, out, "42_start_folio_open");
+        // the folder opened again (in a new window): the files, the points and the maximum come back
+        MainComponent mc2(false);
+        mc2.setThemeMode(ThemeMode::Dark);
+        mc2.setVisible(true);
+        mc2.setSize(1280, 840);
+        mc2.openFolioForTests(folio);
+        mc2.library().waitForAll(60000);
+        double h2 = -1;
+        for (int i = 0; i < mc2.library().size(); ++i) if (mc2.library().at(i).file.getFileName().startsWith("Huber")) h2 = mc2.library().at(i).input.exercisePoints;
+        const double max2 = mc2.library().presets()[(size_t)mc2.library().presetIndex()].grading.pointsMax;
+        std::printf("folio opened again: %d files, Huber %.1f of %.0f\n", mc2.library().size(), h2, max2);
+        if (mc2.library().size() < 3 || h2 != 8.0 || max2 != 10.0) { std::printf("FAIL: the grading folder did not come back as it was\n"); return 1; }
+        // a criterion added after grading: open for the files already reviewed, the others keep their points
+        {
+            auto ps = mc2.library().presets(); const int pi = mc2.library().presetIndex();
+            Criterion c; c.id = newCriterionId(); c.name = "Sync Türknall"; c.maxPoints = 10;
+            ps[(size_t)pi].grading.criteria.insert(ps[(size_t)pi].grading.criteria.begin() + 1, c);
+            mc2.library().setPresets(ps, pi);
+        }
+        int open = 0;
+        for (int i = 0; i < mc2.library().size(); ++i) {
+            if (mc2.library().at(i).file.getFileName().startsWith("Huber")) { mc2.library().select(i); open = (int)mc2.library().openCriteria(mc2.library().at(i)).size(); }
+        }
+        std::printf("criterion added: Huber has %d open\n", open);
+        if (open != 1) { std::printf("FAIL: the new criterion is not open for a reviewed file\n"); return 1; }
+        mc2.showPage(MainComponent::Page::Review);
+        mc2.showSideTab(1);
+        mc2.refreshAllForTests();
+        shot(mc2, out, "43_folio_review_open_criterion");
+        {   // the quick selection back to 5 points (the settings are shared with the other shots)
+            auto ps = mc2.library().presets(); const int q = mc2.library().quickIndex();
+            ps[(size_t)q].grading = from;
+            savePresets(ps);
+            mc2.library().setPresets(ps, q);
+        }
+    }
     return 0;
 }

@@ -122,6 +122,20 @@ MainComponent::MainComponent(bool withAudioDevice) : player(withAudioDevice), re
     renameBtn.onClick = [this] { showRename({}); };
     setup(resumeBtn, "Load the files of the last session again (reviews, markers and points are kept with each file)");
     resumeBtn.onClick = [this] { resumeSession(); };
+    // the grading folders (one exercise in a folder of its own)
+    setup(folioContinueBtn, "Open the grading folder you worked on last: its files, criteria and reviews");
+    folioContinueBtn.onClick = [this] { const auto r = recentFolios(); if (!r.isEmpty()) openFolio(juce::File(r[0])); };
+    setup(folioMoreBtn, "The other grading folders you worked on");
+    folioMoreBtn.onClick = [this] {
+        juce::PopupMenu m;
+        const auto r = recentFolios();
+        for (int i = 1; i < r.size(); ++i) m.addItem(i, juce::File(r[i]).getFileName());
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&folioMoreBtn), [this, r](int c) { if (c > 0 && c < r.size()) openFolio(juce::File(r[c])); });
+    };
+    setup(folioNewBtn, "A new grading folder for this exercise: a name and a place. The files in the list and the settings of the Start page come along");
+    folioNewBtn.onClick = [this] { newFolio(); };
+    setup(folioOpenBtn, "Open a grading folder (also one from another computer or a USB stick)");
+    folioOpenBtn.onClick = [this] { chooseFolio(); };
     setup(stereoBtn, "Headphones: hear 5.1 / 7.1 / Dolby E as the ITU stereo downmix (centre and surrounds -3 dB, no LFE). S"_u);
     stereoBtn.setClickingTogglesState(true);
     stereoBtn.onClick = [this] { player.setStereoDownmix(stereoBtn.getToggleState()); saveSettings(); };
@@ -661,7 +675,8 @@ void MainComponent::showPage(Page p) {
     quickSetup.setVisible(p == Page::Start);
     if (p == Page::Start) { quickSetup.setStudio(studio); quickSetup.refresh(); }
     renameBtn.setVisible(p == Page::Start && lib.size() > 0);
-    resumeBtn.setVisible(p == Page::Start && lib.size() == 0 && lastSession.isObject());
+    resumeBtn.setVisible(p == Page::Start && lib.size() == 0 && lastSession.isObject() && !lastSession.hasProperty("folio"));
+    updateFolioButtons();
     exportBtn.setVisible(p == Page::Finish);
     moodleBtn.setVisible(p == Page::Finish && !studio);
     sheetsBtn.setVisible(p == Page::Finish && !studio);
@@ -1287,7 +1302,8 @@ void MainComponent::nextToReview() {
     for (int k = 1; k <= n; ++k) {
         const int i = (lib.selected() + k) % std::max(1, n);
         const Item& it = lib.at(i);
-        if (it.state == Item::State::Ready && !it.reviewed && i != lib.selected()) { selectFile(i); grabKeyboardFocus(); return; }
+        // not reviewed yet, or a criterion added after its review still open
+        if (it.state == Item::State::Ready && (!it.reviewed || !lib.openCriteria(it).empty()) && i != lib.selected()) { selectFile(i); grabKeyboardFocus(); return; }
     }
     grabKeyboardFocus();
     flash = T("Every file is reviewed");
@@ -1365,6 +1381,7 @@ void MainComponent::timerCallback() {
     }
     // the reviews are written to disk a moment after a change (and when MARK quits)
     if (++saveCounter >= 60) { saveCounter = 0; lib.saveDirtyReviews(); saveSession(); }
+    if (saveCounter % 6 == 0) watchGrading();
     if (flashUntil > 0 && juce::Time::getMillisecondCounterHiRes() > flashUntil) { flashUntil = 0; flash.clear(); repaint(footerArea()); }
 }
 
@@ -1765,6 +1782,7 @@ void MainComponent::finishReview() {
         std::vector<int> all; for (int i = 0; i < self->lib.size(); ++i) all.push_back(i);
         self->removeFiles(all);
         const bool deleted = !tempFolder().exists() || tempFolder().deleteRecursively();
+        self->closeFolio();           // (its folder keeps everything: it can be opened again)
         sessionFile().deleteFile();   // nothing to continue
         self->lastSession = juce::var();   // and no "Continue the last session" button
         self->flash = !deleted ? T("Some temporary files could not be deleted (still open?).")
@@ -1979,7 +1997,10 @@ void MainComponent::saveSession() {
     if (const Item* it = const_cast<Library&>(lib).current()) o->setProperty("selected", it->file.getFullPathName());
     o->setProperty("sortMode", lib.sortMode());
     o->setProperty("preset", juce::String(lib.presets()[(size_t)lib.presetIndex()].name));
-    const juce::String json = juce::JSON::toString(juce::var(o), true);
+    if (folioDir != juce::File()) o->setProperty("folio", folioDir.getFullPathName());
+    const juce::var session(o);   // (holds the object: a var made from it and dropped would delete it)
+    saveFolio(session);
+    const juce::String json = juce::JSON::toString(session, true);
     if (json == lastSessionJson) return;
     lastSessionJson = json;
     if (lib.size() == 0) return;   // an empty list keeps the last session for "Resume"
@@ -1993,6 +2014,7 @@ void MainComponent::resumeSession() {
     if (!lastSession.isObject()) return;
     const juce::var s = lastSession;
     lastSession = juce::var();
+    if (s.hasProperty("folio") && isFolio(juce::File(s["folio"].toString()))) { openFolio(juce::File(s["folio"].toString())); return; }
     juce::Array<juce::File> files;
     if (auto* a = s["files"].getArray()) for (auto& f : *a) if (juce::File(f.toString()).existsAsFile()) files.add(juce::File(f.toString()));
     if (s.hasProperty("worksheet") && juce::File(s["worksheet"].toString()).existsAsFile()) files.add(juce::File(s["worksheet"].toString()));
@@ -2004,6 +2026,268 @@ void MainComponent::resumeSession() {
     const juce::String sel = s["selected"].toString();
     for (int i = 0; i < lib.size(); ++i) if (lib.at(i).file.getFullPathName() == sel) { selectFile(i); break; }
     quickSetup.refresh();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The grading folder: <folder>/MARK grading folder.json (the list, this exercise's settings and criteria, the progress)
+// and <folder>/Reviews (one review per file, the voice notes in Reviews/Notes). The submissions stay where they are.
+void MainComponent::saveFolio(const juce::var& session) {
+    if (folioDir == juce::File()) return;
+    auto* o = new juce::DynamicObject();
+    o->setProperty("name", folioDir.getFileName());
+    for (auto& e : session.getDynamicObject()->getProperties()) if (e.name.toString() != "folio") o->setProperty(e.name, e.value);
+    // files that were not found when the folder was opened stay in its list (an unplugged disk is no reason to forget them)
+    if (!folioMissing.isEmpty()) {
+        juce::Array<juce::var> fs;
+        if (auto* a = o->getProperty("files").getArray()) fs = *a;
+        for (auto& m : folioMissing) if (!juce::File(m).existsAsFile() && !fs.contains(m)) fs.add(m);
+        o->setProperty("files", fs);
+    }
+    // this exercise's settings and criteria: its own copy
+    o->setProperty("settings", presetToVar(lib.presets()[(size_t)lib.presetIndex()]));
+    int reviewed = 0;
+    for (int i = 0; i < lib.size(); ++i) if (lib.at(i).reviewed) ++reviewed;
+    o->setProperty("count", lib.size());
+    o->setProperty("reviewed", reviewed);
+    const juce::String json = juce::JSON::toString(juce::var(o));
+    if (json == folioJsonSaved) return;
+    folioJsonSaved = json;
+    juce::var withTime = juce::JSON::parse(json);
+    if (auto* o2 = withTime.getDynamicObject()) o2->setProperty("saved", juce::Time::getCurrentTime().toISO8601(true));
+    folioFile(folioDir).replaceWithText(juce::JSON::toString(withTime, true));
+}
+
+juce::StringArray MainComponent::recentFolios() const {
+    juce::StringArray out;
+    for (const auto& p : juce::StringArray::fromLines(const_cast<juce::ApplicationProperties&>(settings).getUserSettings()->getValue("recentFolios")))
+        if (p.isNotEmpty() && isFolio(juce::File(p)) && !out.contains(p)) out.add(p);
+    return out;
+}
+
+void MainComponent::rememberFolio(const juce::File& dir) {
+    auto r = recentFolios();
+    r.removeString(dir.getFullPathName());
+    r.insert(0, dir.getFullPathName());
+    while (r.size() > 12) r.remove(r.size() - 1);
+    settings.getUserSettings()->setValue("recentFolios", r.joinIntoString("\n"));
+    settings.saveIfNeeded();
+}
+
+void MainComponent::updateFolioButtons() {
+    const bool start = page == Page::Start && !studio;
+    const auto r = recentFolios();
+    // "Continue: Ex 3 Foley · 14 of 22" (the one worked on last, when it is not the one open now)
+    const bool cont = start && !r.isEmpty() && juce::File(r[0]) != folioDir && lib.size() == 0;
+    if (cont) {
+        const juce::var v = juce::JSON::parse(folioFile(juce::File(r[0])));
+        const int n = (int)v["count"], done = (int)v["reviewed"];
+        folioContinueBtn.setButtonText(n > 0 ? TF("Continue: {1} · {2} of {3} reviewed", juce::File(r[0]).getFileName(), done, n)
+                                             : TF("Continue: {1}", juce::File(r[0]).getFileName()));
+    }
+    folioContinueBtn.setVisible(cont);
+    folioMoreBtn.setVisible(cont && r.size() > 1);
+    folioNewBtn.setVisible(start && folioDir == juce::File() && !resumeBtn.isVisible());
+    folioOpenBtn.setVisible(start);
+    folioNewBtn.setButtonText(lib.size() > 0 ? T("Save as grading folder ...") : T("New grading folder ..."));
+    folioOpenBtn.setButtonText(T("Open a grading folder ..."));
+    folioMoreBtn.setButtonText(T("More ..."));
+}
+
+void MainComponent::newFolio() {
+    chooser = std::make_unique<juce::FileChooser>(T("MARK: name and place of the new grading folder"),
+                                                  juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(T("Exercise")), "");
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& fc) {
+        const juce::File dir = fc.getResult();
+        if (dir == juce::File()) return;
+        if (isFolio(dir)) { openFolio(dir); return; }   // that one exists: open it
+        if (dir.existsAsFile() || (dir.isDirectory() && dir.getNumberOfChildFiles(juce::File::findFilesAndDirectories) > 0)) {
+            flash = T("There is something there already. Choose a new name for the grading folder.");
+            flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
+            repaint();
+            return;
+        }
+        if (!dir.createDirectory()) { flash = T("The folder could not be made there."); flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0; repaint(); return; }
+        makeFolio(dir);
+    });
+}
+
+void MainComponent::makeFolio(const juce::File& dir) {
+    dir.createDirectory();
+    // the files in the list come along: their reviews are copied into the folder
+    lib.copyReviewsTo(dir.getChildFile("Reviews"));
+    folioDir = dir;
+    folioJsonSaved = {};
+    lastSessionJson = {};
+    saveSession();
+    if (!isFolio(dir)) saveFolio(juce::var(new juce::DynamicObject()));   // an empty list: the folder all the same
+    rememberFolio(dir);
+    gradeBasePreset = -1;   // the grading as it is now is the start
+    flash = TF("Grading folder made: {1}", dir.getFullPathName());
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
+    showPage(page);
+    resized(); repaint();
+}
+
+void MainComponent::chooseFolio() {
+    chooser = std::make_unique<juce::FileChooser>(T("MARK: open a grading folder"), juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories | juce::FileBrowserComponent::canSelectFiles,
+                         [this](const juce::FileChooser& fc) {
+        juce::File f = fc.getResult();
+        if (f.existsAsFile()) f = f.getParentDirectory();   // the json inside chosen
+        if (f == juce::File()) return;
+        if (!isFolio(f)) { flash = T("That is not a grading folder of MARK."); flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0; repaint(); return; }
+        openFolio(f);
+    });
+}
+
+void MainComponent::closeFolio() {
+    folioDir = juce::File();
+    folioMissing.clear();
+    folioJsonSaved = {};
+    lib.setReviewsFolder(juce::File());
+    gradeBasePreset = -1;
+}
+
+void MainComponent::openFolio(const juce::File& dir) {
+    const juce::var v = juce::JSON::parse(folioFile(dir));
+    if (!v.isObject()) { flash = T("That is not a grading folder of MARK."); flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0; repaint(); return; }
+    // what is open now is saved and goes off the list (its reviews stay where they are)
+    player.stop();
+    lib.saveDirtyReviews();
+    saveSession();
+    std::vector<int> all; for (int i = 0; i < lib.size(); ++i) all.push_back(i);
+    removeFiles(all);
+    closeFolio();
+    folioDir = dir;
+    lib.setReviewsFolder(dir.getChildFile("Reviews"));
+    // this exercise's own settings and criteria: in the quick selection (the Start page shows them, changes stay here)
+    if (v["settings"].isObject()) {
+        auto ps = lib.presets();
+        const int q = lib.quickIndex();
+        Preset p = presetFromVar(v["settings"]);
+        p.name = ps[(size_t)q].name;
+        p.quick = true;
+        p.quickVersion = ps[(size_t)q].quickVersion;
+        p.folder.clear();
+        ps[(size_t)q] = p;
+        savePresets(ps);
+        lib.setPresets(ps, q);
+    }
+    lib.setSortMode((int)v["sortMode"]);
+    juce::Array<juce::File> files;
+    int missing = 0;
+    if (auto* a = v["files"].getArray())
+        for (auto& f : *a) { const juce::File x(f.toString()); if (x.existsAsFile()) files.add(x); else { ++missing; folioMissing.add(f.toString()); } }
+    if (v.hasProperty("worksheet") && juce::File(v["worksheet"].toString()).existsAsFile()) files.add(juce::File(v["worksheet"].toString()));
+    rememberFolio(dir);
+    folioJsonSaved = {};
+    gradeBasePreset = -1;   // the grading as it was saved is the start
+    if (!files.isEmpty()) addFiles(files);
+    const juce::String sel = v["selected"].toString();
+    for (int i = 0; i < lib.size(); ++i) if (lib.at(i).file.getFullPathName() == sel) { selectFile(i); break; }
+    quickSetup.refresh();
+    flash = missing > 0 ? TF("{1} opened. {2} files were not found where they were (moved or deleted?).", dir.getFileName(), missing)
+                        : TF("{1} opened.", dir.getFileName());
+    flashUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
+    if (files.isEmpty()) showPage(Page::Start);
+    refreshAll();
+    resized(); repaint();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Points changed after grading: the maximum (or a criterion's points) is watched; when it has not changed for a
+// second and files have points Bernd gave by hand, MARK asks whether they are scaled along.
+static juce::String gradingKey(const Grading& g) {
+    juce::String k; k << (int)g.mode << "|" << g.pointsMax;
+    for (const auto& c : g.criteria) k << "|" << c.id << "=" << c.maxPoints;
+    return k;
+}
+
+void MainComponent::watchGrading() {
+    if (gradeAsking || studio) return;
+    const int pi = lib.presetIndex();
+    const Grading& g = lib.presets()[(size_t)pi].grading;
+    const juce::String key = gradingKey(g);
+    if (pi != gradeBasePreset) {   // another preset or folder: that is the start, nothing to ask
+        gradeBase = g; gradeBaseKey = gradeSeenKey = key; gradeBasePreset = pi; gradeChangedAt = 0.0;
+        return;
+    }
+    if (key == gradeBaseKey) { gradeSeenKey = key; gradeChangedAt = 0.0; return; }
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (key != gradeSeenKey) { gradeSeenKey = key; gradeChangedAt = now; return; }   // still typing
+    if (now - gradeChangedAt < 1200.0) return;
+    // a mode switch (grade <-> points) is no change of the points
+    if (g.mode != gradeBase.mode || lib.handPointsTouched(gradeBase, g) == 0) { gradeBase = g; gradeBaseKey = key; return; }
+    askRescale(gradeBase, g);
+}
+
+void MainComponent::askRescale(const Grading& from, const Grading& to) {
+    gradeAsking = true;
+    const int n = lib.handPointsTouched(from, to);
+    juce::String what;
+    if (from.pointsMax != to.pointsMax && to.mode == Grading::Mode::Points)
+        what = TF("The maximum changed from {1} to {2} points.", juce::String(formatNumber(from.pointsMax)), juce::String(formatNumber(to.pointsMax)));
+    else
+        what = T("The points of a criterion changed.");
+    juce::String msg;
+    msg << what << "\n" << TF(n == 1 ? "{1} file has points you gave by hand." : "{1} files have points you gave by hand.", n) << "\n\n";
+    // a preview: up to six files, before and after
+    int shown = 0;
+    for (int i = 0; i < lib.size() && shown < 6; ++i) {
+        const Item& it = lib.at(i);
+        bool t = false;
+        const ReviewInput after = rescaledInput(it.input, from, to, &t);
+        if (!t) continue;
+        ReviewInput before = it.input; alignPoints(from, before);
+        const Result r0 = mark::computeResult(from, lib.scale(), it.checks, it.qc(), before);
+        const Result r1 = mark::computeResult(to, lib.scale(), it.checks, it.qc(), after);
+        auto res = [](const Result& r, const Grading& g) {
+            return g.mode == Grading::Mode::Points ? juce::String(formatNumber(r.exercisePoints)) + " / " + juce::String(formatNumber(g.pointsMax))
+                                                  : juce::String(formatNumber(r.percent)) + " %";
+        };
+        msg << it.displayName() << ":   " << res(r0, from) << "  ->  " << res(r1, to) << "\n";
+        ++shown;
+    }
+    if (n > shown) msg << TF("... and {1} more", n - shown) << "\n";
+    const bool pass = to.mode == Grading::Mode::Points && from.pointsMax != to.pointsMax;
+    const double newPass = rescaledPassPoints(from, to);
+    if (pass && newPass != to.passPoints)
+        msg << "\n" << TF("Passed from: {1} -> {2} points", juce::String(formatNumber(to.passPoints)), juce::String(formatNumber(newPass)));
+    msg << "\n\n" << T("Everything stays correctable by hand.");
+    juce::Component::SafePointer<MainComponent> self(this);
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::NoIcon)
+        .withTitle(T("Points changed after grading"))
+        .withMessage(msg)
+        .withButton(T("Scale along"), 1)
+        .withButton(T("Keep as they are"), 2)
+        .withButton(T("Undo the change"), 3)
+        .withAssociatedComponent(this);
+    juce::AlertWindow::showAsync(opts, [self, from, to, pass, newPass](int r) {
+        if (self == nullptr) return;
+        self->gradeAsking = false;
+        const int pi = self->lib.presetIndex();
+        if (r == 1) {
+            self->lib.rescaleHandPoints(from, to);
+            if (pass && newPass != to.passPoints) {
+                auto ps = self->lib.presets();
+                ps[(size_t)pi].grading.passPoints = newPass;
+                savePresets(ps);
+                self->lib.setPresets(ps, pi);
+            }
+        } else if (r == 3 || r == 0) {   // back to the points as they were (closing the window too: nothing changes)
+            auto ps = self->lib.presets();
+            ps[(size_t)pi].grading = from;
+            savePresets(ps);
+            self->lib.setPresets(ps, pi);
+        }
+        const Grading& g = self->lib.presets()[(size_t)pi].grading;
+        self->gradeBase = g; self->gradeBaseKey = self->gradeSeenKey = gradingKey(g); self->gradeBasePreset = pi;
+        self->quickSetup.refresh();
+        if (self->criteriaWin && self->criteriaWin->isVisible()) self->criteriaWin->reload();
+        self->saveSettings();
+        self->refreshAll();
+        self->repaint();
+    });
 }
 
 void MainComponent::addFiles(const juce::Array<juce::File>& files) {
@@ -2020,6 +2304,8 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
     const bool have = cur() && cur()->state == Item::State::Ready;
     if (index == 0) {
         m.addItem(1, T("Open files ...  (Cmd O)"));
+        m.addItem(90, T("New grading folder ..."));
+        m.addItem(91, T("Open a grading folder ..."));
         m.addItem(2, T("Export REAPER markers ...  (Cmd E)"), have);
         m.addItem(3, T("Copy findings  (Cmd C)"), have);
         m.addSeparator();
@@ -2065,6 +2351,8 @@ void MainComponent::menuItemSelected(int id, int) {
         case 5: exportFeedbackSheets(); break;
         case 6: if (lastExportFolder.isDirectory()) lastExportFolder.revealToUser(); break;
         case 7: finishReview(); break;
+        case 90: newFolio(); break;
+        case 91: chooseFolio(); break;
         case 60: openSettings(); break;
         case 10: viewWave.triggerClick(); break;
         case 11: viewXray.triggerClick(); break;
@@ -2246,16 +2534,30 @@ void MainComponent::resized() {
         }
         layoutTransport(tr);
     } else if (page == Page::Start) {
-        auto card = body.withSizeKeepingCentre(std::min(640, body.getWidth() - 40), startCardHeight());
+        auto card = startCard(body);
         chooseBtn.setBounds(card.getCentreX() - 75, card.getY() + 198, 150, 28);
         quickSetup.setBounds(card.getX() + 20, card.getY() + 18 + 222 + 18, card.getWidth() - 40, quickSetup.preferredHeight());
         auto modes = juce::Rectangle<int>(card.getCentreX() - 120, card.getY() - 44, 240, 28);
         modeTeach.setBounds(modes.removeFromLeft(120));
         modeStudio.setBounds(modes);
         startPreset.setBounds(card.getX() + 150, card.getBottom() - 52, card.getWidth() - 174, 30);
-        renameBtn.setBounds(card.getCentreX() - 90, card.getBottom() + 40, 180, 32);
-        const int rw = std::min(card.getWidth(), juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), resumeBtn.getButtonText()) + 40);
-        resumeBtn.setBounds(card.getCentreX() - rw / 2, card.getBottom() + 20, rw, 34);
+        // under the card, one row: the last session, the grading folders, renaming (never wider than the page)
+        {
+            juce::Array<juce::TextButton*> row;
+            for (auto* b : { &resumeBtn, &folioContinueBtn, &folioMoreBtn, &renameBtn, &folioNewBtn, &folioOpenBtn }) if (b->isVisible()) row.add(b);
+            auto tw = [](const juce::TextButton* b) { return juce::GlyphArrangement::getStringWidthInt(uiFont(12.0f, true), b->getButtonText()) + 22; };
+            const int gap = 6;
+            int w = gap * std::max(0, row.size() - 1);
+            for (auto* b : row) w += tw(b);
+            const int avail = body.getWidth() - 40;
+            const int room = std::min(w, avail) - gap * std::max(0, row.size() - 1);
+            int x = card.getCentreX() - std::min(w, avail) / 2;
+            for (auto* b : row) {
+                const int bw = w > avail ? tw(b) * room / (w - gap * std::max(0, row.size() - 1)) : tw(b);
+                b->setBounds(x, card.getBottom() + 18, bw, 28);
+                x += bw + gap;
+            }
+        }
     } else {
         auto b = body.reduced(20, 10);
         if (!studio) {
@@ -2292,7 +2594,8 @@ void MainComponent::paint(juce::Graphics& g) {
         const int x1 = page == Page::Review ? viewWave.getX() - 10 : tabStart.getX() - 12;
         if (x1 - x0 > 40) {
             g.setFont(uiFont(12.5f)); g.setColour(p.mu);
-            g.drawText(T(lib.presets()[(size_t)lib.presetIndex()].name), x0, 0, x1 - x0, 48, juce::Justification::centredLeft, true);
+            const juce::String pn = T(lib.presets()[(size_t)lib.presetIndex()].name);
+            g.drawText(folioDir != juce::File() ? folioDir.getFileName() + "  ·  "_u + pn : pn, x0, 0, x1 - x0, 48, juce::Justification::centredLeft, true);
         }
     }
     drawFooter(g);
@@ -2352,7 +2655,7 @@ void MainComponent::drawFooter(juce::Graphics& g) {
 void MainComponent::drawStart(juce::Graphics& g) {
     const auto& p = pal();
     auto body = getLocalBounds().withTrimmedTop(48).withTrimmedBottom(30).reduced(10);
-    auto card = body.withSizeKeepingCentre(std::min(640, body.getWidth() - 40), startCardHeight());
+    auto card = startCard(body);
     drawPanel(g, card.toFloat(), p.pn);
     auto drop = card.reduced(18).withHeight(222).toFloat();
     juce::Path dash; dash.addRoundedRectangle(drop, 10.0f);
@@ -2371,7 +2674,8 @@ void MainComponent::drawStart(juce::Graphics& g) {
     g.drawText(T(studio ? "WAV, AIFF, FLAC · stereo or 5.1 (interleaved or split mono) · BWF timecode is used"
                         : "WAV, AIFF, FLAC, MP3, M4A, video (MP4, MOV), Moodle ZIP, grading worksheet and REAPER projects · a folder brings all files in it"),
                drop.withY(drop.getY() + 124).withHeight(20), juce::Justification::centred, true);
-    if (lib.size() > 0) {
+    // (only when no row of buttons is under the card: there is no room for both on a small screen)
+    if (lib.size() > 0 && !renameBtn.isVisible() && !folioOpenBtn.isVisible()) {
         g.setFont(uiFont(12.0f)); g.setColour(p.mu);
         g.drawText(TF(lib.size() == 1 ? "{1} file in this session · Review shows them" : "{1} files in this session · Review shows them", lib.size()),
                    card.withY(card.getBottom() + 12).withHeight(20), juce::Justification::centred, false);
@@ -2491,5 +2795,16 @@ bool MainComponent::showsProject() const {
 
 namespace mark {
 // the Start card: the drop zone, then what is evaluated (quick selection or preset)
+// the Start page's card: centred together with the mode switch above it and the rows of buttons under it
+juce::Rectangle<int> MainComponent::startCard(juce::Rectangle<int> body) const {
+    const int h = startCardHeight();
+    int below = 0;
+    for (auto* b : { &resumeBtn, &folioContinueBtn, &renameBtn, &folioNewBtn, &folioOpenBtn }) if (b->isVisible()) below = 28;
+    const int block = 50 + h + (below > 0 ? 20 + below : 0);
+    const int top = std::max(body.getY() + 56, body.getCentreY() - block / 2 + 50);
+    const int w = std::min(640, body.getWidth() - 40);
+    return { body.getCentreX() - w / 2, top, w, h };
+}
+
 int MainComponent::startCardHeight() const { return 18 + 222 + 18 + quickSetup.preferredHeight() + 18; }
 } // namespace mark

@@ -2545,8 +2545,8 @@ void MainComponent::resized() {
         {
             juce::Array<juce::TextButton*> row;
             for (auto* b : { &resumeBtn, &folioContinueBtn, &folioMoreBtn, &renameBtn, &folioNewBtn, &folioOpenBtn }) if (b->isVisible()) row.add(b);
-            auto tw = [](const juce::TextButton* b) { return juce::GlyphArrangement::getStringWidthInt(uiFont(13.0f), b->getButtonText()) + 32; };
-            const int gap = 8;
+            auto tw = [](const juce::TextButton* b) { return juce::GlyphArrangement::getStringWidthInt(uiFont(12.0f, true), b->getButtonText()) + 22; };
+            const int gap = 6;
             int w = gap * std::max(0, row.size() - 1);
             for (auto* b : row) w += tw(b);
             const int avail = body.getWidth() - 40;
@@ -2554,7 +2554,7 @@ void MainComponent::resized() {
             int x = card.getCentreX() - std::min(w, avail) / 2;
             for (auto* b : row) {
                 const int bw = w > avail ? tw(b) * room / (w - gap * std::max(0, row.size() - 1)) : tw(b);
-                b->setBounds(x, card.getBottom() + 20, bw, 34);
+                b->setBounds(x, card.getBottom() + 18, bw, 28);
                 x += bw + gap;
             }
         }
@@ -2799,7 +2799,7 @@ namespace mark {
 juce::Rectangle<int> MainComponent::startCard(juce::Rectangle<int> body) const {
     const int h = startCardHeight();
     int below = 0;
-    for (auto* b : { &resumeBtn, &folioContinueBtn, &renameBtn, &folioNewBtn, &folioOpenBtn }) if (b->isVisible()) below = 34;
+    for (auto* b : { &resumeBtn, &folioContinueBtn, &renameBtn, &folioNewBtn, &folioOpenBtn }) if (b->isVisible()) below = 28;
     const int block = 50 + h + (below > 0 ? 20 + below : 0);
     const int top = std::max(body.getY() + 56, body.getCentreY() - block / 2 + 50);
     const int w = std::min(640, body.getWidth() - 40);

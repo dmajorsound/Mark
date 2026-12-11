@@ -62,17 +62,18 @@ QuickSetup::QuickSetup(Library& l) : lib(l) {
     }
     // what the sync is judged by: one switch per method (only while the sync tile is on)
     {
-        const char* names[4] = { N("Reference / guide"), N("2-pop"), N("Transients"), N("Movement") };
-        const char* hints[4] = { N("The whole sound against the reference mix or the guide track of the exercise video"), N("The 2-pop against the flash frame"),
-                                 N("Hints: cuts in the picture against the transients of the sound"), N("Hints: hits and sudden movements in the picture against the sound") };
-        for (int i = 0; i < 4; ++i) {
+        const char* names[5] = { N("Reference"), N("2-pop"), N("Transients"), N("Movement"), N("AI picture") };
+        const char* hints[5] = { N("The whole sound against the reference mix or the guide track of the exercise video"), N("The 2-pop against the flash frame"),
+                                 N("Hints: cuts in the picture against the transients of the sound"), N("Hints: hits and sudden movements in the picture against the sound"),
+                                 N("Hints: the Mac recognises what the picture shows and what is heard, and marks things without a fitting sound (takes longer)") };
+        for (int i = 0; i < 5; ++i) {
             auto& b = syncBy[i];
             b.setButtonText(T(names[i]));
             b.getProperties().set("hint", T(hints[i]));
             b.setClickingTogglesState(true);
             b.onClick = [this, i] {
                 const bool on = syncBy[i].getToggleState();
-                apply([i, on](Preset& p) { (i == 0 ? p.syncByReference : i == 1 ? p.syncByPop : i == 2 ? p.syncByTransients : p.syncByContent) = on; });
+                apply([i, on](Preset& p) { (i == 0 ? p.syncByReference : i == 1 ? p.syncByPop : i == 2 ? p.syncByTransients : i == 3 ? p.syncByContent : p.syncByAI) = on; });
             };
             addAndMakeVisible(b);
         }
@@ -252,8 +253,8 @@ void QuickSetup::refresh() {
     videoBtn.setVisible(q && p.material >= 1);
     for (juce::Component* c : { (juce::Component*)&copies, (juce::Component*)&cpLabel, (juce::Component*)&cpUnit }) c->setVisible(q && !studio);
     for (juce::Component* c : { (juce::Component*)&syncTol, (juce::Component*)&syLabel, (juce::Component*)&syUnit }) c->setVisible(q && p.syncCheck);
-    const bool by[4] = { p.syncByReference, p.syncByPop, p.syncByTransients, p.syncByContent };
-    for (int i = 0; i < 4; ++i) { syncBy[i].setToggleState(by[i], juce::dontSendNotification); syncBy[i].setVisible(q && p.syncCheck); }
+    const bool by[5] = { p.syncByReference, p.syncByPop, p.syncByTransients, p.syncByContent, p.syncByAI };
+    for (int i = 0; i < 5; ++i) { syncBy[i].setToggleState(by[i], juce::dontSendNotification); syncBy[i].setVisible(q && p.syncCheck); }
     syncByLabel.setVisible(q && p.syncCheck);
     for (juce::Component* c : { (juce::Component*)&maxPoints, (juce::Component*)&passPoints, (juce::Component*)&ptLabel, (juce::Component*)&passLabel })
         c->setVisible(q && !studio);   // studio QC grades nothing
@@ -310,12 +311,12 @@ void QuickSetup::resized() {
     if (copies.isVisible()) { label(line, cpLabel); copies.setBounds(line.removeFromLeft(48)); line.removeFromLeft(4); label(line, cpUnit); line.removeFromLeft(10); }
     if (syncTol.isVisible()) { label(line, syLabel); syncTol.setBounds(line.removeFromLeft(40)); line.removeFromLeft(4); label(line, syUnit); }
     r.removeFromTop(kLineGap);
-    // what the sync is judged by (only with the sync tile on): four switches sharing the rest of the row
+    // what the sync is judged by (only with the sync tile on): five switches sharing the rest of the row
     if (syncRow()) {
         line = r.removeFromTop(kLineH);
         label(line, syncByLabel);
-        const int w = (line.getWidth() - 3 * 6) / 4;
-        for (int i = 0; i < 4; ++i) { syncBy[i].setBounds(line.removeFromLeft(i == 3 ? line.getWidth() : w)); line.removeFromLeft(6); }
+        const int w = (line.getWidth() - 4 * 6) / 5;
+        for (int i = 0; i < 5; ++i) { syncBy[i].setBounds(line.removeFromLeft(i == 4 ? line.getWidth() : w)); line.removeFromLeft(6); }
         r.removeFromTop(kLineGap);
     }
     // the points and "Save as preset"

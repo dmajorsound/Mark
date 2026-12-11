@@ -88,6 +88,9 @@ struct Preset {
     //   syncByTransients: picture cuts against the transients of the sound ("synchint", hints only)
     //   syncByContent:   movement in the picture (hits, stops) against the sound ("synccontent", hints only)
     bool syncByReference = true, syncByPop = true, syncByTransients = true, syncByContent = true;
+    //   syncByAI: what the picture shows against what the sound is (the Mac's own recognisers; "syncai", hints only).
+    //   Off by default: it takes longer and is switched on per exercise.
+    bool syncByAI = false;
     double syncTolFrames = 1.0;       // PASS within this many frames; WARN up to twice that; FAIL beyond
     // the assignment as the students got it (pasted from Moodle or read from a screenshot); the criteria can be drawn from it
     std::string assignment;

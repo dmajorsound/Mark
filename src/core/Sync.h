@@ -10,6 +10,7 @@
 // Bernd chooses per exercise which of them count (Preset::syncBy...).
 // The picture comes in as one small brightness value and one change value per frame (made by the media layer).
 // Plain C++17, no dependencies.
+#include "Scene.h"
 #include <string>
 #include <vector>
 
@@ -76,6 +77,10 @@ struct SyncResult {
     std::vector<SyncHint> hints;   // single places to look at
     // 4. hints: movement in the picture against transients (empty when the picture has no movement values)
     SyncPairs content;
+    // 5. hints from the recognisers (Preset::syncByAI): the picture shows something that makes a sound, none is heard
+    bool sceneDone = false;
+    std::vector<SceneHint> scene;
+    std::string sceneNote;         // why it could not run (English, translated where shown)
 };
 
 // pictureAt: where the picture's first frame sits on the file's time line (seconds; clip start plus the reel's offset)

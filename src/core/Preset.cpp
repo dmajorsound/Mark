@@ -66,6 +66,7 @@ bool Preset::isDisabled(const std::string& id) const {
     if (id == "syncpop") return !syncCheck || !syncByPop;
     if (id == "synchint") return !syncCheck || !syncByTransients;
     if (id == "synccontent") return !syncCheck || !syncByContent;
+    if (id == "syncai") return !syncCheck || !syncByAI;
     return std::find(disabledChecks.begin(), disabledChecks.end(), id) != disabledChecks.end();
 }
 

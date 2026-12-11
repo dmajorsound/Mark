@@ -9,6 +9,7 @@
 #include "../src/core/Rename.h"
 #include "../src/core/Fingerprint.h"
 #include "../src/core/Sync.h"
+#include "../src/core/Scene.h"
 #include "../src/core/Assignment.h"
 #include "../src/core/I18n.h"
 #include <algorithm>
@@ -669,6 +670,31 @@ int main() {
         // the methods Bernd chose: switching one off leaves the others
         Preset sp; sp.syncCheck = true; sp.syncByContent = false;
         check(!sp.isDisabled("sync") && !sp.isDisabled("syncpop") && !sp.isDisabled("synchint") && sp.isDisabled("synccontent"), "sync: the methods are switched one by one");
+        check(sp.isDisabled("syncai") && !Preset().syncByAI, "sync: the AI picture is off unless switched on");
+    }
+    // ---- the recognisers compared: the picture shows something that makes a sound, is it heard? ----
+    {
+        check(soundGroup("dog") == "dog" && soundGroup("dog_bark") == "dog" && soundGroup("Glass, Wine") == "glass" && soundGroup("structure").empty(),
+              "scene: picture and sound words share one group (dog / dog_bark), other words none");
+        // the picture: a dog from 2 to 7 s, a car from 10 to 11 s (too short), a building all the time (makes no sound)
+        std::vector<SceneFrame> pic;
+        for (int t = 0; t < 15; ++t) {
+            SceneFrame f; f.time = t;
+            f.labels.push_back({ "structure", 0.9f });
+            if (t >= 2 && t < 7) f.labels.push_back({ "dog", t == 4 ? 0.2f : 0.8f });   // one weak frame in the middle
+            if (t == 10) f.labels.push_back({ "car", 0.9f });
+            pic.push_back(f);
+        }
+        std::vector<SoundWindow> quiet, barking;
+        for (int t = 0; t < 15; ++t) { quiet.push_back({ (double)t, t + 1.0, { { "speech", 0.8f } } }); barking.push_back(quiet.back()); }
+        barking[5].labels.push_back({ "dog_bark", 0.7f });
+        const auto none = sceneHints(pic, quiet, 0.0);
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "scene: a dog for 5 s and nothing barks -> %d hint(s), %.0f-%.0f s", (int)none.size(), none.empty() ? -1.0 : none[0].start, none.empty() ? -1.0 : none[0].end);
+        check(none.size() == 1 && none[0].group == "dog" && std::abs(none[0].start - 2.0) < 1e-6 && std::abs(none[0].end - 7.0) < 1e-6, buf);
+        check(sceneHints(pic, barking, 0.0).empty(), "scene: the dog barks while it is seen -> no hint");
+        const auto moved = sceneHints(pic, quiet, 1.5);
+        check(moved.size() == 1 && std::abs(moved[0].start - 3.5) < 1e-6, "scene: the picture placed 1.5 s into the file moves the hint with it");
     }
     // ---- the assignment text: delivery rules and criteria ----
     {
